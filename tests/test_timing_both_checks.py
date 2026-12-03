@@ -1,10 +1,11 @@
 """One fresh query serves distinct setup/hold domains and compact path headers."""
 from copy import deepcopy
 from urllib.parse import parse_qs, urlsplit
+from unittest.mock import Mock
 
 import pytest
 
-from openroad_app_data_foundation import resolved_timing
+from openroad_app_data_foundation import resolved_timing, timing_queries
 from openroad_app_data_foundation.engineering import timing_overview
 from openroad_app_data_foundation.batch_reads import read_batch
 from openroad_app_data_foundation.repository import DataStore
@@ -21,6 +22,65 @@ def both_pair():
     child['timing_points'].extend({**p, 'path_id': 'hold', 'point_id': 'hold-' + p['point_id']}
                                  for p in list(child['timing_points']))
     return parent, child
+
+
+def test_queued_field_projection_can_resume_through_read_and_import(tmp_path, monkeypatch):
+    parent, child = both_pair()
+    child['snapshot']['source_artifacts'].append({
+        'artifact_id': 'timing-bundle', 'run_id': 'native', 'logical_path': 'timing.zip',
+        'category': 'data_snapshot', 'stage': 'finish', 'sha256': 'b' * 64, 'size_bytes': 1})
+    store = DataStore(tmp_path / 'db.sqlite')
+    client = Mock()
+    native = {'project_id': 'eda-ai-timing-query', 'design_id': 'chip', 'status': 'queued'}
+    client.run.return_value = native
+    client.artifacts.return_value = [{'kind': 'data_snapshot', 'artifact_id': 'timing-bundle'}]
+    submit = Mock(return_value={'run': {'run_id': 'native'}, 'snapshot_id': 'child'})
+    bundle = Mock(return_value=child)
+    monkeypatch.setattr(resolved_timing, 'submit_timing_query', submit)
+    monkeypatch.setattr(timing_queries, 'load_run_bundle', bundle)
+    handler = Handler.__new__(Handler)
+    handler.store, handler.execution_client = store, client
+    handler._send = Mock()
+    try:
+        store.register(parent)
+        handler.path = '/snapshots/s/analyses/timing-overview'
+        handler._read_body = lambda: {'wait_seconds': 0, 'check': 'both', 'limit': 1,
+                                      'fields': 'checks.setup.paths,checks.hold.paths'}
+        handler.do_POST()
+        code, response = handler._send.call_args.args
+        assert code == 200, response
+        pending = response['data']
+        assert pending['query_execution']['run_id'] == 'native'
+        assert pending['query_execution']['status'] == 'queued'
+        assert 'checks' not in pending
+        recovery = pending['availability']['fresh_path_facts']
+
+        native['status'] = 'succeeded'
+        handler.path = recovery['status_query']
+        handler.do_GET()
+        code, response = handler._send.call_args.args
+        assert code == 200 and response['data']['status'] == 'succeeded'
+        assert response['data']['snapshot_ids'] == []
+        bundle.assert_not_called()
+
+        handler.path = '/timing-queries/native/import'
+        handler._read_body = dict
+        handler.do_POST()
+        code, response = handler._send.call_args.args
+        assert code == 200 and response['snapshot_ids'] == ['child']
+        bundle.assert_called_once_with(client, 'native', 'timing-bundle')
+
+        handler.path = recovery['engineering_query']
+        handler.do_GET()
+        code, response = handler._send.call_args.args
+        assert code == 200, response
+        result = response['data']
+        assert result['checks']['setup']['paths'][0]['check'] == 'setup'
+        assert result['checks']['hold']['paths'][0]['check'] == 'hold'
+        assert result['delivery']['fields'] == ['checks.setup.paths', 'checks.hold.paths']
+        submit.assert_called_once()
+    finally:
+        store.close()
 
 
 def test_one_submission_returns_each_check_and_its_complete_pin_sequence(tmp_path, monkeypatch):

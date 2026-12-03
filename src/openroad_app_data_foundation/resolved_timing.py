@@ -1,4 +1,6 @@
 """Complete a fresh bounded path query and its engineering joins in one operation."""
+from urllib.parse import urlencode
+
 from .timing_queries import submit_timing_query, timing_query_status
 from .engineering import timing_overview, point_extrema
 from .identity import snapshot_identity
@@ -29,21 +31,23 @@ def resolved_timing_overview(store, write_store, client, snapshot_id, query):
     outcome = timing_query_status(write_store, client, submitted['run']['run_id'], wait)
     execution = {**outcome, 'parent_snapshot_id': snapshot_id,
                  'query_snapshot_id': submitted['snapshot_id'], 'request': native}
+    options = {key: value for key, value in query.items()
+               if key not in ('resolve', 'wait_seconds', 'endpoint_path_count')}
+    options.setdefault('check', 'setup')
     if outcome['status'] != 'succeeded':
         return {'snapshot_id': snapshot_id, 'snapshot': snapshot_identity(store.snapshot(snapshot_id)),
                 'query_execution': execution,
                 'availability': {'fresh_path_facts': {'status': outcome['status'],
                     'reason': outcome.get('terminal_reason'),
                     'status_query': '/timing-queries/' + outcome['run_id'] + '?wait_seconds=120',
-                    'engineering_query': '/snapshots/' + submitted['snapshot_id'] + '/timing-overview'}}}
+                    'engineering_query': '/snapshots/' + submitted['snapshot_id'] + '/timing-overview?'
+                                         + urlencode(options)}}}
     if outcome['snapshot_ids'] != [submitted['snapshot_id']]:
         raise ValueError('fresh query did not import its submitted snapshot')
     child = store.snapshot(submitted['snapshot_id'])
     if child.get('run_summary', {}).get('timing_context', {}).get('parent_snapshot_id') != snapshot_id:
         raise ValueError('fresh query imported a different parent snapshot')
-    options = {key: value for key, value in query.items()
-               if key not in ('resolve', 'wait_seconds', 'endpoint_path_count', 'fields')}
-    options['check'] = query.get('check', 'setup')
+    options.pop('fields', None)
     result = timing_overview(store, child['snapshot_id'], options)
     result['coverage_scope'] = 'fresh native bounded query over the original snapshot inputs; not a stored path sample'
     result['query_execution'] = execution

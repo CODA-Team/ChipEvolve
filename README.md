@@ -43,6 +43,11 @@ implementations during Toolkit migration. Object operations receive `name` in th
 
 `POST /snapshots/{id}/timing-queries` explicitly submits STA. Status GET does not
 import results; `POST /timing-queries/{run}/import` with `{}` explicitly imports.
+When a timing-overview analysis returns before its task finishes, read the Run ID
+and state in `data.query_execution`. The requested `fields` apply to the finished
+facts. Follow `data.availability.fresh_path_facts.status_query` until the task
+succeeds, import that Run ID, then open `engineering_query` from the original
+response to read the child snapshot with the original filters and fields.
 `POST /imports/ready` explicitly imports completed bundles. Any configured auto-import
 is a startup operation, never a read side effect.
 

@@ -568,13 +568,15 @@ class Handler(BaseHTTPRequestHandler):
             payload = compare_inventory(store, snapshot_id, query.pop('to_snapshot_id'), query, self.native_root, client)
         else:
             raise ValueError('unknown analysis operation')
-        if operation == 'timing-overview' and payload.get('query_execution', {}).get('status') == 'succeeded':
+        if operation == 'timing-overview':
+            execution = payload['query_execution']
+            if execution['status'] != 'succeeded' or not query.get('fields'):
+                # Pending and failed runs carry a receipt, not engineering fields.
+                return payload
             recovery_query = {key: value for key, value in query.items()
                               if key not in ('resolve', 'wait_seconds', 'endpoint_path_count')}
             recovery_query['check'] = query.get('check', 'setup')
             recovery = '/snapshots/' + payload['snapshot_id'] + '/timing-overview'
-            if not query.get('fields'):
-                return payload
             try:
                 return metadata_view(payload, recovery_query, recovery)
             except ValueError as exc:
@@ -582,7 +584,7 @@ class Handler(BaseHTTPRequestHandler):
                 route = recovery + '?' + urllib.parse.urlencode({
                     **{key: value for key, value in recovery_query.items() if key not in ('fields', 'detail')},
                     'fields': headers + ',object_facts_source,association_coverage'})
-                raise ValueError(str(exc) + '; native query ' + payload['query_execution']['run_id']
+                raise ValueError(str(exc) + '; native query ' + execution['run_id']
                                  + ' already succeeded; correct the fields on ' + route
                                  + ' to reuse its complete result without another submission') from exc
         return metadata_view(payload, query, '/snapshots/' + snapshot_id + '/analyses/' + operation) if query.get('fields') else payload
