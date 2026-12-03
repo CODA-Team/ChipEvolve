@@ -187,9 +187,10 @@ identities. It does not add a Toolkits protocol or support arbitrary layouts.
 interpreter and structured JSON; it adds no service or source-path injection.
 
 `core/resources.py` consumes `resources-v1.json`, reuses EF ResourceRequest
-and records an execution plan beside the unchanged wire files. New work checks
-the total public capacity or an owned startup receipt tied to actual process,
-URL and installed EF identity. A busy but adequate instance still queues in EF.
+and records an execution plan beside the task specs. New work reads effective
+capacity from EF's `/kernel/health` before the first run. Managed deployments
+match the reported state directory to their config. EF queues work that fits the
+total budget while current reservations are using it.
 Capacity is checked before root submission/upload and before native frontend
 dispatch. Process thresholds differ from reservable CPU/memory. Full builds
 keep 64 GiB/2048 processes/eight threads/one LTO worker; no implicit shrinking.

@@ -1,6 +1,5 @@
 """Capacity evidence and submission/recovery are independent from EF queuing."""
 
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -12,49 +11,51 @@ from tests.test_runtime_profile import bound_profile as bound_profile
 
 
 class Kernel:
-    def __init__(self, *, rows=None, cpu=8, memory=64 << 30):
-        self.rows = rows if rows is not None else [{"run_id": "run-existing"}]
-        self.cpu, self.memory = cpu, memory
+    def __init__(self, *, cpu=8, memory=64 << 30, state_root="/unit/execution"):
+        self.rows = []
+        self.state_root = state_root
+        self.capacity = {
+            "budget_cpu_cores": cpu,
+            "budget_memory_bytes": memory,
+        }
+        self.workers = []
         self.submits = 0
 
     def health(self):
         return {
             "service": "kernel",
             "status": "ok",
-            "workers": [{"worker_id": "unit", "state": "idle"}],
+            "state_root": self.state_root,
+            "workers": self.workers,
+            "capacity": self.capacity,
         }
 
     def runs(self, **kwargs):
         return self.rows if kwargs.get("offset", 0) == 0 else []
-
-    def resources(self, run_id):
-        return {
-            "run": run_id,
-            "capacity": {
-                "budget_cpu_cores": self.cpu,
-                "budget_memory_bytes": self.memory,
-            },
-            "reserved": {"cpu_cores": self.cpu, "memory_bytes": self.memory},
-        }
 
     def submit(self, *args, **kwargs):
         self.submits += 1
         pytest.fail("This test must not submit an EF task")
 
 
-def test_public_busy_capacity_uses_total_budget_without_probe():
+@pytest.mark.parametrize("busy", [False, True])
+def test_capacity_comes_from_health_for_empty_and_busy_instances(monkeypatch, busy):
     kernel = Kernel()
-    deployment = SimpleNamespace(value={"kernel_url": "https://ef.example.invalid"})
+    if busy:
+        kernel.workers = [{"worker_id": "unit", "state": "running"}]
+    monkeypatch.setattr(kernel, "runs", lambda **kwargs: pytest.fail("no run scan"))
+    deployment = SimpleNamespace(value={"kernel_url": "http://127.0.0.1:18700"})
     capacity = resources.read_capacity(deployment, kernel)
     resources.require_capacity(resources.resolve_budget("code-build"), capacity)
-    assert capacity.source == "public_resources"
+    assert capacity.source == "kernel_health"
     assert kernel.submits == 0
 
 
-def test_empty_remote_capacity_is_unknown_and_never_probed():
-    kernel = Kernel(rows=[])
-    deployment = SimpleNamespace(value={"kernel_url": "https://ef.example.invalid"})
-    with pytest.raises(BusinessInputError, match="capacity_unverified"):
+def test_gateway_without_capacity_requests_the_pinned_gateway():
+    kernel = Kernel()
+    kernel.capacity = None
+    deployment = SimpleNamespace(value={"kernel_url": "http://127.0.0.1:18700"})
+    with pytest.raises(BusinessInputError, match="install the pinned EF gateway"):
         resources.read_capacity(deployment, kernel)
     assert kernel.submits == 0
 
@@ -121,7 +122,7 @@ def test_dpl_effective_threads_are_admitted_before_frontend():
     budgets = resources.native_budgets("dpl", profile, 300, threads=12)
     assert all(b.limits.cpu_cores == 12 for b in budgets)
     capacity = resources.CapacitySnapshot(
-        "http://unit", 8, 128 << 30, "public_resources", None, "unit"
+        "http://unit", 8, 128 << 30, "kernel_health", "unit"
     )
     with pytest.raises(BusinessInputError, match="capacity_exceeded"):
         for budget in budgets:
@@ -147,7 +148,7 @@ def test_goal_unqualified_variant_refused_and_flow_stage_overrides_checked():
     budgets = resources.native_budgets("flow", flow, 300)
     assert len(budgets) == 2
     capacity = resources.CapacitySnapshot(
-        "http://unit", 4, 8 << 30, "public_resources", None, "unit"
+        "http://unit", 4, 8 << 30, "kernel_health", "unit"
     )
     resources.require_capacity(budgets[0], capacity)
     with pytest.raises(BusinessInputError, match="capacity_exceeded"):
@@ -167,77 +168,25 @@ def test_explicit_budget_conflict_does_not_submit(bound_profile, monkeypatch, tm
     assert kernel.submits == 0
 
 
-def test_owned_receipt_separates_business_instance_and_execution_root(
-    bound_profile, monkeypatch, tmp_path
+@pytest.mark.parametrize("old_config", [False, True])
+def test_configured_instance_uses_live_state_identity_across_worker_restart(
+    tmp_path, old_config
 ):
-    deployment, _, _ = bound_profile
-    deployment.state = tmp_path
-    deployment.value.update(
-        kernel_url="http://127.0.0.1:19770",
-        capacity_receipt=str(tmp_path / "capacity-receipt.json"),
+    state_root = str(tmp_path / "execution")
+    location = (
+        {"capacity_receipt": str(tmp_path / "missing-receipt.json")}
+        if old_config
+        else {"kernel_state_root": state_root}
     )
-    command = [
-        "/owned/python",
-        "-I",
-        "-m",
-        "openroad_platform_gateway",
-        "--port",
-        "19770",
-        "--state-root",
-        str(tmp_path / "execution"),
-        "--capacity-cpu-cores",
-        "4",
-        "--capacity-memory-bytes",
-        str(12 << 30),
-        "--platform-fraction",
-        "1.0",
-    ]
-    record = {"pid": 12345, "birth": "unit-birth", "command": command}
-    health = {
-        "service": "kernel",
-        "status": "ok",
-        "workers": [{"worker_id": "unit", "pid": 12345, "state": "idle"}],
-    }
-    monkeypatch.setattr(
-        resources, "process_identity", lambda pid: ("unit-birth", command)
+    deployment = SimpleNamespace(
+        state=tmp_path,
+        value={"kernel_url": "http://127.0.0.1:18700", **location},
     )
-    monkeypatch.setattr(
-        resources, "worker_is_owned", lambda pid, owner: pid == owner == 12345
-    )
-    installed = tmp_path / "installed-ef.py"
-    installed.write_text("# synthetic wheel code\n")
-    from chip_evolve.core.toolchain import file_ref, ref_payload
-
-    monkeypatch.setattr(
-        resources,
-        "installed_identity",
-        lambda python, name: {
-            "distribution": name,
-            "version": "unit",
-            "files": [ref_payload(file_ref(installed))],
-        },
-    )
-    resources.startup_receipt(
-        tmp_path,
-        {
-            "state_root": str(tmp_path),
-            "cpu_cores": 4,
-            "memory_gib": 12,
-            "kernel_port": 19770,
-        },
-        record,
-        health,
-    )
-    capacity = resources.owned_capacity(deployment, health)
-    assert capacity.budget_cpu_cores == 4 and capacity.budget_memory_bytes == 12 << 30
-    import json
-
-    path = tmp_path / "capacity-receipt.json"
-    wire = json.loads(path.read_text())
-    assert wire["instance_root"] == str(tmp_path) and wire["state_root"] == str(
-        tmp_path / "execution"
-    )
-    wire["state_root"] = str(tmp_path)
-    write(path, wire)
-    with pytest.raises(BusinessInputError, match="port or state root differs"):
-        resources.owned_capacity(deployment, health)
+    kernel = Kernel(state_root=state_root)
+    before = resources.read_capacity(deployment, kernel)
+    kernel.workers = [{"worker_id": "restarted", "state": "idle"}]
+    assert resources.read_capacity(deployment, kernel) == before
+    kernel.state_root = str(tmp_path / "other")
+    with pytest.raises(BusinessInputError, match="another execution state"):
+        resources.read_capacity(deployment, kernel)
+    assert kernel.submits == 0

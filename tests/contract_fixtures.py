@@ -18,8 +18,7 @@ def unit_admission(monkeypatch, *, orchestration=False):
         "http://offline-unit",
         256,
         1024 << 30,
-        "public_resources",
-        None,
+        "kernel_health",
         "synthetic-unit",
     )
 
@@ -61,8 +60,7 @@ def unit_native_admission(deployment, request, profile, *, threads=None):
         "http://offline-unit",
         256,
         1024 << 30,
-        "public_resources",
-        None,
+        "kernel_health",
         "synthetic-unit",
     )
     for budget in resources.native_budgets(

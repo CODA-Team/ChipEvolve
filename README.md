@@ -110,9 +110,10 @@ The generated GCD configuration selects the proof tools, 8 GiB/600 s proof
 budget and shared physical recipe even when `--flow` is off. Its immutable
 runtime profile binds the SIF bytes, real tools and installed Toolkits identity.
 Named resource defaults live in `chip_evolve/core/profiles/resources-v1.json`.
-A new request above the instance's total CPU/memory capacity is rejected before
-submission; a busy instance still uses EF's queue. Unknown remote capacity is
-rejected unless the public resource endpoint supplies a verifiable total budget.
+The CLI checks a new request against the effective total reported by
+`/kernel/health`, which is available before the first run. A busy instance
+queues requests within that budget. Managed deployments also check the
+execution state directory reported by EF.
 Set `--workers 2` at `init` to let a local stack run up to two attempts at a
 time when their reservations fit the shared budget. The default is one attempt.
 

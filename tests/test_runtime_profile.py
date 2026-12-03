@@ -143,13 +143,13 @@ def test_named_build_budget_and_capacity_boundary_keep_real_requirements():
     with pytest.raises(BusinessInputError, match="unqualified_build_budget"):
         resolve_budget("code-variant", memory_gib=24)
     exact = CapacitySnapshot(
-        "http://unit", 8, 64 << 30, "public_resources", None, "unit"
+        "http://unit", 8, 64 << 30, "kernel_health", "unit"
     )
     require_capacity(build, exact)
     with pytest.raises(BusinessInputError, match="capacity_exceeded"):
         require_capacity(
             build,
             CapacitySnapshot(
-                "http://unit", 8, 24 << 30, "public_resources", None, "unit"
+                "http://unit", 8, 24 << 30, "kernel_health", "unit"
             ),
         )

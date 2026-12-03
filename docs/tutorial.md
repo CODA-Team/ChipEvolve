@@ -17,8 +17,29 @@ library. You can complete it before setting up a model account.
 Use the [GCD quickstart](../README.md#run-the-small-gcd-example) to install the
 pinned wheels, prepare the ORFS image and start `gcd-demo`. For a classroom
 instance, initialize the stack with `--cpu-cores 4 --memory-gib 8`. This covers
-the baseline and independent proof. Finish the quickstart through its
-`chip-evolve.py run` command.
+the baseline and independent proof. Stop at the stack's `start` command and
+check the instance budget before submitting the circuit.
+
+```bash
+admin/.venv/bin/python - <<'PY'
+import json
+from pathlib import Path
+
+from openroad_platform_client import KernelClient
+
+config = json.loads(Path("var/instances/gcd-demo/local.json").read_text())
+health = KernelClient(config["kernel_url"]).health()
+budget = health["capacity"]
+print(f'{budget["budget_cpu_cores"]} CPU cores, '
+      f'{budget["budget_memory_bytes"] / (1 << 30):g} GiB')
+print("Queued tasks:", health["queue"]["queued"])
+PY
+```
+
+The budget gives the total CPU and memory available to the scheduler. Current
+jobs can temporarily reserve part of it. The fresh instance shows 4 cores,
+8 GiB and zero queued tasks. Now run the quickstart's `chip-evolve.py run`
+command.
 
 ORFS runs OpenROAD and organizes its stages. During routing, OpenROAD decides
 where to place the wires connecting cells. The running instance stores its

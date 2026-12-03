@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import math
-import hashlib
 import json
-from collections.abc import Sequence, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
-from urllib.parse import urlsplit
+from typing import Any
 
 from openroad_platform_contracts import ResourceRequest, TaskSpec
 from openroad_platform_client import KernelClient
@@ -28,26 +26,9 @@ from chip_evolve.core.toolchain import (
     profile_document,
     profile_object,
     profile_text,
-    profile_records,
-    parse_ref,
     load_runtime_profile,
     ref_payload,
     check_ref,
-    installed_identity,
-)
-
-
-EF_DISTRIBUTIONS = tuple(
-    "openroad-platform-" + name
-    for name in (
-        "contracts",
-        "client",
-        "runtime",
-        "registry",
-        "evaluator",
-        "provenance",
-        "gateway",
-    )
 )
 
 
@@ -66,7 +47,6 @@ class CapacitySnapshot:
     budget_cpu_cores: int
     budget_memory_bytes: int
     source: str
-    origin: FileRef | None
     service_identity: str
 
 
@@ -198,286 +178,33 @@ def require_capacity(budget: TaskBudget, capacity: CapacitySnapshot) -> None:
         )
 
 
-def process_identity(pid: int) -> tuple[str, list[str]]:
-    positive(pid, "pid")
-    stat = Path("/proc", str(pid), "stat").read_text().rsplit(")", 1)[1].split()
-    if stat[0] == "Z":
-        raise BusinessInputError(
-            "capacity_unverified", "pid", "recorded process is a zombie"
-        )
-    command = [
-        item.decode()
-        for item in Path("/proc", str(pid), "cmdline").read_bytes().split(b"\0")
-        if item
-    ]
-    return stat[19], command
-
-
-def command_capacity(command: list[str]) -> tuple[int, int]:
-    if "openroad_platform_gateway" not in command or "-m" not in command:
-        raise BusinessInputError(
-            "capacity_unverified", "command", "owned EF gateway required"
-        )
-
-    module_index = command.index("-m")
-    if (
-        module_index + 1 >= len(command)
-        or command[module_index + 1] != "openroad_platform_gateway"
-        or any(arg not in {"-I", "-E", "-s", "-u"} for arg in command[1:module_index])
-    ):
-        raise BusinessInputError(
-            "capacity_unverified", "command", "fixed gateway module entry required"
-        )
-
-    def argument(flag: str) -> str:
-        if command.count(flag) != 1:
-            raise BusinessInputError(
-                "capacity_unverified", flag, "one explicit argument required"
-            )
-        index = command.index(flag)
-        if index + 1 >= len(command):
-            raise BusinessInputError("capacity_unverified", flag, "value missing")
-        return command[index + 1]
-
-    if argument("--platform-fraction") != "1.0":
-        raise BusinessInputError(
-            "capacity_unverified",
-            "platform_fraction",
-            "empty local startup requires explicit 1.0; use public resources otherwise",
-        )
-    return int(
-        positive(int(argument("--capacity-cpu-cores")), "capacity.cpu_cores")
-    ), int(positive(int(argument("--capacity-memory-bytes")), "capacity.memory_bytes"))
-
-
-def worker_is_owned(pid: int, owner: int) -> bool:
-    """Check the reported worker's ancestry; never discover/adopt other services."""
-    for _ in range(32):
-        if pid == owner:
-            return True
-        if pid <= 1:
-            return False
-        try:
-            stat = Path("/proc", str(pid), "stat").read_text().rsplit(")", 1)[1].split()
-        except OSError:
-            return False
-        pid = int(stat[1])
-    return False
-
-
-def startup_receipt(
-    workspace: Path,
-    config: dict[str, Any],
-    record: dict[str, Any],
-    health: dict[str, Any],
-) -> FileRef:
-    birth, command = process_identity(record["pid"])
-    if birth != record["birth"] or command != record["command"]:
-        raise BusinessInputError(
-            "capacity_unverified", "process", "PID/birth/command differs"
-        )
-    cpu, memory = command_capacity(command)
-    if cpu != config["cpu_cores"] or memory != config["memory_gib"] << 30:
-        raise BusinessInputError(
-            "capacity_unverified", "configuration", "actual startup capacity differs"
-        )
-    workers = profile_records(health.get("workers"), "health.workers")
-    if health.get("service") != "kernel" or health.get("status") != "ok" or not workers:
-        raise BusinessInputError(
-            "capacity_unverified", "health", "live EF workers required"
-        )
-    if not all(
-        worker_is_owned(int(positive(worker.get("pid"), "worker.pid")), record["pid"])
-        for worker in workers
-    ):
-        raise BusinessInputError(
-            "capacity_unverified",
-            "health.workers",
-            "worker is outside the owned gateway tree",
-        )
-    identities = [
-        installed_identity(Path(command[0]), name) for name in EF_DISTRIBUTIONS
-    ]
-    target = Path(config["state_root"]) / "capacity-receipt.json"
-    value = {
-        "schema_version": "chip-evolve.capacity.v1",
-        "source": "owned_startup",
-        "kernel_url": "http://127.0.0.1:" + str(config["kernel_port"]),
-        "process": record,
-        "budget_cpu_cores": cpu,
-        "budget_memory_bytes": memory,
-        "instance_root": config["state_root"],
-        "state_root": str(Path(config["state_root"]) / "execution"),
-        "gateway": {"distributions": identities},
-        "worker_ids": [
-            profile_text(worker.get("worker_id"), "health.worker_id")
-            for worker in workers
-        ],
-    }
-    write(target, value)
-    return file_ref(target)
-
-
-def owned_capacity(
-    deployment: Deployment, health: dict[str, Any]
-) -> CapacitySnapshot | None:
-    location = deployment.value.get("capacity_receipt")
-    if location is None:
-        return None
-    url = profile_text(deployment.value["kernel_url"], "kernel_url")
-    if urlsplit(url).hostname not in {"localhost", "127.0.0.1", "::1"}:
-        raise BusinessInputError(
-            "capacity_unverified",
-            "kernel_url",
-            "startup evidence applies only to the local host",
-        )
-    origin = file_ref(Path(location))
-    value = profile_document(origin.path)
-    if (
-        value.get("schema_version") != "chip-evolve.capacity.v1"
-        or value.get("kernel_url") != url
-    ):
-        raise BusinessInputError(
-            "capacity_unverified", "startup", "schema or URL differs"
-        )
-    process = profile_object(value.get("process"), "startup.process")
-    pid = int(positive(process.get("pid"), "pid"))
-    birth, command = process_identity(pid)
-    if birth != process.get("birth") or command != process.get("command"):
-        raise BusinessInputError(
-            "capacity_unverified", "startup.process", "stale PID/birth/command"
-        )
-    cpu, memory = command_capacity(command)
-    if (
-        value.get("budget_cpu_cores") != cpu
-        or value.get("budget_memory_bytes") != memory
-    ):
-        raise BusinessInputError(
-            "capacity_unverified",
-            "startup.capacity",
-            "declared capacity differs from actual argv",
-        )
-    if str(deployment.state) != value.get("instance_root"):
-        raise BusinessInputError(
-            "capacity_unverified", "startup.instance", "business instance differs"
-        )
-    port = urlsplit(url).port
-    if (
-        any(
-            command.count(flag) != 1 or command.index(flag) + 1 >= len(command)
-            for flag in ["--port", "--state-root"]
-        )
-        or command[command.index("--port") + 1] != str(port)
-        or command[command.index("--state-root") + 1] != value.get("state_root")
-    ):
-        raise BusinessInputError(
-            "capacity_unverified", "startup.instance", "port or state root differs"
-        )
-    gateway = profile_object(value.get("gateway"), "startup.gateway")
-    identities = profile_records(
-        gateway.get("distributions"), "startup.gateway.distributions"
-    )
-    if {
-        profile_text(item.get("distribution"), "distribution") for item in identities
-    } != set(EF_DISTRIBUTIONS):
-        raise BusinessInputError(
-            "capacity_unverified",
-            "startup.gateway",
-            "all seven installed component identities required",
-        )
-    for identity in identities:
-        for reference in profile_records(
-            identity.get("files"), "startup.gateway.files"
-        ):
-            parse_ref(reference, "startup.gateway.files")
-    workers = profile_records(health.get("workers"), "health.workers")
-    if not all(
-        worker_is_owned(int(positive(worker.get("pid"), "worker.pid")), pid)
-        for worker in workers
-    ):
-        raise BusinessInputError(
-            "capacity_unverified",
-            "health.workers",
-            "worker is outside the owned gateway tree",
-        )
-    live_ids = {
-        profile_text(worker.get("worker_id"), "health.worker_id")
-        for worker in workers
-        if worker.get("state") != "stale"
-    }
-    expected = value.get("worker_ids")
-    if (
-        not isinstance(expected, list)
-        or not expected
-        or not live_ids
-        or not all(
-            profile_text(item, "startup.worker_ids") in live_ids
-            for item in cast(Sequence[object], expected)
-        )
-    ):
-        raise BusinessInputError(
-            "capacity_unverified",
-            "health.workers",
-            "owned worker identities changed or stale",
-        )
-    return CapacitySnapshot(
-        url, cpu, memory, "owned_startup", origin, birth + ":" + str(pid)
-    )
-
-
 def read_capacity(deployment: Deployment, client: KernelClient) -> CapacitySnapshot:
     health = client.health()
     if health.get("service") != "kernel" or health.get("status") != "ok":
         raise BusinessInputError("capacity_unverified", "health", "healthy EF required")
-    local = owned_capacity(deployment, health)
-    workers = profile_records(health.get("workers"), "health.workers")
-    public_identity = hashlib.sha256(
-        json.dumps(
-            sorted(
-                (
-                    profile_text(worker.get("worker_id"), "worker_id"),
-                    int(positive(worker.get("pid", 1), "worker.pid")),
-                )
-                for worker in workers
-                if worker.get("state") != "stale"
-            )
-        ).encode()
-    ).hexdigest()
-    rows = client.runs(limit=1)
-    if rows:
-        resource = client.resources(rows[0]["run_id"])
-        if resource.get("run") != rows[0]["run_id"]:
-            raise BusinessInputError(
-                "capacity_unverified", "resources.run", "run identity differs"
-            )
-        capacity = profile_object(resource.get("capacity"), "resources.capacity")
-        cpu = int(positive(capacity.get("budget_cpu_cores"), "capacity.cpu_cores"))
-        memory = int(
-            positive(capacity.get("budget_memory_bytes"), "capacity.memory_bytes")
+    if health.get("capacity") is None:
+        raise BusinessInputError(
+            "capacity_unverified", "health.capacity", "install the pinned EF gateway"
         )
-        if local and (cpu, memory) != (
-            local.budget_cpu_cores,
-            local.budget_memory_bytes,
-        ):
-            raise BusinessInputError(
-                "capacity_unverified",
-                "capacity",
-                "public resources and owned startup disagree",
-            )
-        return CapacitySnapshot(
-            deployment.value["kernel_url"],
-            cpu,
-            memory,
-            "public_resources",
-            local.origin if local else None,
-            local.service_identity if local else public_identity,
+    state_root = profile_text(health.get("state_root"), "health.state_root")
+    expected = deployment.value.get("kernel_state_root")
+    if expected is None and "capacity_receipt" in deployment.value:
+        # Earlier stack configs have the same execution directory.
+        expected = str((deployment.state / "execution").resolve())
+    if expected is not None and state_root != expected:
+        raise BusinessInputError(
+            "capacity_unverified",
+            "health.state_root",
+            "EF serves another execution state",
         )
-    if local:
-        return local
-    raise BusinessInputError(
-        "capacity_unverified",
-        "capacity",
-        "empty remote has no public resource record or verifiable owned startup; no probe job was submitted",
+
+    capacity = profile_object(health["capacity"], "health.capacity")
+    return CapacitySnapshot(
+        deployment.value["kernel_url"],
+        int(positive(capacity.get("budget_cpu_cores"), "capacity.cpu_cores")),
+        int(positive(capacity.get("budget_memory_bytes"), "capacity.memory_bytes")),
+        "kernel_health",
+        state_root,
     )
 
 
@@ -798,8 +525,7 @@ def ensure_specialist_plan(
     )
     path = experiment / "execution-plan.json"
     if path.exists():
-        # New facts may make public_resources available after an owned-startup preflight.
-        # The original immutable plan stays intact; current capacity is checked above.
+        # Keep the original receipt after checking the currently available capacity.
         saved = profile_document(path)
         expected_budgets = [
             {

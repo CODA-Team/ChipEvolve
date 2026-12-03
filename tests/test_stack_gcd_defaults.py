@@ -99,6 +99,7 @@ def test_prepare_gcd_keeps_common_recipe_and_binds_only_requested_flow(
         Path(config["workspace"], "agent/flow-agent/.venv/bin/python").unlink()
     stack.prepare_gcd(config, flow=flow)
     value = json.loads((state / "local.json").read_text())
+    assert value["kernel_state_root"] == str(state / "execution")
     assert value["tools"]["yosys"].endswith("/yosys/bin/yosys")
     assert value["validation"] == {
         "equivalence_memory_gib": 8,
@@ -114,6 +115,22 @@ def test_prepare_gcd_keeps_common_recipe_and_binds_only_requested_flow(
     assert (state / "flow-tool-profile.json").exists() is flow
     assert (state / "orfs-tool-profile.json").is_file()
     assert value["orfs_tool_profile"].endswith("/orfs-tool-profile.json")
+
+
+def test_stack_checks_the_serving_instance_and_its_budget(tmp_path):
+    config = {"state_root": str(tmp_path), "cpu_cores": 4, "memory_gib": 8}
+    health = {
+        "service": "kernel",
+        "status": "ok",
+        "state_root": str(tmp_path / "execution"),
+        "capacity": {"budget_cpu_cores": 4, "budget_memory_bytes": 8 << 30},
+    }
+    stack.check_execution_health(config, health)
+    with pytest.raises(RuntimeError, match="different execution state"):
+        stack.check_execution_health(config, {**health, "state_root": str(tmp_path)})
+    health["capacity"]["budget_memory_bytes"] = 4 << 30
+    with pytest.raises(RuntimeError, match="reported CPU or memory budget differs"):
+        stack.check_execution_health(config, health)
 
 
 @pytest.mark.parametrize("cpu,memory", [(2, 12), (4, 4)])

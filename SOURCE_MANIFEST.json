@@ -8,8 +8,8 @@
   "modules": [
     {
       "path": "execution-foundation",
-      "source_commit": "b6ffe64fcaaf6c3b3e9b109be2e56bc52ade5d93",
-      "source_tree": "ff4b326b43d89470034a9148d57d32b2312b7233",
+      "source_commit": "4c16b7b9b5c743f4ec493d5701517db0705aa297",
+      "source_tree": "0212cb70ad5a95fc20f2c4fecc82a9612fd779b4",
       "url": "https://github.com/CODA-Team/ChipEvolve.git",
       "branch": "modules/execution-foundation"
     },

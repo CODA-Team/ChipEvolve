@@ -228,6 +228,23 @@ def stop(config):
     return {"stopped": stopped, "record": str(history)}
 
 
+def check_execution_health(config, health):
+    if health.get("service") != "kernel" or health.get("status") != "ok":
+        raise RuntimeError("EF did not report a healthy kernel")
+    state_root = str((Path(config["state_root"]) / "execution").resolve())
+    if health.get("state_root") != state_root:
+        raise RuntimeError(
+            f"EF is serving a different execution state. Expected {state_root}"
+        )
+    capacity = health.get("capacity", {})
+    resources = stack_resources(config)
+    if (
+        capacity.get("budget_cpu_cores") != resources["cpu_cores"]
+        or capacity.get("budget_memory_bytes") != resources["memory_gib"] << 30
+    ):
+        raise RuntimeError("EF's reported CPU or memory budget differs from the stack")
+
+
 def start(config):
     root = Path(config["workspace"])
     state = Path(config["state_root"])
@@ -238,6 +255,7 @@ def start(config):
         if all(
             row["owned_process_alive"] and "health" in row for row in current.values()
         ):
+            check_execution_health(config, current["execution"]["health"])
             return {"already_started": True, "status": current}
         raise RuntimeError(
             "Existing instance record needs an explicit stop before a new start."
@@ -302,22 +320,20 @@ def start(config):
                 )
             try:
                 healthy = get(url + route)
-                if name != "execution" or healthy.get("workers"):
-                    break
             except (OSError, ValueError):
                 time.sleep(0.2)
+                continue
+            if name != "execution":
+                break
+            check_execution_health(config, healthy)
+            if any(worker["state"] != "stale" for worker in healthy["workers"]):
+                break
+            time.sleep(0.2)
         else:
             raise RuntimeError(
                 name + " health deadline expired; explicit stop and logs are available."
             )
-    capacity = profile_api(
-        config,
-        "startup",
-        config=config,
-        record=records["execution"],
-        health=get("http://127.0.0.1:" + str(config["kernel_port"]) + "/kernel/health"),
-    )
-    return {"started": True, "capacity_receipt": capacity, "status": status(config)}
+    return {"started": True, "status": status(config)}
 
 
 def prepare_gcd(config, eco_python=None, *, flow=False):
@@ -385,7 +401,7 @@ def prepare_gcd(config, eco_python=None, *, flow=False):
             "yosys": layout["yosys"],
         },
         "runtime_profile": runtime_profile,
-        "capacity_receipt": str(state / "capacity-receipt.json"),
+        "kernel_state_root": str((state / "execution").resolve()),
         "validation": {
             "equivalence_memory_gib": proof_budget["memory_gib"],
             "equivalence_seconds": proof_budget["seconds"],
