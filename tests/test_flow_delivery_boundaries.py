@@ -7,11 +7,11 @@ from pathlib import Path
 import pytest
 from openroad_platform_client import KernelClient
 
-from chip_evolve.workflow import flow, flow_delivery, flow_evidence
+from chip_evolve.workflow import flow, flow_delivery
 from chip_evolve.core.candidates import deliver_candidates
 from chip_evolve.core.config import business_lock, read, write
 from chip_evolve.core.contracts import BusinessInputError
-from chip_evolve.core.result_io import load_physical_result
+from chip_evolve.core.result_io import load_physical_result, wire_object
 from tests.test_business_contracts import result_file
 from tests.test_local_business import deployment
 
@@ -75,7 +75,6 @@ def test_completed_collection_keeps_the_legacy_wire_and_nested_business_lock(
         result = flow_delivery.collect_completed(d, "gcd", exp, goal)
     assert result.execution_state == "succeeded" and len(result.candidates) == 1
     assert calls == [(exp, None)]
-    assert flow.recover_config is flow_delivery.recover_config
     assert flow.collect_flow(d, "gcd", exp, goal.path) == read(exp / "result.json")
 
 
@@ -157,9 +156,7 @@ def test_failed_search_keeps_evidence_only_and_lock_order(tmp_path, monkeypatch)
         and result.wire["adopted"] is False
     )
     assert calls[0][0] == exp / "completed-evidence"
-    assert flow_evidence.collect(d, "gcd", exp, goal.path) == read(
-        exp / "completed-evidence/result.json"
-    )
+    assert wire_object(result.wire) == read(exp / "completed-evidence/result.json")
 
 
 @pytest.mark.parametrize(

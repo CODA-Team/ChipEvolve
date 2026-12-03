@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from chip_evolve.core.config import Deployment, read
-from chip_evolve.workflow.environment import reference
 from chip_evolve.core.jobs import digest
+from chip_evolve.workflow.environment import reference
 
 
 def descriptor(deployment: Deployment, result: Path) -> dict[str, Any]:

@@ -24,12 +24,12 @@ from chip_evolve.core.contracts import (
     CandidateRef,
     ConfirmedFact,
     ContextScope,
+    DeliveryState,
     DiagnosisContextRef,
     EvidenceLocator,
     EvidencePointer,
     EvidenceScope,
     ExecutionState,
-    DeliveryState,
     ExportEvidence,
     FileRef,
     FinalConstraints,
@@ -54,7 +54,6 @@ from chip_evolve.core.contracts import (
     measurement_observations,
     verify_observed_conditions,
 )
-
 from chip_evolve.core.selection import result_violations
 
 COLLECTION_SCHEMA = "chip-evolve.candidate-delivery.v1"

@@ -7,7 +7,7 @@ from typing import cast
 import pytest
 from openroad_platform_client import KernelClient
 
-from chip_evolve.workflow import controller, dpl, professional
+from chip_evolve.workflow import dpl, professional
 from chip_evolve.core import native_process
 from chip_evolve.core.config import read, write
 from chip_evolve.core.jobs import Jobs
@@ -32,12 +32,12 @@ def test_native_phases_share_deadline_without_starting_work_after_expiry(
         current[0] = now
         folder = tmp_path / str(index)
         folder.mkdir()
-        controller.invoke(["native"], tmp_path, env, folder, 100)
+        native_process.invoke(["native"], tmp_path, env, folder, 100)
     current[0] = 1101.0
     expired = tmp_path / "expired"
     expired.mkdir()
     with pytest.raises(professional.subprocess.TimeoutExpired):
-        controller.invoke(["native"], tmp_path, env, expired, 100)
+        native_process.invoke(["native"], tmp_path, env, expired, 100)
     assert calls == [100.0, 25.0]
     assert not (expired / "controller.log").exists()
 

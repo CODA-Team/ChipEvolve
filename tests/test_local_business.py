@@ -9,13 +9,13 @@ from unittest.mock import patch
 
 import pytest
 
+from chip_evolve.core.artifact_inputs import flatten_archive
 from chip_evolve.core.clock import flow_sdc
 from chip_evolve.core.config import Deployment, read, write
-from chip_evolve.workflow.flow import recover_config
-from chip_evolve.workflow.handoff import flatten_archive
 from chip_evolve.core.jobs import Jobs, digest
-from chip_evolve.workflow.native import latest_producer
 from chip_evolve.core.selection import select
+from chip_evolve.workflow.flow_delivery import recover_config
+from chip_evolve.workflow.goal import latest_producer
 
 
 @pytest.mark.parametrize("joined", [False, True])

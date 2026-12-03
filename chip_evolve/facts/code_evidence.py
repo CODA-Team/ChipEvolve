@@ -9,11 +9,12 @@ import subprocess
 import zipfile
 from collections import Counter
 from pathlib import Path
-from typing import Literal
 from types import MappingProxyType
+from typing import Literal
 
 from openroad_platform_client import KernelClient
 
+from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.core.contracts import (
     BusinessInputError,
     CandidateDeliverySummary,
@@ -28,6 +29,7 @@ from chip_evolve.core.contracts import (
     RegisteredFileRef,
     VerifiedNativeProducer,
 )
+from chip_evolve.core.jobs import digest
 from chip_evolve.core.result_io import (
     boolean,
     count,
@@ -44,9 +46,6 @@ from chip_evolve.core.result_io import (
     sha256,
     text,
 )
-
-from chip_evolve.core.config import Deployment, read, write
-from chip_evolve.core.jobs import digest
 
 
 def _export(experiment: Path, capability: CodeCapability, output: Path) -> None:

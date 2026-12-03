@@ -10,8 +10,8 @@ from pathlib import Path
 
 from gcd_flow import orfs_stage_profile
 from native_toolchain import checkout, openroad_build_args
-from stack import configuration, get, write
 from profile_bridge import invoke
+from stack import configuration, get, write
 
 
 def git_head(path):

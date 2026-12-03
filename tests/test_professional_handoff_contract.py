@@ -7,10 +7,10 @@ import pytest
 from tests.test_adoption_consistency import frame_at
 from tests.test_local_business import deployment
 from tests.test_professional_snapshot_binding import prepare
+from chip_evolve.core.artifact_inputs import input_contract
 from chip_evolve.core.config import read, write
-from chip_evolve.workflow.diagnosis import identity_bindings
-from chip_evolve.workflow.handoff import input_contract
 from chip_evolve.core.jobs import digest
+from chip_evolve.workflow.diagnosis import identity_bindings
 from chip_evolve.workflow.professional import execute
 
 
@@ -82,7 +82,9 @@ def test_handoff_records_registered_source_for_each_specialist(tmp_path):
 
 def test_replaced_odb_is_rejected_before_professional_dispatch(tmp_path, monkeypatch):
     d, args, experiment, dispatched = prepare(tmp_path, monkeypatch, "goal", "db")
-    monkeypatch.setattr("chip_evolve.workflow.handoff.input_contract", input_contract)
+    monkeypatch.setattr(
+        "chip_evolve.core.artifact_inputs.input_contract", input_contract
+    )
     frame = read(args.source)
     client, _ = registered_source(tmp_path, frame)
     write(args.source, frame)

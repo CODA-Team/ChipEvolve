@@ -6,20 +6,15 @@ import argparse
 from pathlib import Path
 from typing import Any
 
-from chip_evolve.core.resources import preset
-from chip_evolve.core.comparison_facts import (
-    compare,
-    compare_results,
-    professional_facts as professional_facts,
-)
+from chip_evolve.core.comparison_facts import compare, compare_results
 from chip_evolve.core.config import Deployment, read, write
-from chip_evolve.core.result_io import load_physical_result
 from chip_evolve.core.contracts import BusinessInputError
 from chip_evolve.core.jobs import Jobs, digest
-from chip_evolve.core.metrics import METRICS as METRICS
-from chip_evolve.execution.physical import container, qualify
 from chip_evolve.core.proof_policy import proven_points
-from chip_evolve.core.selection import violations as violations
+from chip_evolve.core.resources import preset
+from chip_evolve.core.result_io import load_physical_result
+from chip_evolve.core.runtime import container
+from chip_evolve.execution.physical import qualify
 
 
 def replay_goal(deployment: Deployment, result_path: Path, key: str) -> dict[str, Any]:

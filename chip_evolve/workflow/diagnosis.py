@@ -135,7 +135,7 @@ def diagnose(
         "design facts. The frozen objective content and measurement binding were "
         "verified before this investigation:" + prompt_context(objective)
     )
-    from chip_evolve.workflow.comparisons import professional_facts
+    from chip_evolve.core.comparison_facts import professional_facts
 
     question += "\nPrepared professional/final facts: " + json.dumps(
         professional_facts(frame), ensure_ascii=False

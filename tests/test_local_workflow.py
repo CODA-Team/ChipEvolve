@@ -339,8 +339,8 @@ def test_validation_children_have_distinct_ef_identities(tmp_path):
 
 
 def test_query_checks_source_values_without_confusing_ws_and_wns(tmp_path, monkeypatch):
-    from chip_evolve.workflow.comparisons import METRICS
-    from chip_evolve.workflow.validation import query_facts
+    from chip_evolve.core.metrics import METRICS
+    from chip_evolve.facts.design_facts import query_facts
     from tests.test_local_comparisons import result
 
     d = deployment(tmp_path)

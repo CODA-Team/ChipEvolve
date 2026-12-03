@@ -10,14 +10,13 @@ from typing import Any
 
 from chip_evolve.core.comparison_facts import compare
 from chip_evolve.core.config import Deployment, business_lock, read, write
-from chip_evolve.execution.delivery import checkpoint, finish
-from chip_evolve.execution.delivery import replay_checkpoint as replay_checkpoint
-from chip_evolve.facts.design_facts import query_facts as query_facts
-from chip_evolve.core.result_io import load_physical_result, wire_object
 from chip_evolve.core.jobs import Jobs, digest
-from chip_evolve.core.proof_policy import verify_output_proof
 from chip_evolve.core.lifecycle import WorkPending
+from chip_evolve.core.proof_policy import verify_output_proof
+from chip_evolve.core.result_io import load_physical_result, wire_object
+from chip_evolve.execution.delivery import checkpoint, finish, replay_checkpoint
 from chip_evolve.execution.logic import verify_outputs
+from chip_evolve.facts.design_facts import query_facts
 
 
 def completed_proof(

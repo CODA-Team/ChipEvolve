@@ -6,7 +6,6 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from chip_evolve.core.resources import preset
 from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.core.contracts import (
     DiagnosisContextRef,
@@ -17,14 +16,17 @@ from chip_evolve.core.contracts import (
 )
 from chip_evolve.core.jobs import Jobs, digest
 from chip_evolve.core.native_process import invoke
-from chip_evolve.core.runtime import require_codex
-from chip_evolve.execution.physical import container
-from chip_evolve.core.resources import ensure_specialist_plan, admit_native_profile
+from chip_evolve.core.resources import (
+    admit_native_profile,
+    ensure_specialist_plan,
+    preset,
+)
 from chip_evolve.core.result_io import (
     check_specialist_call,
     specialist_reply,
     wire_object,
 )
+from chip_evolve.core.runtime import container, require_codex
 from chip_evolve.facts.source_snapshot import environment, freeze, inventory
 
 

@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from chip_evolve.workflow.controller import invoke
+from chip_evolve.core.native_process import invoke
 
 
 def live(pid):

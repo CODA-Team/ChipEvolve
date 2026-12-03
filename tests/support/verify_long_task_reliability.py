@@ -247,7 +247,8 @@ def replay_goal_physical(
     *,
     pdk: Path | None = None,
 ) -> dict[str, Any]:
-    from chip_evolve.execution.physical import container, qualify
+    from chip_evolve.core.runtime import container
+    from chip_evolve.execution.physical import qualify
 
     request_path = request_path.resolve()
     built, request, reference = (

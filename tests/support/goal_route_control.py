@@ -9,7 +9,7 @@ from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.execution.delivery import checkpoint, finish
 from chip_evolve.workflow.environment import reference
 from chip_evolve.core.jobs import Jobs, digest
-from chip_evolve.execution.physical import container
+from chip_evolve.core.runtime import container
 
 
 def without_repairs(text: str) -> tuple[str, list[str]]:

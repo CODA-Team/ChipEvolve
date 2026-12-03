@@ -13,7 +13,7 @@ from chip_evolve.execution.delivery import checkpoint, finish
 from chip_evolve.workflow.dpl import dpl_producer
 from chip_evolve.core.jobs import digest
 from chip_evolve.execution.physical import baseline
-from chip_evolve.workflow.validation import query_facts
+from chip_evolve.facts.design_facts import query_facts
 
 
 def matched_inputs(before: dict, after: dict, declared: set[str]) -> list[str]:

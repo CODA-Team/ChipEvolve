@@ -13,12 +13,12 @@ from typing import Any
 
 from eda_ai_client import EdaAiClient, EdaAiError
 
-from chip_evolve.core.resources import preset
 from chip_evolve.core.artifact_inputs import registered_files
 from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.core.jobs import Jobs, http
 from chip_evolve.core.lifecycle import pending
 from chip_evolve.core.metrics import METRICS
+from chip_evolve.core.resources import preset
 from chip_evolve.core.runtime import now
 
 

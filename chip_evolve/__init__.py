@@ -1,5 +1,29 @@
-"""Root orchestration package; implementations live in four responsibility packages."""
+"""Root orchestration package; public business contracts live at package level."""
 
-from ._compat import install_aliases
+from chip_evolve.core.contracts import (
+    BusinessInputError,
+    CandidateCollection,
+    DiagnosisContextRef,
+    FinalConstraints,
+    FinalMetrics,
+    Handoff,
+    ObjectiveRef,
+    PhysicalResult,
+    SingleResult,
+    SpecialistReply,
+    SpecialistRequest,
+)
 
-install_aliases()
+__all__ = [
+    "BusinessInputError",
+    "CandidateCollection",
+    "DiagnosisContextRef",
+    "FinalConstraints",
+    "FinalMetrics",
+    "Handoff",
+    "ObjectiveRef",
+    "PhysicalResult",
+    "SingleResult",
+    "SpecialistReply",
+    "SpecialistRequest",
+]

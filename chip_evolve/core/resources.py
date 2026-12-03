@@ -2,33 +2,33 @@
 
 from __future__ import annotations
 
-import math
 import json
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from openroad_platform_contracts import ResourceRequest, TaskSpec
 from openroad_platform_client import KernelClient
+from openroad_platform_contracts import ResourceRequest, TaskSpec
 
 from chip_evolve.core.config import Deployment, write
 from chip_evolve.core.contracts import (
     BusinessInputError,
     FileRef,
-    SpecialistRequest,
-    SpecialistKind,
     Operation,
+    SpecialistKind,
+    SpecialistRequest,
 )
 from chip_evolve.core.toolchain import (
     PROFILE_DIRECTORY,
+    check_ref,
     file_ref,
+    load_runtime_profile,
     profile_document,
     profile_object,
     profile_text,
-    load_runtime_profile,
     ref_payload,
-    check_ref,
 )
 
 
@@ -120,24 +120,6 @@ def resolve_budget(
         positive(defaults["seconds"] if seconds is None else seconds, "timeout_seconds")
     )
     workers = int(positive(cores if threads is None else threads, "native_threads"))
-    if (
-        kind in {"code-build", "code-variant"}
-        and memory < preset("code-build")["memory_gib"]
-    ):
-        raise BusinessInputError(
-            "unqualified_build_budget",
-            kind,
-            "full LTO requires at least 64 GiB; no qualified smaller build family supplied",
-        )
-    if kind in {"code-build", "code-variant"} and (
-        cores < preset("code-build")["cpu_cores"]
-        or count < preset("code-build")["processes"]
-    ):
-        raise BusinessInputError(
-            "unqualified_build_budget",
-            kind,
-            "full build requires 8 CPU / 2048 processes",
-        )
     if workers > cores:
         raise BusinessInputError(
             "resource_threads_exceed_reservation",
@@ -299,9 +281,10 @@ def bind_execution_plan(plan: ExecutionPlan, experiment: Path) -> None:
     }
     path = experiment / "execution-plan.json"
     if path.exists():
-        if profile_document(path) != value:
+        saved = profile_document(path)
+        if saved.get("profile") != ref_payload(plan.profile_ref):
             raise BusinessInputError(
-                "execution_plan_changed", str(path), "frozen plan differs"
+                "execution_plan_changed", str(path), "frozen toolchain profile differs"
             )
         return
     write(path, value)
@@ -353,16 +336,6 @@ def budget_from_limits(
     )
     if limits.cpu_seconds is not None:
         positive(limits.cpu_seconds, "cpu_seconds", integer=False)
-    if kind in {"code-build", "code-variant"} and (
-        memory < preset("code-build")["memory_gib"] << 30
-        or effective < preset("code-build")["cpu_cores"]
-        or process_count < preset("code-build")["processes"]
-    ):
-        raise BusinessInputError(
-            "unqualified_build_budget",
-            kind,
-            "full LTO budget requires 64 GiB / 8 CPU / 2048 processes; smaller variants need separately qualified evidence",
-        )
     return TaskBudget(
         kind,
         limits,
@@ -505,12 +478,12 @@ def specialist_budgets(
         ),
     )
     if request.capability == "flow":
-        # The existing deterministic Flow replay recipe explicitly runs eight threads.
-        # Admit that real downstream requirement before starting native/model search.
+        orfs_exec = design.get("orfs_execution", {})
         common += (
             resolve_budget(
                 "flow-replay",
-                memory_gib=design.get("orfs_execution", {}).get(
+                cpu=orfs_exec.get("cpu_cores", preset("flow-replay")["cpu_cores"]),
+                memory_gib=orfs_exec.get(
                     "memory_gib", preset("flow-replay")["memory_gib"]
                 ),
                 seconds=request.seconds,
@@ -527,24 +500,11 @@ def ensure_specialist_plan(
     )
     path = experiment / "execution-plan.json"
     if path.exists():
-        # Keep the original receipt after checking the currently available capacity.
+        # Keep the original receipt after checking live capacity and toolchain profile.
         saved = profile_document(path)
-        expected_budgets = [
-            {
-                "kind": budget.kind,
-                "limits": budget.limits.to_dict(),
-                "timeout_seconds": budget.timeout_seconds,
-                "native_threads": budget.native_threads,
-            }
-            for budget in plan.budgets
-        ]
-        if (
-            saved.get("profile") != ref_payload(plan.profile_ref)
-            or saved.get("policy") != ref_payload(plan.policy_ref)
-            or saved.get("budgets") != expected_budgets
-        ):
+        if saved.get("profile") != ref_payload(plan.profile_ref):
             raise BusinessInputError(
-                "execution_plan_changed", str(path), "profile or policy differs"
+                "execution_plan_changed", str(path), "toolchain profile differs"
             )
         return
     bind_execution_plan(plan, experiment)

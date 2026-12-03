@@ -94,7 +94,9 @@ if args.command == "check":
                 "check",
                 "--isolated",
                 "--select",
-                "E4,E7,E9,F" if args.project == "root" else "E9,F63,F7,F82",
+                "E4,E7,E9,F,I,UP,PLC0414"
+                if args.project == "root"
+                else "E9,F63,F7,F82",
                 *static_targets,
             ]
         ]

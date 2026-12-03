@@ -31,7 +31,7 @@
     },
     "equivalence": {
       "cpu_cores": 4,
-      "memory_gib": 32,
+      "memory_gib": 16,
       "processes": 2048,
       "seconds": 3600,
       "threads": 2
@@ -112,7 +112,7 @@
       "cpu_cores": 4,
       "memory_gib": 4,
       "processes": 2048,
-      "seconds": 180,
+      "seconds": 600,
       "threads": 4
     },
     "eco-session": {

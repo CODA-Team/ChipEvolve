@@ -8,7 +8,7 @@ from tests.support.continue_goal_timing import (
 from tests.support.run_local_quality import STAGES, stage_metrics
 from tests.test_local_business import deployment
 from tests.test_local_comparisons import result
-from chip_evolve.workflow.comparisons import professional_facts
+from chip_evolve.core.comparison_facts import professional_facts
 from chip_evolve.core.config import write
 from chip_evolve.workflow.diagnosis import scoped_analysis_references
 from chip_evolve.core.jobs import Jobs, digest

@@ -9,8 +9,8 @@ import subprocess
 from pathlib import Path
 
 from native_toolchain import checkout, openroad_build_args
-from stack import configuration, write
 from profile_bridge import invoke
+from stack import configuration, write
 
 
 def digest(path):

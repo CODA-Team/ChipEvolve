@@ -7,7 +7,7 @@ import pytest
 from chip_evolve.core import jobs, resources
 from chip_evolve.core.config import write
 from chip_evolve.core.contracts import BusinessInputError
-from tests.test_runtime_profile import bound_profile as bound_profile
+from tests.test_runtime_profile import bound_profile
 
 
 class Kernel:
@@ -129,7 +129,7 @@ def test_dpl_effective_threads_are_admitted_before_frontend():
             resources.require_capacity(budget, capacity)
 
 
-def test_goal_unqualified_variant_refused_and_flow_stage_overrides_checked():
+def test_goal_explicit_variant_budget_and_flow_stage_overrides_checked(tmp_path):
     profile = {
         "resources": {
             name: {"cpu_cores": 8, "memory_bytes": 64 << 30, "processes": 2048}
@@ -137,8 +137,20 @@ def test_goal_unqualified_variant_refused_and_flow_stage_overrides_checked():
         }
     }
     profile["resources"]["variant_build"]["memory_bytes"] = 24 << 30
-    with pytest.raises(BusinessInputError, match="unqualified_build_budget"):
-        resources.native_budgets("goal", profile, 300)
+    goal_budgets = resources.native_budgets("goal", profile, 300)
+    variant = next(b for b in goal_budgets if b.kind == "code-variant")
+    assert variant.limits.memory_bytes == 24 << 30
+    resources.require_capacity(
+        variant,
+        resources.CapacitySnapshot("http://unit", 8, 24 << 30, "kernel_health", "unit"),
+    )
+    with pytest.raises(BusinessInputError, match="capacity_exceeded"):
+        resources.require_capacity(
+            variant,
+            resources.CapacitySnapshot(
+                "http://unit", 8, 16 << 30, "kernel_health", "unit"
+            ),
+        )
     flow = {
         "threads": 4,
         "stage_timeout_seconds": 180,
@@ -153,6 +165,22 @@ def test_goal_unqualified_variant_refused_and_flow_stage_overrides_checked():
     resources.require_capacity(budgets[0], capacity)
     with pytest.raises(BusinessInputError, match="capacity_exceeded"):
         resources.require_capacity(budgets[1], capacity)
+
+    from tests.contract_fixtures import specialist_request
+    from tests.test_local_business import deployment
+
+    gcd_deployment = deployment(tmp_path)
+    gcd_deployment.value["designs"]["gcd"] = {
+        "orfs_execution": {"cpu_cores": 4, "memory_gib": 4},
+        "fact_execution": {"memory_gib": 4, "timeout_seconds": 300},
+    }
+    gcd_deployment.value["professional"] = {
+        "flow": {"execution": {"threads": 4, "memory_gib": 4, "stage_timeout_seconds": 600}}
+    }
+    for budget in resources.specialist_budgets(
+        gcd_deployment, specialist_request("flow")
+    ):
+        resources.require_capacity(budget, capacity)
 
 
 @pytest.mark.parametrize(

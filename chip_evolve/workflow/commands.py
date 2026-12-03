@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TypeAlias
 
 from chip_evolve.core.command_requests import (
@@ -13,10 +13,10 @@ from chip_evolve.core.command_requests import (
     ContinueGoalCommand,
     DesignCommand,
     DiagnoseCommand,
+    NormalizedRunCommand,
     ResultCommand,
     ResumeCommand,
     RunCommand,
-    NormalizedRunCommand,
     SelectCommand,
     ValidateCommand,
     WatchCommand,
@@ -24,40 +24,40 @@ from chip_evolve.core.command_requests import (
 from chip_evolve.core.config import Deployment, business_lock, read, write
 from chip_evolve.core.contracts import (
     BusinessInputError,
-    JSONValue,
-    JSONObject,
+    Capability,
+    DeliveryState,
+    ExecutionState,
     FileRef,
+    JSONObject,
+    JSONValue,
+    NativeCheckpoint,
     ObjectiveRef,
     PhysicalResult,
-    NativeCheckpoint,
-    Capability,
-    ExecutionState,
-    DeliveryState,
 )
-from chip_evolve.workflow import professional
 from chip_evolve.core.lifecycle import WorkPending
 from chip_evolve.core.resources import (
-    plan_execution,
     bind_execution_plan,
-    specialist_budgets,
     orfs_budget,
+    plan_execution,
+    specialist_budgets,
 )
 from chip_evolve.core.result_io import (
+    delivery_state,
+    execution_state,
+    file_ref,
+    freeze,
     load_context_ref,
+    load_objective_ref,
     load_physical_result,
     load_physical_source,
     load_result,
     load_single_result,
-    wire_object,
-    file_ref,
-    load_objective_ref,
-    freeze,
     object_at,
-    text,
     sequence,
-    execution_state,
-    delivery_state,
+    text,
+    wire_object,
 )
+from chip_evolve.workflow import professional
 
 
 def candidates(deployment: Deployment, args: CandidateFactsCommand) -> int:

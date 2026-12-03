@@ -9,7 +9,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-
 from chip_evolve.core.config import write
 
 

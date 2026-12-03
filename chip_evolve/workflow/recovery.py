@@ -7,10 +7,10 @@ from typing import Any
 
 from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.core.contracts import BusinessInputError
+from chip_evolve.core.jobs import digest
 from chip_evolve.execution import delivery, native_physical, physical
 from chip_evolve.facts.code_evidence import summarize_inventory
 from chip_evolve.workflow import environment, flow, goal
-from chip_evolve.core.jobs import digest
 
 
 def recover(deployment: Deployment, design_id: str, key: str) -> dict[str, Any]:

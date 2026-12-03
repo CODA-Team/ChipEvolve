@@ -2,24 +2,24 @@
 
 from __future__ import annotations
 
+import json
 import zipfile
 from pathlib import Path
 from typing import Any
 
-from chip_evolve.core.resources import preset
 from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.core.jobs import Jobs, digest
-from chip_evolve.facts.flow_recipe import tool_profile
+from chip_evolve.core.resources import preset
 from chip_evolve.execution.physical import measure
 from chip_evolve.facts.design_facts import publish
-import json
+from chip_evolve.facts.flow_recipe import tool_profile
 
 
 def replay(
     deployment: Deployment, result_path: Path, experiment: Path
 ) -> dict[str, Any]:
-    from chip_evolve.execution.delivery import checkpoint, finish
     from chip_evolve.core.artifact_inputs import flatten_archive
+    from chip_evolve.execution.delivery import checkpoint, finish
 
     frame = read(result_path)
     paths = [result_path] + [

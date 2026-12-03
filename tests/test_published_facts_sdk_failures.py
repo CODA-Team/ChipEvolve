@@ -12,7 +12,7 @@ from tests.test_design_fact_materialization import publication
 from chip_evolve.core.config import read
 from chip_evolve.core.jobs import digest
 from chip_evolve.core.lifecycle import WorkPending
-from chip_evolve.execution.physical import publish
+from chip_evolve.facts.design_facts import publish
 
 
 @contextmanager

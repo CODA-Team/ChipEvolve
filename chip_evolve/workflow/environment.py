@@ -10,12 +10,12 @@ from typing import Any
 
 from eda_toolkits.objectives import require_same_conditions
 
-from chip_evolve.core.resources import preset
 from chip_evolve.core.candidates import result_frame
 from chip_evolve.core.clock import flow_sdc
 from chip_evolve.core.comparison_facts import compare
 from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.core.jobs import Jobs, digest
+from chip_evolve.core.resources import preset
 from chip_evolve.core.runtime import container
 
 SCHEMA = "chip-evolve.environment.v1"

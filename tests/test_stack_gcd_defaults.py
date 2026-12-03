@@ -12,20 +12,25 @@ from admin.release import gcd_flow
 from chip_evolve.core.toolchain import layout_paths
 
 
-@pytest.mark.parametrize("workers", [None, 2])
-def test_stack_passes_the_configured_worker_limit_to_ef(tmp_path, workers):
+@pytest.mark.parametrize(
+    ("cpu_cores", "workers", "expected"),
+    [(4, None, 2), (8, None, 4), (4, 1, 1), (4, 3, 3)],
+)
+def test_stack_passes_the_configured_worker_limit_to_ef(
+    tmp_path, cpu_cores, workers, expected
+):
     config = {
         "workspace": str(tmp_path),
         "state_root": str(tmp_path / "var/instance"),
         "kernel_port": 29710,
         "data_port": 29934,
-        "cpu_cores": 4,
+        "cpu_cores": cpu_cores,
         "memory_gib": 12,
     }
     if workers is not None:
         config["workers"] = workers
     command = stack.commands(config)["execution"]
-    assert command[command.index("--worker-concurrency") + 1] == str(workers or 1)
+    assert command[command.index("--worker-concurrency") + 1] == str(expected)
 
 
 def prepared_stack(tmp_path, monkeypatch):

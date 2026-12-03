@@ -8,10 +8,10 @@ from pathlib import Path
 from typing import Any
 
 from tests.support.freeze_formal_campaign import checked
-from chip_evolve.workflow.comparisons import compare, professional_facts
+from chip_evolve.core.comparison_facts import compare, professional_facts
 from chip_evolve.core.config import Deployment, read, write
+from chip_evolve.facts.design_facts import query_facts
 from chip_evolve.workflow.environment import reference
-from chip_evolve.workflow.validation import query_facts
 
 
 def report(manifest: Path) -> dict[str, Any]:

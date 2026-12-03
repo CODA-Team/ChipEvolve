@@ -4,8 +4,10 @@ from copy import deepcopy
 
 import pytest
 
-from chip_evolve.workflow.comparisons import METRICS, compare, proven_points
+from chip_evolve.core.comparison_facts import compare
 from chip_evolve.core.config import write
+from chip_evolve.core.metrics import METRICS
+from chip_evolve.core.proof_policy import proven_points
 
 
 def result(tmp_path):

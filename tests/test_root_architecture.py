@@ -40,11 +40,9 @@ LAYER_MODULES = {
         "eco",
         "goal",
         "flow",
-        "flow_evidence",
         "flow_delivery",
         "flow_replay",
         "goal_replay",
-        "native",
         "validation",
     ),
     4: (
@@ -52,9 +50,7 @@ LAYER_MODULES = {
         "cli",
         "commands",
         "continuation",
-        "controller",
         "diagnosis",
-        "handoff",
         "professional",
         "recovery",
     ),
@@ -130,16 +126,13 @@ def test_every_physical_module_and_skeleton_is_audited():
     root = Path(__file__).parents[1] / "chip_evolve"
     graph = physical_import_graph(root)
     implementations = implementation_graph(root)
-    assert len(implementations) == 51
+    assert len(implementations) == 47
     assert {
         package: sum(n.startswith(package + ".") for n in implementations)
         for package in ("core", "facts", "execution", "workflow")
-    } == {"core": 19, "facts": 6, "execution": 5, "workflow": 21}
+    } == {"core": 19, "facts": 6, "execution": 5, "workflow": 17}
     assert set(graph) - set(implementations) == {
         "__init__",
-        "_compat",
-        "comparisons",
-        "continuation",
         "core.__init__",
         "facts.__init__",
         "execution.__init__",
@@ -160,7 +153,7 @@ def test_every_physical_module_and_skeleton_is_audited():
                 ]
             )
     assert not any(
-        t in {"comparisons", "continuation", "_compat", "__init__"}
+        t in {"__init__"}
         for targets in implementations.values()
         for t in targets
     )

@@ -6,7 +6,7 @@ import pytest
 
 from tests.test_design_fact_materialization import publication
 from chip_evolve.core.jobs import digest
-from chip_evolve.execution.physical import publish
+from chip_evolve.facts.design_facts import publish
 
 
 @pytest.mark.parametrize("seconds", [300, 1800])

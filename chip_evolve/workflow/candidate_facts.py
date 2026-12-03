@@ -8,12 +8,13 @@ from typing import Any
 
 from eda_toolkits.objectives import condition_id, load_objective
 
-from chip_evolve.core.resources import preset
-from chip_evolve.workflow.comparisons import METRICS, compare
+from chip_evolve.core.comparison_facts import compare
 from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.core.jobs import Jobs, digest
+from chip_evolve.core.metrics import METRICS
+from chip_evolve.core.resources import preset
 from chip_evolve.core.selection import violations
-from chip_evolve.workflow.validation import query_facts
+from chip_evolve.facts.design_facts import query_facts
 
 SCHEMA = "chip-evolve.candidate-facts.v1"
 BRIEF_BYTES = 32 * 1024

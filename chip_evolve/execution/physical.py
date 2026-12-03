@@ -15,24 +15,24 @@ from eda_toolkits.objectives import (
     verify_conditions,
 )
 
-from chip_evolve.core.resources import preset
 from chip_evolve.core.artifact_inputs import (
     flatten_archive,
     placement_archive,
     registered_archive,
     verify_stage_archive,
 )
-from chip_evolve.core.toolchain import layout_paths
 from chip_evolve.core.config import Deployment, read, write
-from chip_evolve.facts.design_facts import publish as publish
+from chip_evolve.core.jobs import Jobs, digest
+from chip_evolve.core.resources import preset
+from chip_evolve.core.runtime import container
+from chip_evolve.core.toolchain import layout_paths
+from chip_evolve.facts.design_facts import publish
 from chip_evolve.facts.flow_recipe import (
     flow_source,
-    tool_profile,
-    require_make_paths,
     inherit_prepared_source,
+    require_make_paths,
+    tool_profile,
 )
-from chip_evolve.core.runtime import container as container, now as now
-from chip_evolve.core.jobs import Jobs, digest
 
 
 def verify_measurement_conditions(

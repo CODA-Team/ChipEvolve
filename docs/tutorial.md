@@ -1,26 +1,24 @@
 # ASP-DAC backend walkthrough
 
-Follow one GCD circuit from a Verilog design to an OpenROAD result you can
-inspect in Python. The example uses one local instance and the Nangate45 cell
-library. You can complete it before setting up a model account.
+Follow one GCD circuit from Verilog to an OpenROAD physical result you can
+inspect in Python via `KernelClient` and `EdaAiClient`. The walkthrough runs
+on a single local instance with the Nangate45 cell library and requires no LLM
+API account for baseline, SDK inspection, validation, adoption, and recovery.
 
-| What you want to do | Use | Where to read the code |
+| What you want to do | Entry point | Code owner |
 |---|---|---|
-| Start, inspect or resume an experiment | `chip-evolve.py` | [CLI and commands](../chip_evolve/workflow/cli.py) |
-| See what is running, what is waiting, and which files it produced | Execution Foundation through `KernelClient` | [Execution Foundation](../execution-foundation/) |
-| Read timing, power, area and design objects | Data Interface through `EdaAiClient` | [Data Interface](../data-interface/) |
-| Find out how an artifact became a design fact | Data Foundation and Toolkits | [Fact publication](../chip_evolve/facts/design_facts.py) |
-| Choose an optimization based on evidence | Codex, the Analysis Agent and a specialist | [Agent dispatch table](../agent/README.md) |
+| Start, inspect, validate, adopt, or resume | `chip-evolve.py` | [`chip_evolve/workflow/cli.py`](../chip_evolve/workflow/cli.py) |
+| Inspect queue state, reservations, and artifacts | `KernelClient` (`/kernel/*`) | [`execution-foundation/`](../execution-foundation/) |
+| Query PPA metrics, timing paths, and design facts | `EdaAiClient` SDK | [`data-interface/`](../data-interface/) |
+| Understand fact export, import, and snapshot scopes | Data Foundation & Toolkits | [`chip_evolve/facts/design_facts.py`](../chip_evolve/facts/design_facts.py) |
+| Diagnose bottlenecks and run a specialist | Codex + Query Agent + Specialist | [`agent/README.md`](../agent/README.md) |
 
-## 1. Install and run
+## 1. Install and start the local stack
 
-Use the [GCD quickstart](../README.md#run-the-small-gcd-example) to install the
-pinned wheels, prepare the ORFS image and start `gcd-demo`. For a classroom
-instance, initialize the stack with `--cpu-cores 4 --memory-gib 8`. This covers
-the baseline and independent proof. To try Timing ECO later, use its
-[preparation command](../README.md#try-the-timing-eco-handoff) in place of the
-default `prepare-gcd` command. Start the stack and check its budget before
-submitting the circuit.
+Follow the [GCD quickstart](../README.md#run-the-small-gcd-example) to install the
+pinned wheels, prepare the ORFS SIF, and initialize `gcd-demo` with
+`--cpu-cores 4 --memory-gib 8` (default worker concurrency scales to 2). Start the
+stack and verify EF capacity before submitting work:
 
 ```bash
 admin/.venv/bin/python - <<'PY'
@@ -34,25 +32,19 @@ health = KernelClient(config["kernel_url"]).health()
 budget = health["capacity"]
 print(f'{budget["budget_cpu_cores"]} CPU cores, '
       f'{budget["budget_memory_bytes"] / (1 << 30):g} GiB')
-print("Queued stages:", health["queue"]["queued"])
+print("Workers:", len(health["workers"]), "Queued:", health["queue"]["queued"])
 PY
 ```
 
-The budget gives the total CPU and memory available to the scheduler. Current
-jobs can temporarily reserve part of it. The fresh instance shows 4 cores,
-8 GiB and zero queued stages. Now run the quickstart's `chip-evolve.py run`
-command.
+Run the GCD baseline:
 
-ORFS runs OpenROAD and organizes its stages. During routing, OpenROAD decides
-where to place the wires connecting cells. The running instance stores its
-configuration and results under `var/instances/gcd-demo/`. The baseline
-`result.json` records a physical run, a measured run and three fact snapshots.
-An ODB is the saved state OpenROAD can load. A snapshot is a queryable view
-derived from registered results.
+```bash
+local_config=var/instances/gcd-demo/local.json
+python3 chip-evolve.py --config "$local_config" run \
+  --design gcd --capability orfs --key baseline --seconds 300
+```
 
-## 2. Inspect the results
-
-From the repository root, use the installed SDK and execution client.
+## 2. Inspect runs, artifacts, and design facts
 
 ```bash
 admin/.venv/bin/python - <<'PY'
@@ -90,20 +82,26 @@ for name in ("WS", "POWER_TOTAL", "AREA"):
 PY
 ```
 
-Use the physical run ID to read EDA logs, reservations and output files. Use
-the measured run and snapshot IDs to read comparable design facts. A frontend
-can use the same SDK methods and EF read endpoints. These two services own the
-run catalogue and the fact catalogue respectively. The SDK returns canonical
-metric names and units. `WS` is setup worst slack.
+You can also query fresh setup/hold path facts directly on the OpenSTA snapshot
+through Data Foundation's `timing-overview` endpoint (including asynchronous
+queued execution with `wait_seconds=0`, status polling, explicit snapshot import,
+and field-projected retrieval keeping the original Run ID).
 
-## 3. Verify and recover
+## 3. Validate, adopt, and recover across restarts
 
-Run the quickstart's `validate` and `select` commands. Validation checks the
-design logic and independently replays the physical work. Selection records
-your decision and reason.
+```bash
+baseline=var/instances/gcd-demo/experiments/gcd/baseline/result.json
+python3 chip-evolve.py --config "$local_config" validate \
+  --result "$baseline" --against "$baseline" --key baseline-proof
+python3 chip-evolve.py --config "$local_config" select \
+  --result "$baseline" \
+  --validation var/instances/gcd-demo/experiments/gcd/baseline-proof/validation.json \
+  --reason 'Tutorial baseline independently verified'
 
-Stop the stack and start it again with the same `var/gcd-stack.json`. Then run
-the quickstart's `resume` command. It should return the original baseline run ID
-without submitting another physical run. If you enabled Timing ECO when preparing
-the instance, you can now hand the routed result and a cited Analysis Agent
-diagnosis to it. Stop the local stack when you finish.
+python3 admin/release/stack.py stop --config var/gcd-stack.json
+python3 admin/release/stack.py start --config var/gcd-stack.json
+python3 chip-evolve.py --config "$local_config" resume --design gcd --key baseline
+python3 admin/release/stack.py stop --config var/gcd-stack.json
+```
+
+`resume` returns the original `run_id` without submitting a new EDA run.

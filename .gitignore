@@ -1,18 +1,18 @@
 # Module source is tracked as pinned Git submodules.
-# Local dependencies and runtime state are not source assets.
-wheelhouse/
+# Local dependencies, virtual environments, build outputs, and runtime state are not source assets.
 var/
-/dpl_evolve_state/
 .venv/
+__pycache__/
+*.py[cod]
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
-*.py[cod]
 *.egg-info/
+build/
+dist/
 .coverage
 admin/incomplete-*/
 admin/*.log
-__pycache__/
 .env
 .env.*
 !.env.example

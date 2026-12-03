@@ -101,7 +101,6 @@ def _main() -> int:
     if not args.config:
         parser.error("--config identifies the local deployment")
     deployment = Deployment(args.config)
-    from chip_evolve.workflow import commands as handlers
     from chip_evolve.core.command_requests import (
         CandidateFactsCommand,
         CompareCommand,
@@ -116,6 +115,7 @@ def _main() -> int:
         WatchCommand,
     )
     from chip_evolve.core.contracts import BusinessInputError
+    from chip_evolve.workflow import commands as handlers
 
     try:
         if args.command == "run":

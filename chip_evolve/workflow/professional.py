@@ -3,30 +3,26 @@
 from __future__ import annotations
 
 import subprocess
+from dataclasses import dataclass
 from http.client import HTTPException
 from pathlib import Path
-from dataclasses import dataclass
 
-from chip_evolve.core.command_requests import NormalizedRunCommand
 from chip_evolve.core.artifact_inputs import require_dispatch_inputs
+from chip_evolve.core.command_requests import NormalizedRunCommand
 from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.core.contracts import (
     BusinessInputError,
     DiagnosisContextRef,
+    Handoff,
+    ObjectiveRef,
     PhysicalResult,
     QualifiedEnvironmentRef,
-    SpecialistReply,
-    SpecialistRequest,
     SpecialistAdapter,
     SpecialistKind,
-    ObjectiveRef,
-    Handoff,
+    SpecialistReply,
+    SpecialistRequest,
 )
-from chip_evolve.workflow import dpl, eco, flow, goal
-from chip_evolve.workflow.environment import verify_professional_toolchain
 from chip_evolve.core.jobs import Jobs
-from chip_evolve.core.runtime import require_codex
-from chip_evolve.execution.physical import verify_measurement_conditions
 from chip_evolve.core.result_io import (
     file_ref,
     load_context_ref,
@@ -35,6 +31,10 @@ from chip_evolve.core.result_io import (
     physical_view,
     wire_object,
 )
+from chip_evolve.core.runtime import require_codex
+from chip_evolve.execution.physical import verify_measurement_conditions
+from chip_evolve.workflow import dpl, eco, flow, goal
+from chip_evolve.workflow.environment import verify_professional_toolchain
 
 
 def bind_context(
@@ -188,8 +188,8 @@ def prepare_inputs(
                 "input changed after preflight: " + str(origin.path),
             )
     ensure_specialist_plan(deployment, request, experiment)
+    from chip_evolve.core.artifact_inputs import build_handoff
     from chip_evolve.facts.design_facts import ensure
-    from chip_evolve.workflow.handoff import build_handoff
 
     source = physical_view(
         source.origin, ensure(deployment, source.origin.path, wire_object(source.wire))

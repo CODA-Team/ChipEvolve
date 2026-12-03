@@ -5,8 +5,9 @@ from __future__ import annotations
 import hashlib
 import re
 import zipfile
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 from chip_evolve.core.config import read
 from chip_evolve.core.contracts import (
@@ -244,7 +245,7 @@ def require_dispatch_inputs(
 ) -> None:
     """Check required roles before any fact materialization or registry operation."""
     from chip_evolve.core.contracts import BusinessInputError
-    from chip_evolve.core.result_io import read_document, path_value, required
+    from chip_evolve.core.result_io import path_value, read_document, required
 
     if receiver == "dpl":
         if source.physical_run_id is None:

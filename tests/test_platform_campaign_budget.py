@@ -50,7 +50,6 @@ def test_dedicated_budget_accepts_eight_cores_and_rejects_nine(
                 design_id="aes",
                 plugin_id="openroad-data",
                 inputs={"adapter": "a2_stage", "stage": "place"},
-                labels={"memory_approval": "manual"} if large_task else {},
                 resources=ResourceRequest(
                     cpu_cores=8,
                     memory_bytes=(24 if large_task else 6) << 30,

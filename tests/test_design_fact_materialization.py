@@ -9,7 +9,7 @@ import pytest
 
 from chip_evolve.core.config import read, write
 from chip_evolve.core.jobs import Jobs, digest
-from chip_evolve.execution.physical import publish
+from chip_evolve.facts.design_facts import publish
 from tests.test_query_objective_handoff import backend, inputs
 
 
@@ -348,9 +348,17 @@ def test_flow_delivers_every_finished_candidate_and_original_constraints(
         lambda a, b, c, p: p.write_text("evaluated config"),
     )
     if terminal_evidence:
-        from chip_evolve.workflow.flow_evidence import collect
+        from chip_evolve.core.result_io import load_objective_ref, wire_object
+        from chip_evolve.workflow.flow_delivery import collect_failed_evidence
 
-        actual = collect(d, "gcd", experiment, Path(read(source)["objective"]))
+        actual = wire_object(
+            collect_failed_evidence(
+                d,
+                "gcd",
+                experiment,
+                load_objective_ref(Path(read(source)["objective"])),
+            ).wire
+        )
         assert digest(experiment / "status.json") == failed_identity
         assert read(experiment / "result.json") == {"original": "untouched"}
         assert actual["evidence_only"] and not actual["native_search_completed"]
@@ -393,7 +401,8 @@ def test_partial_flow_evidence_does_not_collect_unfinished_or_mixed_campaigns(
 ):
     import os
 
-    from chip_evolve.workflow.flow_evidence import collect
+    from chip_evolve.core.result_io import load_objective_ref
+    from chip_evolve.workflow.flow_delivery import collect_failed_evidence
 
     d, source, _ = inputs(tmp_path)
     d.value["designs"]["gcd"].update(platform="asap7", nickname="gcd")
@@ -420,7 +429,12 @@ def test_partial_flow_evidence_does_not_collect_unfinished_or_mixed_campaigns(
         {"campaign_id": "actual", "owner": owner},
     )
     with pytest.raises(ValueError):
-        collect(d, "gcd", experiment, Path(read(source)["objective"]))
+        collect_failed_evidence(
+            d,
+            "gcd",
+            experiment,
+            load_objective_ref(Path(read(source)["objective"])),
+        )
     assert not (experiment / "completed-evidence").exists()
 
 
@@ -442,7 +456,8 @@ def test_timeout_evidence_requires_matching_terminal_witness(
 ):
     import os
 
-    from chip_evolve.workflow.flow_evidence import collect
+    from chip_evolve.core.result_io import load_objective_ref
+    from chip_evolve.workflow.flow_delivery import collect_failed_evidence
 
     d, source, _ = inputs(tmp_path)
     d.value["designs"]["gcd"].update(platform="asap7", nickname="gcd")
@@ -494,6 +509,11 @@ def test_timeout_evidence_requires_matching_terminal_witness(
         lambda *a, **k: calls.append(k),
     )
     with pytest.raises(ValueError):
-        collect(d, "gcd", experiment, Path(read(source)["objective"]))
+        collect_failed_evidence(
+            d,
+            "gcd",
+            experiment,
+            load_objective_ref(Path(read(source)["objective"])),
+        )
     assert calls == [] and not (experiment / "completed-evidence").exists()
     assert all(digest(Path(name)) == sha for name, sha in originals.items())

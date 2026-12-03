@@ -10,9 +10,10 @@ from pathlib import Path
 from typing import Any
 
 from chip_evolve.core.config import Deployment, business_lock, read, write
-from chip_evolve.workflow.controller import environment, freeze, inventory, invoke
-from chip_evolve.workflow.environment import verify_runtime_image
 from chip_evolve.core.jobs import digest
+from chip_evolve.core.native_process import invoke
+from chip_evolve.facts.source_snapshot import environment, freeze, inventory
+from chip_evolve.workflow.environment import verify_runtime_image
 from chip_evolve.workflow.goal import goal_checkpoint_origin, latest_producer
 
 

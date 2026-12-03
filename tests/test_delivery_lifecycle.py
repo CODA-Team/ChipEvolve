@@ -13,9 +13,9 @@ from openroad_platform_client import KernelError, KernelUnavailable
 
 from tests.test_local_business import deployment
 from chip_evolve.core.config import read
-from chip_evolve.execution.delivery import import_snapshot
 from chip_evolve.core.jobs import Jobs
 from chip_evolve.core.lifecycle import WorkPending, wait_run
+from chip_evolve.facts.design_facts import import_snapshot
 
 
 class Clock:

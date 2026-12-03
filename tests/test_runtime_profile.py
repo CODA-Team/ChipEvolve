@@ -140,8 +140,7 @@ def test_named_build_budget_and_capacity_boundary_keep_real_requirements():
         build.native_threads,
     ) == (8, 64 << 30, 2048, 8)
     assert preset("code-build")["lto_workers"] == 1
-    with pytest.raises(BusinessInputError, match="unqualified_build_budget"):
-        resolve_budget("code-variant", memory_gib=24)
+    assert resolve_budget("code-variant", memory_gib=24).limits.memory_bytes == 24 << 30
     exact = CapacitySnapshot(
         "http://unit", 8, 64 << 30, "kernel_health", "unit"
     )

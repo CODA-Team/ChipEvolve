@@ -59,27 +59,12 @@ def physical_import_graph(root):
         graph[name].update(
             owner for owner, _ in import_bindings(name, tree, paths).values()
         )
-        # The approved fixed alias table is an explicit set of runtime edges.
-        if name == "_compat":
-            table = next(
-                n.value
-                for n in tree.body
-                if isinstance(n, ast.Assign)
-                and any(
-                    isinstance(t, ast.Name) and t.id == "ALIASES" for t in n.targets
-                )
-            )
-            aliases = ast.literal_eval(table)
-            for target in aliases.values():
-                resolved = target.removeprefix("chip_evolve.")
-                assert resolved in paths, target
-                graph[name].add(resolved)
     return graph
 
 
 def implementation_graph(root):
     graph = physical_import_graph(root)
-    if not (root / "_compat.py").exists():
+    if not any((root / pkg).is_dir() for pkg in ("core", "facts", "execution", "workflow")):
         return graph
     implementations = {
         name

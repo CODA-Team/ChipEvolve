@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chip-evolve"
+version = "0.2.0"
+description = "Root orchestration, typed contracts, and specialist workflow adapters for ChipEvolve."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.12"
+dependencies = [
+    "eda-ai-client",
+    "eda-toolkits",
+    "openroad-platform-client",
+    "openroad-platform-contracts",
+]
+
+[project.scripts]
+chip-evolve = "chip_evolve.workflow.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["chip_evolve*"]
+
+[tool.setuptools.package-data]
+"chip_evolve.core" = ["profiles/*.json"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "PLC0414"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

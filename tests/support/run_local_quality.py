@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from chip_evolve.workflow.comparisons import professional_facts
+from chip_evolve.core.comparison_facts import professional_facts
 from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.core.jobs import Jobs, digest
 

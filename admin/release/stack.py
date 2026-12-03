@@ -77,6 +77,11 @@ def identity_matches(record):
         return False
 
 
+def default_workers(cpu_cores: int) -> int:
+    """Scale default EF attempt concurrency with host CPU cores instead of serializing."""
+    return min(max(cpu_cores // 2, 2), 8)
+
+
 def stack_resources(config):
     fields = ("cpu_cores", "memory_gib")
     defaults = (
@@ -104,7 +109,7 @@ def configuration(path, *, capacity=True):
         raise ValueError("Two distinct unprivileged ports are required")
     if capacity:
         value.update(stack_resources(value))
-        workers = value.get("workers", 1)
+        workers = value.get("workers", default_workers(value["cpu_cores"]))
         if type(workers) is not int or workers < 1:
             raise ValueError("Stack workers must be a positive integer")
         if value["cpu_cores"] < 2 or value["memory_gib"] < 4:
@@ -143,7 +148,7 @@ def commands(config):
             "--platform-fraction",
             "1.0",
             "--worker-concurrency",
-            str(config.get("workers", 1)),
+            str(config.get("workers", default_workers(resources["cpu_cores"]))),
         ],
         "data": [
             str(df),
@@ -520,7 +525,10 @@ def main():
     parser.add_argument("--cpu-cores", type=int)
     parser.add_argument("--memory-gib", type=int)
     parser.add_argument(
-        "--workers", type=int, default=1, help="maximum simultaneous EF attempts"
+        "--workers",
+        type=int,
+        default=None,
+        help="maximum simultaneous EF attempts (default: scales with CPU cores)",
     )
     parser.add_argument("--activity-lock", type=Path)
     parser.add_argument(
@@ -537,7 +545,7 @@ def main():
             parser.error("init needs a new config path, --workspace and --image")
         if not re.fullmatch("[A-Za-z0-9_-]+", args.instance):
             parser.error("instance name must use letters, numbers, dash or underscore")
-        if args.workers < 1:
+        if args.workers is not None and args.workers < 1:
             parser.error("--workers must be a positive integer")
         root = args.workspace.resolve()
         if (
@@ -559,6 +567,11 @@ def main():
             )
         if args.cpu_cores < 2 or args.memory_gib < 4:
             parser.error("The GCD stack requires at least two CPU cores and 4 GiB")
+        workers = (
+            args.workers
+            if args.workers is not None
+            else default_workers(args.cpu_cores)
+        )
         state = root / "var/instances" / args.instance
         toolchain_path = state / "toolchain.json"
         value = {
@@ -569,7 +582,7 @@ def main():
             "data_port": args.data_port,
             "cpu_cores": args.cpu_cores,
             "memory_gib": args.memory_gib,
-            "workers": args.workers,
+            "workers": workers,
             "activity_lock": str(
                 args.activity_lock.resolve()
                 if args.activity_lock

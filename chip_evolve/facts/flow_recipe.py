@@ -9,12 +9,12 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from chip_evolve.core.resources import preset
 from chip_evolve.core.clock import native_time_unit
-from chip_evolve.core.toolchain import layout_paths
 from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.core.jobs import Jobs, digest
+from chip_evolve.core.resources import preset
 from chip_evolve.core.runtime import container
+from chip_evolve.core.toolchain import layout_paths
 from chip_evolve.facts.source_snapshot import freeze, inventory
 
 

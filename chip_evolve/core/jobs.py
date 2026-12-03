@@ -14,14 +14,14 @@ from typing import Any
 
 from openroad_platform_client import KernelClient
 
-from chip_evolve.core.config import Deployment, read, write, workspace_root
+from chip_evolve.core.config import Deployment, read, workspace_root, write
 from chip_evolve.core.lifecycle import pending, transient, wait_run
 from chip_evolve.core.resources import (
     TaskBudget,
     admit_task,
-    resolve_budget,
     frozen_budget,
     positive,
+    resolve_budget,
 )
 
 ROOT = workspace_root()

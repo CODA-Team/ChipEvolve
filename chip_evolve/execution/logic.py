@@ -6,12 +6,12 @@ import re
 from pathlib import Path
 from typing import Any
 
-from chip_evolve.core.resources import preset
 from chip_evolve.core.comparison_facts import compare
 from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.core.jobs import Jobs, digest
-from chip_evolve.execution.physical import container
 from chip_evolve.core.proof_policy import proven_points
+from chip_evolve.core.resources import preset
+from chip_evolve.core.runtime import container
 
 
 def interface_and_physical(model: dict[str, Any], top: str) -> dict[str, Any]:
@@ -46,7 +46,7 @@ def verify_outputs(
     jobs = Jobs(deployment, candidate["design_id"], experiment)
     engine = deployment.value["tools"].get("equivalence", "yosys")
     if engine == "eqy":
-        from chip_evolve.execution.eqy import qualified_strategy
+        from chip_evolve.core.proof_policy import qualified_strategy
 
         qualified_strategy(deployment.value.get("validation", {}))
     state_matching = deployment.value.get("validation", {}).get(

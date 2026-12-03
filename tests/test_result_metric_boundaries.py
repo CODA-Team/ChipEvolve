@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from chip_evolve.core import selection
+from chip_evolve.core.comparison_facts import professional_facts
 from chip_evolve.core.config import read, write
 from chip_evolve.workflow import comparisons
 from tests.test_adoption_consistency import frame_at, validation_for
@@ -79,7 +80,7 @@ def test_invalid_metric_is_an_explicit_violation(tmp_path, field, value, reason)
     replace_metric(frame, field, value)
 
     assert f"{reason}:{field}" in selection.violations(frame)
-    facts = comparisons.professional_facts(frame)
+    facts = professional_facts(frame)
     assert facts["final_feasible"] is False
     assert facts["final_constraint_violations"] == selection.violations(frame)
 

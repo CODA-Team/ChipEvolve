@@ -1,50 +1,30 @@
-# Root business orchestration
+# Root orchestration (`chip_evolve/`)
 
-Read these three files first:
+Start with these three files to trace any business command:
 
-1. [workflow/cli.py](workflow/cli.py): CLI arguments become typed requests.
-2. [workflow/commands.py](workflow/commands.py): preflight, experiment transaction and command outputs.
-3. [workflow/professional.py](workflow/professional.py): specialist input inspection, fact preparation and dispatch.
+1. [`workflow/cli.py`](workflow/cli.py): parses CLI arguments into typed command requests.
+2. [`workflow/commands.py`](workflow/commands.py): acquires experiment locks, runs transactions, and prints compact JSON receipts.
+3. [`workflow/professional.py`](workflow/professional.py): inspects source/objective/diagnosis bindings, materializes facts, builds handoffs, and dispatches specialists.
+
+## Package layers
 
 | Package | Owns |
 |---|---|
-| `core/` (19 modules) | Contracts, validation/selection rules, deployment, toolchain profile, named resource budgets and shared execution primitives. |
-| `facts/` (6) | Design facts, evidence, recipes and frozen source preparation. |
-| `execution/` (5) | Physical execution, output proof and deterministic checkpoint delivery. |
-| `workflow/` (21) | The three entry points above, professional adapters, diagnosis/handoff, comparison/validation and replay/recovery. |
+| `core/` (19 modules) | Public contracts (`contracts.py`), JSON/metric validation (`result_io.py`, `handoff_io.py`), selection/proof policies, deployment config, named resource budgets (`resources.py`), toolchain profile (`toolchain.py`), EF job/lifecycle helpers |
+| `facts/` (6 modules) | Design fact export/import/SDK verification (`design_facts.py`), stage facts, ORFS recipes (`flow_recipe.py`), DPL cases, code candidate evidence, frozen source snapshots (`source_snapshot.py`) |
+| `execution/` (5 modules) | Baseline/replay physical execution (`physical.py`), Yosys/EQY logic equivalence (`logic.py`, `eqy.py`), native GRT execution (`native_physical.py`), deterministic checkpoint delivery (`delivery.py`) |
+| `workflow/` (17 modules) | CLI & command handlers, specialist adapters (`flow.py`, `dpl.py`, `goal.py`, `eco.py`), Flow terminal delivery (`flow_delivery.py`), diagnosis, comparison, validation, continuation, and recovery |
 
-Dependencies go to the same or a lower package and obey the original five
-logical layers without cycles. `core/` includes execution primitives; it is
-not a pure value-object package. Goal and ECO have separate owners. `native`
-only re-exports its six original objects. The four specialist adapters retain
-the same six typed arguments while preserving native algorithm differences.
+Dependencies point strictly to the same or a lower layer without cycles, enforced
+by [`tests/test_root_architecture.py`](../tests/test_root_architecture.py).
 
-Start with `core/contracts.py` for Result, Handoff and SpecialistRequest/Reply.
-`result_io.py` and `handoff_io.py` validate existing wire formats and preserve
-raw-file hashes. Invalid data is rejected; finite constraint failures remain
-research evidence. Specialist promotion, independent validation and platform
-adoption are distinct decisions.
+## Public contracts & key invariants
 
-`core/toolchain.py` consumes the versioned integration layout compatible with
-the pinned Toolkits family. `core/resources.py` resolves explicit task budgets
-and checks total EF capacity before new submission/upload or native dispatch.
-EF still owns scheduling. Completed recovery keeps its original identity and
-saved resources. The fixed `_compat.py` table and two minimal root runners
-preserve 49 legacy module identities; new code imports canonical owners.
+- `chip_evolve/__init__.py` exports the 11 core contract types from `core/contracts.py` without importing `workflow/` eagerly.
+- `result_io.py` and `handoff_io.py` reject `NaN`, `Inf`, missing required fields, and malformed types before EDA submission, while retaining finite out-of-spec results as diagnostic evidence.
+- Specialist promotion, independent validation (`validate`), and platform adoption (`select`) remain separate decisions.
+- `core/resources.py` resolves named presets from `core/profiles/resources-v1.json`, honors explicit budget overrides, and checks total capacity against EF `/kernel/health` before dispatch.
+- `workflow/recovery.py` resumes saved tasks and deterministic deliveries without restarting native model searches.
 
-`delivery` verifies all candidate evidence before further EDA and rejects
-corrupt completed references. Flow terminal delivery owns a separate lock;
-lock order remains business lock then flow-delivery lock. A failed native
-search remains `evidence_only`, even if measured branches can be delivered.
-
-`resume` reuses saved tasks and continues deterministic delivery. Exit 3 means
-pending, not completed or cancelled. `validate` independently proves outputs,
-replays physical work and checks SDK facts. `select` records the caller's
-adoption decision only with matching validation and constraints. No historical
-result is rewritten to repair recovery.
-
-See [Architecture](../ARCHITECTURE.md) for the full chain and
-[Task status](../TASKS.md) for the actual verification scope. Complete real Code
-additional delivery, Flow collector and some Goal historical recovery evidence
-remain inherited gaps; directory moves and GCD checks do not close them.
-TUI/Web remain frozen pending owner acceptance of the backend prerequisites.
+See [Architecture](../ARCHITECTURE.md) and [Engineering status](../TASKS.md) for the
+full system diagram and verification scope.

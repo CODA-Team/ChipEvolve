@@ -15,8 +15,8 @@
     },
     {
       "path": "data-foundation",
-      "source_commit": "1bbfa2731370965259423066cf34b56f7bb37ee6",
-      "source_tree": "e3419dc3d3a825b2bb48ad46a8a3bb48cc8b1bf5",
+      "source_commit": "d3a5079011ac125d1d4615e014422fbddc3e6098",
+      "source_tree": "5c3b3fb6f3aeedbdf9f435850fe00aff83328a89",
       "url": "https://github.com/CODA-Team/ChipEvolve.git",
       "branch": "modules/data-foundation"
     },
@@ -70,8 +70,8 @@
     },
     {
       "path": "agent/timing-eco-agent",
-      "source_commit": "8b1788daf8bc34d4f7648fd989ec3e632cc3da59",
-      "source_tree": "d4b8d46f3066178cc115fbf6c53e78f8a9670d7d",
+      "source_commit": "fb956e3837f161f18a3da3f7106cf2c6b5980eee",
+      "source_tree": "458e41c935a7c1f4d1f2a3eda57821d60a215aa9",
       "url": "https://github.com/CODA-Team/ChipEvolve.git",
       "branch": "modules/timing-eco-agent",
       "upstream_url": "https://github.com/ASU-VDA-Lab/TimingECOAgent.git",

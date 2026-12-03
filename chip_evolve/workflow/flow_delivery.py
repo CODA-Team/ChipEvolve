@@ -15,19 +15,19 @@ from chip_evolve.core.contracts import (
     CandidateCollection,
     ObjectiveRef,
 )
-from chip_evolve.facts.design_facts import publish
 from chip_evolve.core.jobs import Jobs, digest
-from chip_evolve.execution.physical import measure
 from chip_evolve.core.result_io import (
-    file_ref,
-    load_result,
-    read_document,
-    object_at,
-    required,
-    identifier,
-    text,
     count,
+    file_ref,
+    identifier,
+    load_result,
+    object_at,
+    read_document,
+    required,
+    text,
 )
+from chip_evolve.execution.physical import measure
+from chip_evolve.facts.design_facts import publish
 
 
 def _check_objective(design_id: str, objective: ObjectiveRef) -> None:

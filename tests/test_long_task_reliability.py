@@ -20,6 +20,7 @@ def test_replay_can_reuse_frozen_pdk_from_a_previous_continuation(
 
     from tests.support import verify_long_task_reliability
     from tests.test_local_business import deployment
+    from chip_evolve.core import runtime
     from chip_evolve.execution import physical
 
     binary = tmp_path / "openroad"
@@ -48,7 +49,7 @@ def test_replay_can_reuse_frozen_pdk_from_a_previous_continuation(
         return {"run_id": "final"}
 
     monkeypatch.setattr(physical, "qualify", qualify)
-    monkeypatch.setattr(physical, "container", lambda deployment, command: command)
+    monkeypatch.setattr(runtime, "container", lambda deployment, command: command)
     monkeypatch.setattr(
         verify_long_task_reliability,
         "Jobs",

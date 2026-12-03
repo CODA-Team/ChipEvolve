@@ -3,17 +3,12 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
 from dataclasses import dataclass, replace
-from typing import Literal
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 
-from chip_evolve.core.config import Deployment, business_lock, read, write
-from chip_evolve.core.jobs import Jobs, digest
-from chip_evolve.facts.design_facts import import_snapshot as import_snapshot
-from chip_evolve.execution import physical
-from chip_evolve.facts import flow_recipe, code_evidence
 from chip_evolve.core.candidates import deliver_candidates
+from chip_evolve.core.config import Deployment, business_lock, read, write
 from chip_evolve.core.contracts import (
     BusinessInputError,
     CandidateStatus,
@@ -23,22 +18,25 @@ from chip_evolve.core.contracts import (
     JSONValue,
     NativeCandidateEvidence,
 )
+from chip_evolve.core.jobs import Jobs, digest
+from chip_evolve.core.lifecycle import WorkPending, pending
 from chip_evolve.core.result_io import (
-    wire_object,
+    boolean,
+    count,
+    file_ref,
     freeze,
-    object_at,
     identifier,
+    object_at,
+    parse_metrics,
+    path_value,
     required,
+    sequence,
     sha256,
     text,
-    sequence,
-    path_value,
-    boolean,
-    file_ref,
-    parse_metrics,
-    count,
+    wire_object,
 )
-from chip_evolve.core.lifecycle import WorkPending, pending
+from chip_evolve.execution import physical
+from chip_evolve.facts import code_evidence, flow_recipe
 
 
 def checkpoint(

@@ -20,10 +20,10 @@ from chip_evolve.core.contracts import (
     SpecialistKind,
 )
 from chip_evolve.core.result_io import (
-    read_document,
     identifier,
     object_at,
     path_value,
+    read_document,
     registered_ref,
     required,
     sha256,

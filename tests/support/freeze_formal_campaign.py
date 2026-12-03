@@ -14,7 +14,7 @@ from chip_evolve.core.candidates import result_frame
 from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.workflow.environment import check_environment, reference
 from chip_evolve.core.selection import checked_validation
-from chip_evolve.workflow.validation import query_facts
+from chip_evolve.facts.design_facts import query_facts
 
 SCHEMA = "chip-evolve.preflight.v1"
 
