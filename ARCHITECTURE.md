@@ -45,13 +45,10 @@ The installer checks each module against its Git pin and builds wheels from thos
 
 ## Root package layers
 
-The root package has 51 implementation modules in four responsibility packages
-(core 19, facts 6, execution 5, workflow 21), plus eight compatibility/initialization files. Release cleanup gave shared
-artifact inputs, source snapshots, container commands and business recovery
-their own owners. Slice 4B adds explicit business contracts and three input
-boundaries for results, handoffs and CLI-independent requests. Imports point toward the same
-or a lower layer. Same-layer imports form an acyclic graph. The root architecture
-tests inspect imports at every AST depth, including function-local imports.
+The root package groups implementation in `core/`, `facts/`, `execution/`
+and `workflow/`. Imports point toward the same or a lower layer. The
+architecture tests check dependency direction and cycles, including imports
+inside functions.
 
 | Layer | Responsibility | Modules |
 |---|---|---|
@@ -127,19 +124,15 @@ original candidate as well as on the replay.
 Saved `request.json`, `result.json` and `handoff-input.json` keep their existing
 wire layouts. Saved budgets and successful recovery are not re-normalized.
 An unmeasured native checkpoint has its own input variant for explicit ORFS
-replay; it is never presented as a complete final Result. Public Python specialist
-callers must adopt the new request/result/reply types; the CLI arguments retain
-their existing signatures. Slice 4C separates Goal/ECO ownership and removes the
-five private cross-module calls. Environment and resource ownership now live in `core/toolchain.py` and
-`core/resources.py`; TUI and Web remain frozen pending business acceptance.
+replay. Public Python specialist callers use the typed request, result and
+reply objects.
 
 ## Read the business stages
 
-The three reading entry points are **`cli.py`, `commands.py`, and
-`professional.py`**. The remaining specialist modules adapt native agents,
-replay saved work, or recover delivery. These responsibilities will remain the
-reading guide for `workflow/`: start with these three files. The other 18 files
-are professional adapters, handoff/diagnosis, comparison/validation or replay/recovery implementations.
+Start with [`cli.py`](chip_evolve/workflow/cli.py),
+[`commands.py`](chip_evolve/workflow/commands.py) and
+[`professional.py`](chip_evolve/workflow/professional.py). They connect CLI
+arguments, business execution, and specialist handoff.
 
 `commands.run_experiment` first inspects a typed request, then creates and saves
 one experiment, executes it under the business lock, and projects the original
@@ -170,15 +163,6 @@ Flow's successful and failed terminal paths share one delivery owner. It uses
 experiment lock is acquired first. Failed or timed-out search evidence remains
 `evidence_only`, even when its completed physical branches are delivered.
 
-The Slice 4C engineering checks and short ECO runtime receipts are recorded in
-`var/release/slice4c-20261128/`. Complete real Code evolution delivery and Flow
-collector acceptance remain pending where historical materials have not been
-qualified. Unit tests and an ECO no-op do not close those gaps. The owner has accepted
-Slice 4C with these limits and approved Slice 4D. Initial Git synchronization completed at `4c8bccd`. Slice 4D now consolidates
-profile/resources, implements the four-package mapping and archives 377 frozen files;
-its engineering and runtime gates are tracked separately from business acceptance. See the [release scope](docs/release/2026-11-28/ACCEPTANCE.md).
-
-
 ## Environment and resource ownership
 
 `core/toolchain.py` binds a versioned **root integration profile**, compatible
@@ -203,11 +187,8 @@ and status reporting. Explicit memory requests are bounded by that capacity.
 The 6 GiB default applies when a request omits a memory limit. The stack's
 `--workers` setting limits how many attempts can run within the shared budget.
 
-`_compat.py` contains 47 fixed eager aliases; two root runner files cover the
-remaining legacy module names. All 49 resolve to the canonical module objects.
-There is no import hook, path injection or compatibility symlink. Recursive AST
-gates inspect 51 implementations and eight skeleton files, including the fixed
-runtime edges, at every import depth. Physical and logical graphs are audited.
+`_compat.py` and the two root runners keep earlier import and command entry
+points bound to implementations in the four packages.
 
 ## Evidence and adoption
 
@@ -222,12 +203,5 @@ routed candidate receipts before reading artifacts from EF. Completed physical
 candidates from a failed search are delivered as evidence with the original
 campaign failure still visible.
 Frozen history lives in `archive/`, maintained test drivers in `tests/support/`,
-and runtime evidence in the configured `var/` instance. Wheel installation
-and frozen specialist source dependencies are both documented; the platform
-is not claimed to run with every source checkout removed.
-
-
-Slice 4D engineering evidence: [report](docs/release/2026-11-29/SLICE4D_REPORT.md).
-The root gate passed 1,347 tests; default GCD proof, replay, adoption and
-completed recovery passed. Owner business acceptance and Git delivery remain
-separate; TUI/Web remain frozen.
+and runtime evidence in the configured `var/` instance. See the [release
+status](TASKS.md) for what has been verified and the current acceptance scope.

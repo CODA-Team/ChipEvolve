@@ -1,0 +1,24 @@
+{
+  "folders": [
+    {
+      "name": "ChipEvolve",
+      "path": "."
+    }
+  ],
+  "settings": {
+    "files.exclude": {
+      "archive": true,
+      "discarded": true,
+      "docs/release": true,
+      "dpl_evolve_state": true,
+      "var": true,
+      "wheelhouse": true,
+      "**/.venv": true,
+      "**/__pycache__": true,
+      "**/.mypy_cache": true,
+      "**/.pytest_cache": true,
+      "**/.ruff_cache": true,
+      "**/*.egg-info": true
+    }
+  }
+}

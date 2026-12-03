@@ -34,6 +34,10 @@ handoff/diagnosis, comparison/validation and replay/recovery implementations.
 
 The root package `chip_evolve/` implements the commands behind `chip-evolve.py`. The nine modules are Git submodules, each pinned to a specific revision. Use the [Agent dispatch table](agent/README.md) to choose a specialist based on the evidence, the starting point, and the permitted changes. See [Architecture](ARCHITECTURE.md) and [Task status](TASKS.md) for workflow and validation scope.
 
+In VS Code, open [ChipEvolve.code-workspace](ChipEvolve.code-workspace) to browse
+the current source and guides. Historical evidence is linked from
+[Task status](TASKS.md), and each experiment writes logs under its `var/` instance.
+
 ## Run the small GCD example
 
 The [ASP-DAC backend walkthrough](docs/tutorial.md) follows this example from

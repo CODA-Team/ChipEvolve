@@ -7,6 +7,10 @@ of earlier work, not current installation, runtime or test entry points.
 - `experiments/`: 121 earlier experiment, ablation and delivery files.
 - [INDEX.csv](INDEX.csv): original path, current path, SHA256, category and source state.
 
+The [October server audit](records/SERVER_AUDIT_20261008.md) describes the
+original host and directory layout. The [backend engineering
+history](../docs/release/2026-12-03/ENGINEERING_HISTORY.md) records later slices.
+
 References inside frozen files describe their original workspace. Moving a
 historical script does not qualify it to run in the current environment. Use
 [the quickstart](../README.md), [runtime tools](../admin/README.md) and

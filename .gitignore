@@ -2,6 +2,7 @@
 # Local dependencies and runtime state are not source assets.
 wheelhouse/
 var/
+/dpl_evolve_state/
 .venv/
 .pytest_cache/
 .ruff_cache/
