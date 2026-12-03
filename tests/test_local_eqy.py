@@ -171,7 +171,7 @@ def test_proof_submission_uses_explicit_validation_budget_without_changing_strat
             )
     assert calls[0]["seconds"] == (3600 if seconds is None else seconds)
     assert calls[0]["cpu"] == 4
-    assert calls[0]["memory_gib"] == (32 if seconds is None else 64)
+    assert calls[0]["memory_gib"] == (16 if seconds is None else 64)
     assert calls[0]["parent"] == "run-candidate"
     assert calls[0]["objective"] == Path("objective.json")
     if engine == "eqy":
