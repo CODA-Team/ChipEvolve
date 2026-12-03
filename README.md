@@ -39,7 +39,7 @@ The root package `chip_evolve/` implements the commands behind `chip-evolve.py`.
 The [ASP-DAC backend walkthrough](docs/tutorial.md) follows this example from
 task submission to the SDK and identifies the interfaces a frontend can use.
 
-Use a checkout of the engineering candidate with all nine pinned submodules initialized. You need Linux, Git, Python 3.12 with `venv`, Apptainer, and an ORFS SIF with the Nangate45 GCD example. The qualified image is based on ORFS `5105b0a77` and OpenROAD `27288f5c90`. Pass its absolute path in `ORFS_SIF`. The GCD flow reserves up to eight available CPU cores and 4 GiB of memory. To set smaller stack capacity, pass `--cpu-cores` and `--memory-gib` to `init`.
+Use a checkout of the engineering candidate with all nine pinned submodules initialized. You need Linux, Git, Python 3.12 with `venv`, Apptainer, and an ORFS SIF with the Nangate45 GCD example. The qualified image is based on ORFS `5105b0a77` and OpenROAD `27288f5c90`. Pass its absolute path in `ORFS_SIF`. The commands below allocate four CPU cores and 8 GiB for the tutorial, including independent validation. The baseline ORFS task reserves 4 GiB.
 
 On openEuler 24.03, install Apptainer from the distribution's package repository.
 If running inside another container, allow Apptainer to mount its own `/proc`.
@@ -75,7 +75,7 @@ bash admin/checkout_modules.sh
 python3 admin/bootstrap.py --output var/bootstrap
 
 python3 admin/release/stack.py init --workspace . --instance gcd-demo \
-  --image "$ORFS_SIF" --config var/gcd-stack.json
+  --image "$ORFS_SIF" --config var/gcd-stack.json --cpu-cores 4 --memory-gib 8
 python3 admin/release/stack.py prepare-gcd --config var/gcd-stack.json
 python3 admin/release/stack.py start --config var/gcd-stack.json
 
@@ -206,6 +206,9 @@ its own `.venv`. The root suite uses `admin/.venv` and its tests are named
 GoalEvolve's platform check runs `tests/unit`. With the paper archive checked
 out, run `python3 dev.py goalevolve check tests/artifact` to check its layout
 and manifests as well.
+Bootstrap installs Pyright's bundled Node.js runtime into the Query Agent
+environment. Include the pinned `nodejs-wheel-binaries` wheel in an offline
+dependency directory used for the checks.
 
 The release candidate is published on `engineering/cleanup-b6cfd1d`. See [engineering status](TASKS.md) for verified platforms and specialist runs. Historical experiment records remain in Git and under `archive/`, and the previous implementation is in [`discarded/`](discarded/).
 

@@ -44,7 +44,7 @@ ENVIRONMENT_DEPENDENCIES = {
     "execution-foundation": ["mypy", "black"],
     "agent/query-agent": [
         "pydantic",
-        "pyright",
+        "pyright[nodejs]",
         "import-linter",
     ],
     "agent/flow-agent": [

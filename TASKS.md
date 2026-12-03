@@ -257,3 +257,16 @@ the isolated copy and recovered the same result after restoration.
 Both Python examples in the ASP-DAC walkthrough ran against the installed
 GCD instance. The fact example reads setup worst slack, total power and area
 with canonical units through Data Interface.
+
+## Clean installation (pending business acceptance)
+
+A fresh checkout of `f26d234` used the public module checkout script with a
+local mirror of the exact pins. It rebuilt 11 wheels, installed ten Python
+environments and ran the single-host GCD walkthrough with its authoring
+workspace hidden. Baseline, independent replay, adoption, SDK reads and
+recovery after restarting the stack passed.
+
+The Query Agent checks now install Node.js 24.19.0 through Pyright's Node.js
+extra. The previous installation selected Node.js 10 on a system-only PATH
+and failed. With the pinned wheel, Pyright and all 228 Query Agent tests
+passed with the same PATH.
