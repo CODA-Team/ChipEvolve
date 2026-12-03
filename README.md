@@ -45,7 +45,7 @@ SDK queries, validation, adoption, and recovery.
 - An ORFS Apptainer image (`ORFS_SIF`) containing ORFS `5105b0a77` and OpenROAD `27288f5c90`
 
 ```bash
-git clone --branch engineering/release-20261203 https://github.com/CODA-Team/ChipEvolve.git
+git clone https://github.com/CODA-Team/ChipEvolve.git
 cd ChipEvolve
 ```
 
