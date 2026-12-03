@@ -5,7 +5,7 @@ service preparation; business commands start at `chip-evolve.py`.
 
 | Files | Responsibility |
 |---|---|
-| `checkout_modules.sh` | Check the nine Git pins against the source manifest. |
+| `checkout_modules.sh` | Check out the nine Git submodules at their pinned commits. |
 | `bootstrap.py`, `package_release.py`, `install_workspace.py`, `requirements-constraints.txt` | Build pinned wheels and install ten independent environments. |
 | `release/stack.py` | Prepare, start, inspect and safely stop a named EF/DF instance. |
 | `release/gcd_flow.py` | Shared GCD recipe, with an optional native Flow binding. |
@@ -16,10 +16,11 @@ service preparation; business commands start at `chip-evolve.py`.
 The root integration layout and resource defaults have one source:
 `chip_evolve/core/profiles/`. A prepared instance binds their identities,
 the actual image and installed Toolkits files in `runtime-profile.json`.
-The stack checks its declared capacity against EF's `/kernel/health` response.
-Stop/status retain access to the original owned processes even if a profile
-has become invalid. Instances, environments, wheels and logs belong under
-`var/` or the existing per-project `.venv` locations; they are not release source.
+Startup checks the instance state and capacity at EF's `/kernel/health` and
+the writable snapshot database at DF's `/health`. When stopping, the stack
+checks for active work at the execution port from the recorded launch command.
+Instances, wheels and logs live under `var/`. Each project's environment lives
+in its own `.venv` directory.
 
 Run `python3 dev.py root check` for dependency, lint, formatting and all root
 `tests/test_*.py` checks. Maintained experiment helpers used by tests live in

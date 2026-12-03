@@ -126,11 +126,82 @@ def test_stack_checks_the_serving_instance_and_its_budget(tmp_path):
         "capacity": {"budget_cpu_cores": 4, "budget_memory_bytes": 8 << 30},
     }
     stack.check_execution_health(config, health)
+    with pytest.raises(RuntimeError, match="install the pinned EF wheel"):
+        stack.check_execution_health(config, {**health, "state_root": None})
     with pytest.raises(RuntimeError, match="different execution state"):
         stack.check_execution_health(config, {**health, "state_root": str(tmp_path)})
     health["capacity"]["budget_memory_bytes"] = 4 << 30
     with pytest.raises(RuntimeError, match="reported CPU or memory budget differs"):
         stack.check_execution_health(config, health)
+
+
+def test_started_stack_rejects_a_different_data_catalogue(tmp_path, monkeypatch):
+    config = {
+        "workspace": str(tmp_path),
+        "state_root": str(tmp_path),
+        "cpu_cores": 4,
+        "memory_gib": 8,
+    }
+    (tmp_path / "processes.json").write_text("{}")
+    health = {
+        "execution": {
+            "owned_process_alive": True,
+            "health": {
+                "service": "kernel",
+                "status": "ok",
+                "state_root": str(tmp_path / "execution"),
+                "capacity": {"budget_cpu_cores": 4, "budget_memory_bytes": 8 << 30},
+            },
+        },
+        "data": {
+            "owned_process_alive": True,
+            "health": {
+                "app": "data_foundation",
+                "status": "ok",
+                "database": {
+                    "path": str(tmp_path / "data/snapshots.sqlite"),
+                    "read_only": False,
+                },
+            },
+        },
+    }
+    monkeypatch.setattr(stack, "status", lambda _: health)
+    assert stack.start(config)["already_started"]
+
+    health["data"]["health"]["database"]["path"] = str(tmp_path / "other.sqlite")
+    with pytest.raises(RuntimeError, match="different data catalogue"):
+        stack.start(config)
+    health["data"]["health"]["database"].update(
+        path=str(tmp_path / "data/snapshots.sqlite"), read_only=True
+    )
+    with pytest.raises(RuntimeError, match="read-write mode"):
+        stack.start(config)
+
+
+def test_stop_checks_active_tasks_at_the_registered_execution_port(
+    tmp_path, monkeypatch
+):
+    config = {"state_root": str(tmp_path), "kernel_port": 29710}
+    record = {
+        "execution": {
+            "pid": 123,
+            "command": ["python", "-m", "openroad_platform_gateway", "--port", "29711"],
+        },
+    }
+    (tmp_path / "processes.json").write_text(json.dumps(record))
+    signals = []
+    monkeypatch.setattr(stack, "identity_matches", lambda _: not signals)
+    monkeypatch.setattr(stack.os, "kill", lambda *args: signals.append(args))
+
+    def health_or_runs(url, **_):
+        if "29711" in url and "status=running" in url:
+            return {"runs": [{"run_id": "run-in-progress"}]}
+        return {"runs": []}
+
+    monkeypatch.setattr(stack, "get", health_or_runs)
+    with pytest.raises(RuntimeError, match="run-in-progress"):
+        stack.stop(config)
+    assert signals == []
 
 
 @pytest.mark.parametrize("cpu,memory", [(2, 12), (4, 4)])

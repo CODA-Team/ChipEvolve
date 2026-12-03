@@ -287,3 +287,16 @@ directory empty. The root launcher and the TimingECOAgent change were tested
 together. The local gate passed 3,214 tests with six host-dependent skips.
 Updating the published root pin requires the matching module commit to be
 available on its platform branch.
+
+## Local stack ownership (pending business acceptance)
+
+Startup verifies that Data Foundation is serving the instance's writable
+snapshot database. An Execution Foundation health response without its
+execution state now points the operator to the pinned wheel installation.
+Stop checks the task queue at the port from the recorded execution process.
+
+Two isolated stacks with the pinned wheels reproduced the old startup
+accepting another catalogue. The current startup rejected it. With a short
+task running in the first instance, stop refused a configuration pointing to
+the idle second instance. After the task succeeded, the same command stopped
+only the first instance. The root gate passed 1,440 tests.

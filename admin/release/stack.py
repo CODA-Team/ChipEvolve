@@ -197,7 +197,10 @@ def stop(config):
     records = json.loads(path.read_text())
     live = {name: row for name, row in records.items() if identity_matches(row)}
     if "execution" in live:
-        url = f"http://127.0.0.1:{config['kernel_port']}/kernel/runs"
+        # The configuration may have changed since this process started.
+        command = live["execution"]["command"]
+        port = command[command.index("--port") + 1]
+        url = f"http://127.0.0.1:{port}/kernel/runs"
         for phase in (
             "queued",
             "preparing",
@@ -231,6 +234,11 @@ def stop(config):
 def check_execution_health(config, health):
     if health.get("service") != "kernel" or health.get("status") != "ok":
         raise RuntimeError("EF did not report a healthy kernel")
+    if not health.get("state_root"):
+        raise RuntimeError(
+            "EF health does not report its execution state. "
+            "Run bootstrap for this checkout to install the pinned EF wheel."
+        )
     state_root = str((Path(config["state_root"]) / "execution").resolve())
     if health.get("state_root") != state_root:
         raise RuntimeError(
@@ -245,6 +253,20 @@ def check_execution_health(config, health):
         raise RuntimeError("EF's reported CPU or memory budget differs from the stack")
 
 
+def check_data_health(config, health):
+    if health.get("app") != "data_foundation" or health.get("status") != "ok":
+        raise RuntimeError("DF did not report a healthy data service")
+    database = health.get("database", {})
+    expected = str((Path(config["state_root"]) / "data/snapshots.sqlite").resolve())
+    actual = database.get("path")
+    if actual != expected:
+        raise RuntimeError(
+            f"DF is serving a different data catalogue at {actual}. Expected {expected}"
+        )
+    if database.get("read_only") is not False:
+        raise RuntimeError("DF must serve the instance catalogue in read-write mode")
+
+
 def start(config):
     root = Path(config["workspace"])
     state = Path(config["state_root"])
@@ -256,6 +278,7 @@ def start(config):
             row["owned_process_alive"] and "health" in row for row in current.values()
         ):
             check_execution_health(config, current["execution"]["health"])
+            check_data_health(config, current["data"]["health"])
             return {"already_started": True, "status": current}
         raise RuntimeError(
             "Existing instance record needs an explicit stop before a new start."
@@ -323,7 +346,8 @@ def start(config):
             except (OSError, ValueError):
                 time.sleep(0.2)
                 continue
-            if name != "execution":
+            if name == "data":
+                check_data_health(config, healthy)
                 break
             check_execution_health(config, healthy)
             if any(worker["state"] != "stale" for worker in healthy["workers"]):
