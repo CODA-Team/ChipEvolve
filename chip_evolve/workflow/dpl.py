@@ -194,6 +194,7 @@ def _run_dpl_transport(
         "state_root": str(experiment / "native-state"),
         "operations_root": str(experiment / "operations"),
         "client_python": deployment.value["client_python"],
+        "agent_python": python,
         "kernel_url": deployment.value["kernel_url"],
         "experiment_id": args.design + "-" + experiment.name,
         "platform": design["platform"],
@@ -273,36 +274,38 @@ def _run_dpl_transport(
             "evolve_default",
         )
     ]
-    if args.operation == "replay" and not args.code_source:
-        installation = Path(binding["candidate_source"]) / "install/OpenROAD"
-        candidate = materialize_dpl_replay(
-            installation, Path(profile["state_root"]), experiment
-        )
-    if args.operation == "replay" and args.code_source:
-        variant = Path(profile["state_root"]) / "replayed-code"
-        freeze(args.code_source.resolve(), variant / "dpl_evolve", git_metadata=True)
-        folder = experiment / "code-build"
-        folder.mkdir()
-        invoke(
-            [
-                python,
-                str(source / "scripts/workspace/build_openroad_variant_relink.py"),
-                "--variant-root",
-                str(variant),
-                "--dpl-src",
-                str(variant / "dpl_evolve"),
-                "--core-root",
-                profile["core_root"],
-                "--threads",
-                str(variant_threads),
-            ],
-            source,
-            env,
-            folder,
-            args.seconds,
-        )
-        candidate = variant / "install/OpenROAD/bin/openroad"
     if args.operation == "replay":
+        if args.code_source:
+            variant = Path(profile["state_root"]) / "replayed-code"
+            freeze(
+                args.code_source.resolve(), variant / "dpl_evolve", git_metadata=True
+            )
+            folder = experiment / "code-build"
+            folder.mkdir()
+            invoke(
+                [
+                    python,
+                    str(source / "scripts/workspace/build_openroad_variant_relink.py"),
+                    "--variant-root",
+                    str(variant),
+                    "--dpl-src",
+                    str(variant / "dpl_evolve"),
+                    "--core-root",
+                    profile["core_root"],
+                    "--threads",
+                    str(variant_threads),
+                ],
+                source,
+                env,
+                folder,
+                args.seconds,
+            )
+            candidate = variant / "install/OpenROAD/bin/openroad"
+        else:
+            installation = Path(binding["candidate_source"]) / "install/OpenROAD"
+            candidate = materialize_dpl_replay(
+                installation, Path(profile["state_root"]), experiment
+            )
         baseline_tags.append(("evolve_default", "source-replay", str(candidate)))
     results = {}
     for method, tag, binary in baseline_tags:

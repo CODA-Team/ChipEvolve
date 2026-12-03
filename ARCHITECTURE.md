@@ -161,6 +161,9 @@ and summarizes the inventory. The output lock covers the whole transaction.
 Completed manifest/result references must match their recorded hashes; damage
 is rejected without a new submission or a historical-file repair. Failed
 candidates stay failed, and native promotion remains separate from adoption.
+Candidate export verifies the experiment's frozen controller files and runs in
+the recorded specialist Python environment. Completed recovery checks that
+the inventory still belongs to the run returned to the caller.
 
 Flow's successful and failed terminal paths share one delivery owner. It uses
 `experiment/flow-delivery-lock/`; when both locks are needed, the original

@@ -204,3 +204,18 @@ Mixed campaign receipts were rejected before artifact transfer in both paths.
 The affected gates passed 1,431 root tests and 393 execution tests with six
 host-dependent skips. Pyright reported zero errors in the 7-file strict and
 20-file core checks. This checkpoint is available locally.
+
+## Code candidate handoffs (pending business acceptance)
+
+Candidate export uses the frozen DPL or Goal controller and its recorded Python
+environment. Completed recovery verifies the candidate inventory against the
+saved result and selected run. Missing evidence, changed controller files and
+manifests from a different run are rejected.
+
+The pinned local installation passed 3,208 tests with six host-dependent skips.
+Four archived GoalEvolve Student checkpoints matched their EF registrations.
+Common OpenROAD measurement produced zero route DRC for each. Both fact views
+were readable through the SDK, and restarting the stack preserved each Run ID.
+The current DPL collector recovered the registered winner and kept its Run ID
+without a new EF task. A current DPL run with additional non-winning candidates
+still needs acceptance. Native search was outside this measurement run.

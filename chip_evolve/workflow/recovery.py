@@ -6,7 +6,9 @@ from pathlib import Path
 from typing import Any
 
 from chip_evolve.core.config import Deployment, read, write
+from chip_evolve.core.contracts import BusinessInputError
 from chip_evolve.execution import delivery, native_physical, physical
+from chip_evolve.facts.code_evidence import summarize_inventory
 from chip_evolve.workflow import environment, flow, goal
 from chip_evolve.core.jobs import digest
 
@@ -38,6 +40,17 @@ def recover(deployment: Deployment, design_id: str, key: str) -> dict[str, Any]:
                 raise ValueError(
                     "Completed result differs from original requested objective"
                 )
+            if "native_candidate_evidence" in result:
+                evidence = summarize_inventory(
+                    experiment / "native-candidates" / "inventory.json",
+                    selected_run_id=result["run_id"],
+                )
+                if evidence.to_wire() != result["native_candidate_evidence"]:
+                    raise BusinessInputError(
+                        "changed_input",
+                        "$.native_candidate_evidence",
+                        "Completed result differs from its frozen candidate inventory",
+                    )
             return result
         history = experiment / "status-before-recovery.json"
         if not history.exists():

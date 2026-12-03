@@ -49,33 +49,44 @@ from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.core.jobs import digest
 
 
-def reference(path: Path) -> dict[str, str]:
-    return {"path": str(path.resolve()), "sha256": digest(path)}
-
-
-def _export(
-    deployment: Deployment, experiment: Path, capability: str, output: Path
-) -> None:
+def _export(experiment: Path, capability: CodeCapability, output: Path) -> None:
     profile_path = experiment / "profile.json"
     profile = read(profile_path)
-    binding = deployment.value["professional"][capability]
-    source = Path(binding["source"])
+    source = (experiment / "controller").resolve()
+    if Path(profile["agent_root"]).resolve() != source:
+        raise BusinessInputError(
+            "identity_mismatch",
+            "$.profile.agent_root",
+            "Expected this experiment's controller",
+        )
     module = (
         "scripts.platform.candidate_evidence"
         if capability == "dpl"
         else "goalevolve.platform.candidate_evidence"
     )
+    script = module.replace(".", "/") + ".py"
+    files = profile["controller_files"]
+    if script not in files:
+        raise BusinessInputError(
+            "missing_evidence", "$.profile.controller_files", "Exporter was not frozen"
+        )
+    for name, expected_sha in files.items():
+        _checked_file(
+            {"path": name, "sha256": expected_sha}, source, "$.profile.controller_files"
+        )
     env = dict(
         os.environ,
-        PYTHONNOUSERSITE="1",
         NO_PROXY="localhost,127.0.0.1,::1",
         no_proxy="localhost,127.0.0.1,::1",
     )
     if capability == "dpl":
         env.update(profile["container_environment"])
-    env["PYTHONPYCACHEPREFIX"] = str(output.parent / "pycache")
+        env["DPL_EVOLVE_SKIP_ENV_SH"] = "1"
     command = [
-        profile.get("agent_python", profile["client_python"]),
+        profile.get("agent_python") or profile["client_python"],
+        "-E",
+        "-s",
+        "-B",
         "-m",
         module,
         "--profile",
@@ -89,10 +100,7 @@ def _export(
         subprocess.run(command, cwd=source, env=env, stdout=log, stderr=log, check=True)
     value = read(output)
     value["exporter"] = {
-        "commit": subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=source, text=True
-        ).strip(),
-        "script": reference(source / (module.replace(".", "/") + ".py")),
+        "script": {"path": str(source / script), "sha256": files[script]},
     }
     write(output, value)
 
@@ -178,7 +186,7 @@ def export_candidates(
 ) -> NativeCandidateExport:
     """Export and bind native evidence, without running search or EDA."""
     capability = code_capability(capability)
-    _export(deployment, experiment, capability, output)
+    _export(experiment, capability, output)
     origin, exported = read_document(output)
     _, profile = read_document(experiment / "profile.json")
     native_design = identifier(required(profile, "design"), "$.profile.design")
@@ -414,7 +422,9 @@ def _status(value: JSONValue) -> CandidateStatus:
     return value
 
 
-def summarize_inventory(index_path: Path) -> CandidateDeliverySummary:
+def summarize_inventory(
+    index_path: Path, *, selected_run_id: str | None = None
+) -> CandidateDeliverySummary:
     """Validate frozen inventory references; no EDA or environment requalification."""
     origin, value = read_document(index_path)
     if value.get("status") != "completed":
@@ -425,6 +435,15 @@ def summarize_inventory(index_path: Path) -> CandidateDeliverySummary:
         required(value, "manifest"), index_path.parent, "$.inventory.manifest"
     )
     _, manifest = read_document(manifest_ref.path)
+    if (
+        selected_run_id is not None
+        and manifest.get("selected_run_id") != selected_run_id
+    ):
+        raise BusinessInputError(
+            "identity_mismatch",
+            "$.manifest.selected_run_id",
+            "Native candidate inventory belongs to a different selected run",
+        )
     design = identifier(required(manifest, "design_id"), "$.manifest.design_id")
     capability = code_capability(required(manifest, "capability"))
     for ref in sequence(required(manifest, "references"), "$.manifest.references"):

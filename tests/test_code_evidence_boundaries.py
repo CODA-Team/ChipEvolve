@@ -1,6 +1,7 @@
 """Public evidence readers reject damaged receipts before any additional EDA."""
 
 from pathlib import Path
+import sys
 
 import pytest
 from openroad_platform_client import KernelClient
@@ -9,7 +10,101 @@ from chip_evolve.facts import code_evidence
 from chip_evolve.core.config import read, write
 from chip_evolve.core.contracts import BusinessInputError
 from chip_evolve.core.jobs import digest
+from chip_evolve.workflow.recovery import recover
 from tests.test_code_candidate_delivery import inputs, collect
+
+
+@pytest.mark.parametrize(
+    ("capability", "module"),
+    [
+        ("dpl", "scripts/platform/candidate_evidence.py"),
+        ("goal", "goalevolve/platform/candidate_evidence.py"),
+    ],
+)
+def test_export_uses_frozen_controller_and_ignores_ambient_python(
+    tmp_path, monkeypatch, capability, module
+):
+    checkout = tmp_path / "checkout"
+    script = checkout / module
+    script.parent.mkdir(parents=True)
+    script.write_text(
+        "import json, pathlib, sys\n"
+        "pathlib.Path(sys.argv[sys.argv.index('--output') + 1]).write_text("
+        "json.dumps({'entry': 'live checkout'}))\n"
+    )
+    experiment = tmp_path / "experiment"
+    controller = experiment / "controller"
+    frozen = controller / module
+    frozen.parent.mkdir(parents=True)
+    (controller / "candidate_helper.py").write_text("ENTRY = 'frozen source'\n")
+    frozen.write_text(
+        "import json, pathlib, sys\n"
+        "from candidate_helper import ENTRY\n"
+        "pathlib.Path(sys.argv[sys.argv.index('--output') + 1]).write_text("
+        "json.dumps({'entry': ENTRY}))\n"
+    )
+    write(
+        experiment / "profile.json",
+        {
+            "agent_root": str(controller),
+            "controller_files": {
+                module: digest(frozen),
+                "candidate_helper.py": digest(controller / "candidate_helper.py"),
+            },
+            "client_python": sys.executable,
+            "agent_python": sys.executable,
+            "container_environment": {"PYTHONPATH": str(checkout)},
+        },
+    )
+    output = experiment / "export.json"
+    monkeypatch.chdir(checkout)
+    monkeypatch.setenv("PYTHONHOME", str(checkout))
+    monkeypatch.setenv("PYTHONPATH", str(checkout))
+    code_evidence._export(experiment, capability, output)
+    assert read(output)["entry"] == "frozen source"
+    assert read(output)["exporter"]["script"]["path"] == str(frozen)
+
+    (controller / "candidate_helper.py").write_text("ENTRY = 'changed'\n")
+    with pytest.raises(BusinessInputError, match="controller"):
+        code_evidence._export(experiment, capability, output)
+    assert read(output)["entry"] == "frozen source"
+
+
+def test_completed_business_recovery_checks_additional_candidate_evidence(
+    tmp_path, monkeypatch
+):
+    data = inputs(
+        tmp_path, monkeypatch, experiment=tmp_path / "experiments/gcd/professional"
+    )
+    d, experiment, selected, *_ = data
+    request = read(experiment / "request.json")
+    write(experiment / "request.json", {**request, "design": "gcd"})
+    metadata = collect(data)
+    result = {**selected, "native_candidate_evidence": metadata}
+    write(experiment / "result.json", result)
+    assert recover(d, "gcd", experiment.name) == result
+    write(experiment / "result.json", {**result, "run_id": "different-run"})
+    with pytest.raises(BusinessInputError, match="different selected run"):
+        recover(d, "gcd", experiment.name)
+    write(
+        experiment / "result.json",
+        {
+            **result,
+            "native_candidate_evidence": {
+                **metadata,
+                "all_eligible_candidates_delivered": False,
+            },
+        },
+    )
+    with pytest.raises(BusinessInputError, match="frozen candidate inventory"):
+        recover(d, "gcd", experiment.name)
+    write(experiment / "result.json", result)
+    index_path = Path(metadata["inventory"]["path"])
+    index = read(index_path)
+    completed = next(c for c in index["candidates"] if c["status"] == "completed")
+    Path(completed["result"]["path"]).unlink()
+    with pytest.raises(BusinessInputError):
+        recover(d, "gcd", experiment.name)
 
 
 @pytest.mark.parametrize(

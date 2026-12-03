@@ -17,11 +17,11 @@ from tests.test_adoption_consistency import frame_at
 from tests.test_local_business import deployment
 
 
-def inputs(tmp_path, monkeypatch):
+def inputs(tmp_path, monkeypatch, *, experiment=None):
     d = deployment(tmp_path)
     d.value["designs"]["gcd"] = {"nickname": "gcd", "top": "gcd_top", "platform": "pdk"}
-    experiment = tmp_path / "professional"
-    experiment.mkdir()
+    experiment = experiment or tmp_path / "professional"
+    experiment.mkdir(parents=True)
     result_path = frame_at(experiment, "selected")
     selected = read(result_path)
     write(experiment / "result.json", selected)
@@ -99,7 +99,7 @@ def inputs(tmp_path, monkeypatch):
     }
     exports, measured = [], []
 
-    def export(deployment, experiment, capability, output):
+    def export(experiment, capability, output):
         exports.append(capability)
         write(output, exported)
 
@@ -282,7 +282,10 @@ def test_goal_producer_uses_registered_snapshot_bytes_not_only_local_receipt(
             }
         ],
     )
-    from chip_evolve.core.contracts import NativeCampaignBinding, NativeCandidateEvidence
+    from chip_evolve.core.contracts import (
+        NativeCampaignBinding,
+        NativeCandidateEvidence,
+    )
     from chip_evolve.core.result_io import file_ref, freeze, object_at
 
     binding = NativeCampaignBinding(
