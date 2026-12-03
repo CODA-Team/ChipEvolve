@@ -23,7 +23,9 @@ Instances, wheels and logs live under `var/`. Each project's environment lives
 in its own `.venv` directory.
 
 Run `python3 dev.py root check` for dependency, lint, formatting and all root
-`tests/test_*.py` checks. Maintained experiment helpers used by tests live in
+`tests/test_*.py` checks. For the gateway integration tests, the root test
+environment installs the same pinned EF and Toolkits wheels as their module
+environments. Maintained experiment helpers used by tests live in
 `tests/support/`; the ARM workflow also uses its capture-instance helper.
 
 [FILE_CATALOG.csv](FILE_CATALOG.csv) records original and **current** paths,

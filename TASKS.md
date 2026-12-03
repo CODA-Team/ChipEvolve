@@ -18,7 +18,10 @@ and the [ASP-DAC walkthrough](docs/tutorial.md) to follow a design run.
 
 - Synchronize the validated module commits to the authorized branches before
   updating the root gitlinks. Verify the intended root revision from a public
-  clone after synchronization.
+  clone after synchronization. The local Data Foundation fix `d3a5079` now
+  returns a Run ID for queued timing analysis with selected fields. Its wheel
+  passed all 386 Data Foundation tests, including read-only polling and explicit
+  import before reading the child snapshot.
 - Record the written Timing ECO redistribution permission alongside its
   [upstream attribution](agent/timing-eco-agent/NOTICE).
 - Confirm the backend acceptance scope with the owner. The recorded specialist

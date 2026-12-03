@@ -2,13 +2,14 @@
 
 import os
 import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from openroad_platform_client import KernelClient, KernelError
 from openroad_platform_contracts import ResourceRequest, TaskSpec
-from tests.support.run_platform_campaign import WORKSPACE, gateway_command, port, wait_service
+from tests.support.run_platform_campaign import gateway_command, port, wait_service
 
 
 @pytest.mark.parametrize("large_task", [False, True])
@@ -21,7 +22,7 @@ def test_dedicated_budget_accepts_eight_cores_and_rejects_nine(
     plugins = tmp_path / "plugins"
     subprocess.run(
         [
-            str(WORKSPACE / "toolkits/.venv/bin/python"),
+            sys.executable,
             "-m",
             "eda_toolkits",
             "configure",
@@ -33,7 +34,9 @@ def test_dedicated_budget_accepts_eight_cores_and_rejects_nine(
         capture_output=True,
     )
     number = port()
-    execution = {"capacity_memory_bytes": 32 << 30} if large_task else None
+    execution = {"interpreters": {"execution-foundation": sys.executable}}
+    if large_task:
+        execution["capacity_memory_bytes"] = 32 << 30
     command = gateway_command(tmp_path, plugins, number, execution) + ["--api-only"]
     # API-only exercises real validation without launching an EDA worker.
     with (tmp_path / "gateway.log").open("w") as log:

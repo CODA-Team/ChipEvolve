@@ -11,19 +11,12 @@ from pathlib import Path
 
 PLATFORM_CLIENT = ["openroad-platform-contracts", "openroad-platform-client"]
 TOOLKIT = [*PLATFORM_CLIENT, "eda-toolkits"]
+EXECUTION_SERVICE_PACKAGES = [
+    "openroad-platform-" + name
+    for name in ("runtime", "registry", "evaluator", "provenance", "gateway")
+]
 PACKAGES = {
-    "execution-foundation": [
-        "openroad-platform-" + p
-        for p in (
-            "contracts",
-            "client",
-            "runtime",
-            "registry",
-            "evaluator",
-            "provenance",
-            "gateway",
-        )
-    ],
+    "execution-foundation": [*PLATFORM_CLIENT, *EXECUTION_SERVICE_PACKAGES],
     "data-foundation": [
         "openroad-app-data-foundation",
         *TOOLKIT,
@@ -36,7 +29,7 @@ PACKAGES = {
     "agent/dplevolve": [*TOOLKIT, "eda-ai-client"],
     "agent/goalevolve": [*TOOLKIT, "eda-ai-client"],
     "agent/timing-eco-agent": [*TOOLKIT, "eda-ai-client"],
-    "admin": [*TOOLKIT, "eda-ai-client", "openroad-platform-runtime"],
+    "admin": [*TOOLKIT, "eda-ai-client", *EXECUTION_SERVICE_PACKAGES],
 }
 CPU_TORCH = "torch"
 CONSTRAINTS = Path(__file__).resolve().with_name("requirements-constraints.txt")
