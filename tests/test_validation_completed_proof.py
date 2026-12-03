@@ -121,17 +121,73 @@ def test_validation_resume_after_replay_pending_reuses_completed_proof(
     )
     generate = Mock(side_effect=AssertionError("must not rerun proof"))
     monkeypatch.setattr(validation, "verify_outputs", generate)
+
+    measured = dict(read(candidate), run_id="independent-replay")
+    write(folder / "replay/result.json", measured)
     replay = Mock(
         side_effect=[
             WorkPending({"status": "pending", "reason": "replay_running"}),
-            read(candidate),
+            measured,
         ]
     )
+
     monkeypatch.setattr(validation, "replay", replay)
     with pytest.raises(WorkPending):
         validation.validate(config, candidate, reference, folder.name)
     assert read(folder / "status.json")["status"] == "pending"
     receipt = validation.validate(config, candidate, reference, folder.name)
     assert receipt["passed"] and receipt["logic"] == proof
+    assert receipt["replay_result_sha256"] == digest(folder / "replay/result.json")
     generate.assert_not_called()
     assert read(folder / "status.json")["status"] == "succeeded"
+
+
+@pytest.mark.parametrize("source", ["candidate", "reference"])
+def test_validate_rejects_a_replay_that_reuses_an_input_measurement(
+    completed, monkeypatch, source
+):
+    config, reference, candidate, folder, _, _ = completed
+    monkeypatch.setattr("chip_evolve.facts.design_facts.ensure", lambda d, p, f: f)
+    monkeypatch.setattr(validation, "query_facts", lambda *args: {"verified": True})
+
+    def replay_original(deployment, result_path, experiment):
+        value = read(result_path)
+        if source == "reference":
+            value["run_id"] = read(reference)["run_id"]
+        write(experiment / "result.json", value)
+        return value
+
+    monkeypatch.setattr(validation, "replay", replay_original)
+    with pytest.raises(
+        ValueError, match="reused a candidate or reference measurement Run"
+    ):
+        validation.validate(config, candidate, reference, folder.name)
+    assert not (folder / "validation.json").exists()
+    assert read(folder / "status.json")["status"] == "failed"
+
+
+def test_clean_replay_does_not_qualify_candidate_with_route_violations(
+    completed, monkeypatch
+):
+    config, reference, candidate, folder, _, _ = completed
+    frame = read(candidate)
+    write(candidate, {**frame, "route_drc": 3})
+    candidate_sha = digest(candidate)
+    request = folder / "validation-request.json"
+    write(request, {**read(request), "result_sha256": candidate_sha})
+    monkeypatch.setattr("chip_evolve.facts.design_facts.ensure", lambda d, p, f: f)
+    monkeypatch.setattr(validation, "query_facts", lambda *args: {"verified": True})
+
+    def replay(deployment, source, experiment):
+        independent = {**frame, "run_id": "clean-replay", "route_drc": 0}
+        write(experiment / "result.json", independent)
+        return independent
+
+    monkeypatch.setattr(validation, "replay", replay)
+    receipt = validation.validate(config, candidate, reference, folder.name)
+    assert receipt["replay_exact"]
+    assert receipt["independent_replay"]["constraint_violations"] == []
+    assert read(folder / "comparison.json")["constraint_violations"] == ["route_drc"]
+    assert receipt["passed"] is False
+    assert read(folder / "status.json")["status"] == "failed"
+    assert digest(candidate) == candidate_sha

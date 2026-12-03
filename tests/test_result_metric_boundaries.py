@@ -6,12 +6,12 @@ from pathlib import Path
 
 import pytest
 
+from chip_evolve.core import selection
+from chip_evolve.core.config import read, write
+from chip_evolve.workflow import comparisons
 from tests.test_adoption_consistency import frame_at, validation_for
 from tests.test_local_business import deployment
 from tests.test_local_comparisons import result
-from chip_evolve.workflow import comparisons
-from chip_evolve.core import selection
-from chip_evolve.core.config import read
 
 REQUIRED_FIELDS = (
     "finish__timing__setup__tns",
@@ -91,6 +91,51 @@ def test_missing_required_metric_is_an_explicit_violation(tmp_path, field):
     del target[field]
 
     assert selection.violations(frame) == [f"missing_metric:{field}"]
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        (field, value)
+        for field in (
+            "route_drc",
+            "design__violations",
+            "finish__timing__drv__max_slew",
+            "finish__timing__drv__max_cap",
+            "finish__timing__drv__max_fanout",
+        )
+        for value in (-1, 0.5)
+    ]
+    + [
+        (field, -0.1)
+        for field in (
+            "finish__power__total",
+            "finish__design__instance__area",
+            "finish__design__core__area",
+            "finish__design__die__area",
+        )
+    ],
+)
+def test_adoption_refuses_out_of_domain_independent_measurement(tmp_path, field, value):
+    config = deployment(tmp_path)
+    reference = frame_at(tmp_path, "reference")
+    candidate = frame_at(tmp_path, "candidate", 0.9)
+    validation = validation_for(candidate, reference)
+    replay = Path(read(validation)["replay_result"])
+    measured = read(replay)
+    replace_metric(measured, field, value)
+    write(replay, measured)
+    preserved = replay.read_bytes()
+
+    assert selection.violations(measured) == [f"invalid_metric:{field}"]
+    with pytest.raises(ValueError) as failure:
+        selection.select(config, candidate, "invalid replay", validation=validation)
+    assert str(failure.value) in {
+        "Independent replay requires valid and feasible measurements",
+        f"Independent replay SDK measurement differs: {field}",
+    }
+    assert not (config.state / "designs/gcd").exists()
+    assert replay.read_bytes() == preserved
 
 
 @pytest.mark.parametrize("metrics", [None, "failed", []])

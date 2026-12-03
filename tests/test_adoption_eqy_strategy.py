@@ -17,6 +17,7 @@ def test_adoption_rejects_legacy_eqy_even_with_exact_replay(tmp_path, strategy):
     receipt["logic"]["engine"] = "eqy"
     if strategy is not None:
         receipt["logic"]["strategy"] = strategy
+    write(validation.parent / "logic/logical-equivalence.json", receipt["logic"])
     write(validation, receipt)
     original = validation.read_bytes()
 
@@ -33,6 +34,7 @@ def test_adoption_accepts_qualified_eqy_without_changing_historical_receipt(tmp_
     validation = validation_for(result, reference)
     receipt = read(validation)
     receipt["logic"].update(engine="eqy", strategy="abc-pdr")
+    write(validation.parent / "logic/logical-equivalence.json", receipt["logic"])
     write(validation, receipt)
     original = validation.read_bytes()
 

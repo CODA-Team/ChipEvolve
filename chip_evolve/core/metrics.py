@@ -32,6 +32,21 @@ OPTIONAL_METRICS = (
     "finish__timing__hold__ws",
     "finish__timing__drv__max_fanout",
 )
+COUNT_METRICS = frozenset(
+    {
+        "route_drc",
+        "design__violations",
+        "finish__timing__drv__max_slew",
+        "finish__timing__drv__max_cap",
+        "finish__timing__drv__max_fanout",
+    }
+)
+NONNEGATIVE_METRICS = COUNT_METRICS | {
+    "finish__power__total",
+    "finish__design__instance__area",
+    "finish__design__core__area",
+    "finish__design__die__area",
+}
 
 
 def metric_issue(name: str, value: Any) -> str | None:
@@ -39,12 +54,18 @@ def metric_issue(name: str, value: Any) -> str | None:
         return "missing_metric:" + name
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return "invalid_metric:" + name
+    if name in COUNT_METRICS and isinstance(value, int) and value >= 0:
+        return None
     try:
         finite = math.isfinite(value)
     except OverflowError:
         finite = False
     if not finite:
         return "non_finite_metric:" + name
+    if name in NONNEGATIVE_METRICS and value < 0:
+        return "invalid_metric:" + name
+    if name in COUNT_METRICS and isinstance(value, float) and not value.is_integer():
+        return "invalid_metric:" + name
     return None
 
 

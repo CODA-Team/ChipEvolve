@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Protocol, TypeAlias
+from typing import TYPE_CHECKING, Literal, Protocol, TypeAlias, cast
 
 if TYPE_CHECKING:
     from chip_evolve.core.config import Deployment
@@ -145,6 +145,144 @@ class MeasurementConditions:
     propagated_clock: bool | None
     parasitics: str | None
     units: Mapping[str, str] | None
+
+
+def _condition_fields(row: JSONValue) -> dict[str, JSONValue]:
+    """Comparable observations in v1 receipts; absent historical fields stay absent."""
+    if not isinstance(row, Mapping):
+        raise BusinessInputError("invalid_type", "$.conditions", "object required")
+    fields = {
+        key: row[key]
+        for key in (
+            "objective_id",
+            "condition_id",
+            "corner",
+            "clock_period_ns",
+            "propagated_clock",
+            "sdc_sha256",
+        )
+        if key in row
+    }
+    if "library_sha256" in row:
+        # Toolkits' condition identity is order-independent and retains duplicates.
+        hashes = row["library_sha256"]
+        if not isinstance(hashes, (list, tuple)) or not all(
+            isinstance(h, str) for h in hashes
+        ):
+            raise BusinessInputError(
+                "invalid_type",
+                "$.conditions.library_sha256",
+                "array of hashes required",
+            )
+        fields["library_sha256"] = tuple(sorted(cast(Sequence[str], hashes)))
+    for group, keys in (
+        ("units", ("time", "power", "area")),
+        (
+            "toolchain",
+            (
+                "image_sha256",
+                "orfs_commit",
+                "openroad_commit",
+                "opensta_commit",
+                "yosys_commit",
+            ),
+        ),
+    ):
+        if group in row:
+            values = row[group]
+            if not isinstance(values, Mapping):
+                raise BusinessInputError(
+                    "invalid_type", "$.conditions." + group, "object required"
+                )
+            for key in keys:
+                if key in values:
+                    fields[f"{group}.{key}"] = values[key]
+    # 'parasitics' is descriptive prose in v1, with different producer/goal wording.
+    return fields
+
+
+def require_same_observations(left: JSONValue, right: JSONValue) -> None:
+    """Reject contradictions where both sides actually report a comparable field."""
+    expected = _condition_fields(right)
+    for key, actual in _condition_fields(left).items():
+        if key in expected and (
+            actual != expected[key]
+            or isinstance(actual, bool) != isinstance(expected[key], bool)
+        ):
+            raise BusinessInputError(
+                "identity_mismatch",
+                "$.conditions." + key,
+                "conflicting measurement conditions",
+            )
+
+
+def measurement_observations(frame: JSONObject) -> JSONObject:
+    """Combine original v1 condition declarations and the common producer's unit labels."""
+    declared = frame.get("conditions", {})
+    if not isinstance(declared, Mapping):
+        raise BusinessInputError("invalid_type", "$.conditions", "object required")
+    metrics = frame.get("metrics")
+    if not isinstance(metrics, Mapping):
+        return declared  # Metric validation owns missing/malformed measurements.
+    original_units = declared.get("units", {})
+    if not isinstance(original_units, Mapping):
+        raise BusinessInputError(
+            "invalid_type", "$.conditions.units", "object required"
+        )
+    units = dict(original_units)
+    for key, expected, dimension, unit in (
+        ("run__flow__platform__time_units", "1ns", "time", "ns"),
+        ("run__flow__platform__power_units", "1W", "power", "W"),
+        ("run__flow__platform__distance_units", "1um", "area", "um^2"),
+    ):
+        if key in metrics:
+            if metrics[key] != expected:
+                raise BusinessInputError(
+                    "identity_mismatch",
+                    "$.metrics." + key,
+                    f"common measurement requires {expected}",
+                )
+            if dimension in units and units[dimension] != unit:
+                raise BusinessInputError(
+                    "identity_mismatch",
+                    "$.conditions.units." + dimension,
+                    "unit differs from native measurement",
+                )
+            units[dimension] = unit
+    return {**declared, "units": units} if units else declared
+
+
+def verify_observed_conditions(
+    observed: JSONValue,
+    goal_conditions: JSONObject,
+    *,
+    objective_id: str,
+    condition_id: str,
+) -> None:
+    """Bind a result's wire observations to the frozen Toolkits objective."""
+    expected = dict(
+        goal_conditions, objective_id=objective_id, condition_id=condition_id
+    )
+
+    def bound_hash(binding: JSONValue, path: str) -> str:
+        value = binding.get("sha256") if isinstance(binding, Mapping) else None
+        if not isinstance(value, str):
+            raise BusinessInputError("invalid_type", path + ".sha256", "hash required")
+        return value
+
+    if "sdc" in goal_conditions:
+        expected["sdc_sha256"] = bound_hash(goal_conditions["sdc"], "$.conditions.sdc")
+    if "libraries" in goal_conditions:
+        libraries = goal_conditions["libraries"]
+        if not isinstance(libraries, (tuple, list)):
+            raise BusinessInputError(
+                "invalid_type", "$.conditions.libraries", "array required"
+            )
+        expected["library_sha256"] = tuple(
+            bound_hash(library, f"$.conditions.libraries[{i}]")
+            for i, library in enumerate(libraries)
+        )
+    require_same_observations(observed, expected)
 
 
 @dataclass(frozen=True)

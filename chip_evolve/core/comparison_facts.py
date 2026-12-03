@@ -2,13 +2,24 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from eda_toolkits.objectives import require_same_conditions
 
-from chip_evolve.core.contracts import BusinessInputError, JSONValue, SingleResult
+from chip_evolve.core.contracts import (
+    BusinessInputError,
+    JSONValue,
+    SingleResult,
+    measurement_observations,
+    require_same_observations,
+)
 from chip_evolve.core.metrics import METRICS, metric_issues
-from chip_evolve.core.result_io import wire_object
+from chip_evolve.core.result_io import (
+    load_objective_ref,
+    result_conditions,
+    wire_object,
+)
 from chip_evolve.core.selection import result_violations, violations
 
 
@@ -23,6 +34,11 @@ def compare(reference: dict[str, Any], candidate: dict[str, Any]) -> dict[str, A
         invalid = metric_issues(frame)
         if invalid:
             raise ValueError("Invalid " + name + " metrics: " + ", ".join(invalid))
+        if measurement_observations(frame):
+            result_conditions(frame, load_objective_ref(Path(frame["objective"])))
+    require_same_observations(
+        measurement_observations(reference), measurement_observations(candidate)
+    )
     deltas = {}
     for key in METRICS:
         old, new = reference["metrics"][key], candidate["metrics"][key]
@@ -81,6 +97,10 @@ def compare_results(
             "$.condition_id",
             "Compare the same design and business objective/conditions",
         )
+    require_same_observations(
+        measurement_observations(reference.wire),
+        measurement_observations(candidate.wire),
+    )
     deltas: dict[str, JSONValue] = {}
     for key, old, new in zip(
         METRICS,

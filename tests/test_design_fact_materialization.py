@@ -218,11 +218,32 @@ def test_validation_requires_selected_object_scope_without_changing_result(
         seen.append(actual["snapshot_ids"]["opendb"])
         return {"scopes": actual["snapshot_ids"]}
 
+    def proof(deployment, reference, candidate, folder):
+        inputs = {Path(frame["files"]["v"])} | {
+            Path(lib["path"]) for lib in deployment.design("gcd")["libraries"]
+        }
+        return {
+            "engine": "yosys",
+            "run_id": "proof-materialized",
+            "reference_result": str(reference),
+            "candidate_result": str(candidate),
+            "proven_points": 1,
+            "top_output_bits": 1,
+            "unproven_points": 0,
+            "input_hashes": {str(path): digest(path) for path in inputs},
+        }
+
+    def replay(deployment, candidate, folder):
+        measured = dict(complete, run_id="replay-materialized")
+        write(folder / "result.json", measured)
+        return measured
+
     monkeypatch.setattr(validation, "query_facts", facts)
-    monkeypatch.setattr(validation, "verify_outputs", lambda *a: {"unproven_points": 0})
-    monkeypatch.setattr(validation, "replay", lambda *a: complete)
+    monkeypatch.setattr(validation, "verify_outputs", proof)
+    monkeypatch.setattr(validation, "replay", replay)
     receipt = validation.validate(d, source, source, "validation")
     assert receipt["passed"] and seen == ["actual-objects", "actual-objects"]
+    assert receipt["replay_result_sha256"] == digest(Path(receipt["replay_result"]))
     assert digest(source) == sha
 
 

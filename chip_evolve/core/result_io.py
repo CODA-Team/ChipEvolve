@@ -51,6 +51,8 @@ from chip_evolve.core.contracts import (
     SpecialistKind,
     SpecialistReply,
     SpecialistRequest,
+    measurement_observations,
+    verify_observed_conditions,
 )
 
 from chip_evolve.core.selection import result_violations
@@ -440,16 +442,12 @@ def parse_qualification(value: JSONValue) -> QualificationEvidence | None:
     )
 
 
-def _single(origin: FileRef, value: JSONObject, *, physical: bool) -> SingleResult:
-    base = origin.path.parent
-    design = identifier(required(value, "design_id"), "$.design_id")
-    run = identifier(required(value, "run_id"), "$.run_id")
-    metrics = parse_metrics(required(value, "metrics"))
-    drc = count(required(value, "route_drc"), "$.route_drc")
-    goal = load_objective_ref(
-        path_value(required(value, "objective"), base, "$.objective")
-    )
-    if (design, required(value, "objective_id"), required(value, "condition_id")) != (
+def result_conditions(value: JSONObject, goal: ObjectiveRef) -> MeasurementConditions:
+    if (
+        required(value, "design_id"),
+        required(value, "objective_id"),
+        required(value, "condition_id"),
+    ) != (
         goal.design_id,
         goal.objective_id,
         goal.condition_id,
@@ -460,20 +458,25 @@ def _single(origin: FileRef, value: JSONObject, *, physical: bool) -> SingleResu
             "result differs from the shared objective/conditions",
         )
     conditions = parse_conditions(value.get("conditions", {}))
-    for field, observed, expected in (
-        ("corner", conditions.corner, goal.conditions.get("corner")),
-        (
-            "clock_period_ns",
-            conditions.clock_period_ns,
-            goal.conditions.get("clock_period_ns"),
-        ),
-    ):
-        if observed is not None and expected is not None and observed != expected:
-            raise BusinessInputError(
-                "identity_mismatch",
-                "$.conditions." + field,
-                "observation differs from objective",
-            )
+    verify_observed_conditions(
+        measurement_observations(value),
+        goal.conditions,
+        objective_id=goal.objective_id,
+        condition_id=goal.condition_id,
+    )
+    return conditions
+
+
+def _single(origin: FileRef, value: JSONObject, *, physical: bool) -> SingleResult:
+    base = origin.path.parent
+    design = identifier(required(value, "design_id"), "$.design_id")
+    run = identifier(required(value, "run_id"), "$.run_id")
+    metrics = parse_metrics(required(value, "metrics"))
+    drc = count(required(value, "route_drc"), "$.route_drc")
+    goal = load_objective_ref(
+        path_value(required(value, "objective"), base, "$.objective")
+    )
+    conditions = result_conditions(value, goal)
     if not physical:
         return MeasuredResult(
             origin, design, run, goal, metrics, drc, conditions, value

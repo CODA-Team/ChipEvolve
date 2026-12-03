@@ -151,3 +151,17 @@ Slice 4D engineering evidence: [report](docs/release/2026-11-29/SLICE4D_REPORT.m
 The root gate passed 1,347 tests; default GCD proof, replay, adoption and
 completed recovery passed. Owner business acceptance and Git delivery remain
 separate; TUI/Web remain frozen.
+
+## P0 measurement and adoption checks (pending business acceptance)
+
+Measured results now have to agree with the frozen objective and with one
+another on the conditions they report. Validation checks both the candidate
+and its independent replay for constraint violations. Adoption verifies the
+netlist and Liberty inputs, proof receipt, replay Run and saved SDK measurements
+before updating the design. Finite over-limit results remain available for
+diagnosis.
+
+The root gate passed 1,419 tests. The recorded GCD baseline and its independent
+replay pass the new checks. The historical receipt review, negative cases and
+evidence limits are documented in the
+[P0 engineering receipt](docs/release/2026-12-03/P0_EVIDENCE.md).

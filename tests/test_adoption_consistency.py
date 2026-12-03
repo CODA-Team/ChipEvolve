@@ -1,6 +1,7 @@
 """Adoption uses verified results and serializes competing business decisions."""
 
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Barrier
 
 import pytest
@@ -9,45 +10,108 @@ from eda_toolkits.objectives import condition_id, objective_id
 from chip_evolve.core import selection
 from chip_evolve.core.config import read, write
 from chip_evolve.core.jobs import digest
+from chip_evolve.core.metrics import METRICS, metric_issue
 from tests.test_local_business import deployment
 
 
 def validation_for(result, reference):
     frame = read(result)
-    netlist = read(reference)["files"]["v"]
-    path = result.parent / (result.stem + "-validation.json")
+    source = read(reference)
+    goal = read(frame["objective"])
+    netlists = [Path(source["files"]["v"]), Path(frame["files"]["v"])]
+    libraries = [Path(row["path"]) for row in goal["conditions"]["libraries"]]
+    owner = result.parent / (result.stem + "-proof")
+    path = owner / "validation.json"
+    request = {
+        "result": str(result),
+        "reference": str(reference),
+        "result_sha256": digest(result),
+        "reference_sha256": digest(reference),
+    }
+    write(owner / "validation-request.json", request)
+    proof = {
+        "run_id": "proof-" + frame["run_id"],
+        "reference_result": str(reference),
+        "candidate_result": str(result),
+        "engine": "yosys",
+        "proven_points": 1,
+        "top_output_bits": 1,
+        "unproven_points": 0,
+        "input_hashes": {str(p): digest(p) for p in [*netlists, *libraries]},
+    }
+    write(owner / "logic/logical-equivalence.json", proof)
+    replay_path = owner / "replay/result.json"
+    run = "replay-" + frame["run_id"]
+    # A fixture for a corrupt candidate still has an independently finite replay.
+    metrics = dict(source["metrics"])
+    for k in METRICS:
+        value = frame["metrics"].get(k)
+        if not metric_issue(k, value):
+            metrics[k] = value
+    snapshot = "snapshot-" + run
+    write(
+        replay_path,
+        {
+            **source,
+            "run_id": run,
+            "metrics": metrics,
+            "snapshot_ids": {"orfs": snapshot},
+        },
+    )
+    scope = {"design_id": frame["design_id"], "run_id": run, "snapshot_id": snapshot}
+    areas = {"finish__design__core__area", "finish__design__die__area"}
+    write(
+        owner / "replay-sdk-query.json",
+        {
+            "scopes": {"orfs": scope},
+            "metrics": {
+                "contract_version": "0.2",
+                "status": "available",
+                "scope": scope,
+                "data": {
+                    **scope,
+                    "scope": scope,
+                    "metrics": [
+                        {
+                            "raw_key": k,
+                            "raw_value": metrics[k],
+                            "snapshot_id": snapshot,
+                            "status": "available",
+                        }
+                        for k in METRICS
+                        if k not in areas
+                    ],
+                    "raw_metrics": [
+                        {
+                            "raw_key": k,
+                            "value": metrics[k],
+                            "snapshot_id": snapshot,
+                            "status": "parsed",
+                        }
+                        for k in sorted(areas)
+                    ],
+                },
+            },
+        },
+    )
     write(
         path,
         {
-            "result": str(result),
-            "reference": str(reference),
-            "result_sha256": digest(result),
-            "reference_sha256": digest(reference),
+            **request,
             "passed": True,
             "replay_exact": True,
             "sdk_identity_passed": True,
-            "logic": {
-                "proven_points": 1,
-                "top_output_bits": 1,
-                "unproven_points": 0,
-                "input_hashes": {netlist: digest(reference.parent / "design.v")},
-            },
+            "logic": proof,
+            "replay_result": str(replay_path),
             "independent_replay": {
                 "reference_run_id": frame["run_id"],
+                "candidate_run_id": run,
                 "condition_id": frame["condition_id"],
                 "objective_id": frame["objective_id"],
                 "constraint_violations": [],
                 "deltas": {
-                    key: {"delta": 0}
-                    for key in (
-                        "finish__timing__setup__tns",
-                        "finish__timing__setup__ws",
-                        "finish__timing__hold__tns",
-                        "finish__power__total",
-                        "finish__design__instance__area",
-                        "finish__design__core__area",
-                        "finish__design__die__area",
-                    )
+                    k: {"reference": metrics[k], "candidate": metrics[k], "delta": 0}
+                    for k in METRICS
                 },
             },
         },
@@ -183,3 +247,27 @@ def test_changed_retained_result_cannot_be_silently_replaced(tmp_path):
         selection.select(
             d, second, "next", validation=validation_for(second, reference)
         )
+
+
+def test_objective_replaced_after_proof_check_cannot_authorize_adoption(
+    tmp_path, monkeypatch
+):
+    config = deployment(tmp_path)
+    result = frame_at(tmp_path, "reference")
+    validation = validation_for(result, result)
+    original = selection.checked_validation
+
+    def change_objective(*args):
+        verified = original(*args)
+        objective = Path(read(result)["objective"])
+        value = read(objective)
+        value["constraints"]["power_total_w_max"] *= 2
+        value["objective_id"] = objective_id(value)
+        write(objective, value)
+        return verified
+
+    monkeypatch.setattr(selection, "checked_validation", change_objective)
+    with pytest.raises(ValueError, match="different business goals"):
+        selection.select(config, result, "checked goal", validation=validation)
+    assert not list(config.state.rglob("incumbent.json"))
+    assert not list(config.state.rglob("decisions/*.json"))

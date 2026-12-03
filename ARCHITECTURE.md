@@ -111,6 +111,19 @@ continues to record rejection of invalid metrics and retains proof, exact replay
 incumbent and immutable-history checks. New comparison/adoption entry points use
 validated `SingleResult` values and the same constraint policy.
 
+For a measured result, the frozen objective owns the evaluation conditions.
+The comparison checks reported units, SDC and Liberty hashes, image identity,
+corner, period and propagated-clock setting. Older receipts can omit optional
+observations. Two explicit, conflicting observations cannot support a comparison.
+
+Before publishing an adoption decision, the platform checks that the output
+proof covers both netlists and the declared Liberty files. It reads the saved
+independent measurement and checks its Run ID, evaluation conditions and
+seven PPA values against the validation receipt and the saved SDK facts.
+The independent Run must differ from both inputs, including when the baseline
+serves as its own reference. Validation evaluates the constraints on the
+original candidate as well as on the replay.
+
 Saved `request.json`, `result.json` and `handoff-input.json` keep their existing
 wire layouts. Saved budgets and successful recovery are not re-normalized.
 An unmeasured native checkpoint has its own input variant for explicit ORFS

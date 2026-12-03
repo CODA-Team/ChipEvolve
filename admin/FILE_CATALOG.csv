@@ -576,3 +576,5 @@ tests/test_specialist_owners.py,tests/test_specialist_owners.py,test_support,sou
 tests/test_stack_gcd_defaults.py,tests/test_stack_gcd_defaults.py,test_support,source,accepted_or_slice4d,no,root checks,Current maintained owner; not a historical archive.
 tests/test_support_driver_manifests.py,tests/test_support_driver_manifests.py,test_support,source,accepted_or_slice4d,no,root checks,Current maintained owner; not a historical archive.
 tests/test_transaction_stages.py,tests/test_transaction_stages.py,test_support,source,accepted_or_slice4d,no,root checks,Current maintained owner; not a historical archive.
+tests/test_adoption_evidence_binding.py,tests/test_adoption_evidence_binding.py,test_support,source,p0_scientific_boundaries,no,root checks,Checks proof inputs and independent replay before adoption.
+tests/test_observed_conditions.py,tests/test_observed_conditions.py,test_support,source,p0_scientific_boundaries,no,root checks,Checks measurement conditions before comparison and specialist dispatch.

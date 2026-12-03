@@ -13,7 +13,9 @@ from chip_evolve.core.config import Deployment, business_lock, read, write
 from chip_evolve.execution.delivery import checkpoint, finish
 from chip_evolve.execution.delivery import replay_checkpoint as replay_checkpoint
 from chip_evolve.facts.design_facts import query_facts as query_facts
+from chip_evolve.core.result_io import load_physical_result, wire_object
 from chip_evolve.core.jobs import Jobs, digest
+from chip_evolve.core.proof_policy import verify_output_proof
 from chip_evolve.core.lifecycle import WorkPending
 from chip_evolve.execution.logic import verify_outputs
 
@@ -23,38 +25,19 @@ def completed_proof(
 ) -> dict[str, Any]:
     """Resume delivery after a completed proof, keeping its producer and inputs."""
     saved = folder / "logical-equivalence.json"
-    if not saved.exists():
-        return verify_outputs(deployment, reference, candidate, folder)
-    proof = read(saved)
-    if (proof["reference_result"], proof["candidate_result"]) != (
-        str(reference),
-        str(candidate),
-    ):
-        raise ValueError("Completed proof belongs to a different result pair")
+    existing = saved.is_file()
+    proof = (
+        read(saved)
+        if existing
+        else verify_outputs(deployment, reference, candidate, folder)
+    )
     libraries = deployment.design(read(candidate)["design_id"])["libraries"]
-    sources = {
-        str(Path(read(path)["files"]["v"])) for path in (reference, candidate)
-    } | {row["path"] for row in libraries}
-    if not sources <= proof["input_hashes"].keys():
-        raise ValueError("Completed proof lacks frozen netlist or Liberty inputs")
-    if any(proof["input_hashes"][row["path"]] != row["sha256"] for row in libraries):
-        raise ValueError("Completed proof used different declared Liberty models")
-    for name, sha in proof["input_hashes"].items():
-        if digest(Path(name)) != sha:
-            raise ValueError("Completed proof input changed: " + name)
-    if (
-        proof["proven_points"] <= 0
-        or proof["unproven_points"] != 0
-        or proof["proven_points"] != proof["top_output_bits"]
-    ):
-        raise ValueError("Completed proof does not cover all output obligations")
-    if proof["engine"] == "eqy":
-        from chip_evolve.execution.eqy import qualified_strategy
-
-        qualified_strategy({"equivalence_strategy": proof.get("strategy", "sat")})
-    jobs = Jobs(deployment, read(candidate)["design_id"], folder)
-    if jobs.client.run(proof["run_id"])["status"] != "succeeded":
-        raise ValueError("Completed proof has no successful EF evidence producer")
+    netlists = {str(Path(read(path)["files"]["v"])) for path in (reference, candidate)}
+    verify_output_proof(proof, reference, candidate, netlists, libraries)
+    if existing:
+        jobs = Jobs(deployment, read(candidate)["design_id"], folder)
+        if jobs.client.run(proof["run_id"])["status"] != "succeeded":
+            raise ValueError("Completed proof has no successful EF evidence producer")
     return proof
 
 
@@ -126,7 +109,6 @@ def validate(
     deployment: Deployment, result_path: Path, reference_path: Path, key: str
 ) -> dict[str, Any]:
     from chip_evolve.core.comparison_facts import compare_results
-    from chip_evolve.core.result_io import load_physical_result, wire_object
 
     source = load_physical_result(result_path)
     reference = load_physical_result(reference_path)
@@ -189,7 +171,9 @@ def _validate(
     frame: dict[str, Any],
     request: dict[str, Any],
 ) -> dict[str, Any]:
-    write(experiment / "comparison.json", compare(read(reference_path), frame))
+    reference = read(reference_path)
+    comparison = compare(reference, frame)
+    write(experiment / "comparison.json", comparison)
     from chip_evolve.facts.design_facts import ensure
 
     frame = ensure(deployment, result_path, frame)
@@ -198,7 +182,15 @@ def _validate(
     proof = completed_proof(
         deployment, reference_path, result_path, experiment / "logic"
     )
-    repeated = replay(deployment, result_path, experiment / "replay")
+    replay_path = experiment / "replay/result.json"
+    replay(deployment, result_path, replay_path.parent)
+
+    measured = load_physical_result(replay_path)
+    repeated = wire_object(measured.wire)
+    if measured.run_id in (frame["run_id"], reference["run_id"]):
+        raise ValueError(
+            "Independent replay reused a candidate or reference measurement Run"
+        )
     delta = compare(frame, repeated)
     write(experiment / "replay-comparison.json", delta)
     exact = all(row["delta"] == 0 for row in delta["deltas"].values())
@@ -208,10 +200,13 @@ def _validate(
         **request,
         "logic": proof,
         "independent_replay": delta,
-        "replay_result": str(experiment / "replay/result.json"),
+        "replay_result": str(replay_path),
+        "replay_result_sha256": measured.origin.sha256,
         "replay_exact": exact,
         "sdk_identity_passed": True,
-        "passed": exact and not delta["constraint_violations"],
+        "passed": exact
+        and not comparison["constraint_violations"]
+        and not delta["constraint_violations"],
         "adoption": "Codex decision required; validation never selects automatically",
     }
     write(experiment / "validation.json", receipt)
