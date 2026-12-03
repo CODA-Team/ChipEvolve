@@ -270,3 +270,20 @@ The Query Agent checks now install Node.js 24.19.0 through Pyright's Node.js
 extra. The previous installation selected Node.js 10 on a system-only PATH
 and failed. With the pinned wheel, Pyright and all 228 Query Agent tests
 passed with the same PATH.
+
+## Timing ECO report portability (pending business acceptance)
+
+The ECO launcher gives OpenROAD a private temporary directory inside the
+experiment. The matching TimingECOAgent change uses Tcl temporary files for
+timing reports and propagates report errors before fanout ranking can turn
+them into slack values. Native reports still represent sinks without timing
+paths as before.
+
+Using the qualified OpenROAD image and a routed GCD checkpoint, the repaired
+launcher produced the same sibling-slack and fanout reports with read-only
+`/tmp` as the original tool produced with writable `/tmp`. The path and
+fanout probes returned identical values, and the scan left the temporary
+directory empty. The root launcher and the TimingECOAgent change were tested
+together. The local gate passed 3,214 tests with six host-dependent skips.
+Updating the published root pin requires the matching module commit to be
+available on its platform branch.

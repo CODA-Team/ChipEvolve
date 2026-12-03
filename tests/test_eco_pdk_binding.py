@@ -191,7 +191,9 @@ def test_flat_common_pdk_prepares_native_layout_and_preserves_bound_rc(
     calls = []
     with (
         patch.dict(
-            os.environ, TIMINGECO_LIB_FILES="/frozen/cells.lib\n/frozen/sram.lib"
+            os.environ,
+            TIMINGECO_LIB_FILES="/frozen/cells.lib\n/frozen/sram.lib",
+            TMPDIR="/host/scratch",
         ),
         patch.object(sys, "argv", ["openroad", "-exit", "measure.tcl"]),
         patch.object(os, "execvp", side_effect=lambda exe, argv: calls.append(argv)),
@@ -205,3 +207,6 @@ def test_flat_common_pdk_prepares_native_layout_and_preserves_bound_rc(
         "measure.tcl",
     ]
     assert "TIMINGECO_LIB_FILES=/frozen/cells.lib\n/frozen/sram.lib" in calls[0]
+    assert (experiment / "openroad-tmp").is_dir()
+    assert f"TMPDIR={experiment / 'openroad-tmp'}" in calls[0]
+    assert "TMPDIR=/host/scratch" not in calls[0]

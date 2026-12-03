@@ -87,10 +87,12 @@ def _run_eco_transport(
     for row in design["libraries"]:
         shutil.copyfile(row["path"], source / "asap7/lib/NLDM" / Path(row["path"]).name)
     wrapper = experiment / "openroad"
+    openroad_tmp = experiment / "openroad-tmp"
+    openroad_tmp.mkdir(mode=0o700)
     base = container(deployment, [])
     wrapper.write_text(
         "#!/usr/bin/python3\nimport os,sys\nargs="
-        + repr(base + ["env"])
+        + repr(base + ["env", f"TMPDIR={openroad_tmp}"])
         + "\nfor key in ('ASAP7_PDK','DESIGN_DIR','TOP','BACKTRACE_ODB','TIMINGECO_LIB_FILES'):\n if key in os.environ: args.append(key+'='+os.environ[key])\nargs += "
         + repr([deployment.value["tools"]["openroad"], "-threads", str(threads)])
         + "+sys.argv[1:]\nos.execvp(args[0],args)\n"
