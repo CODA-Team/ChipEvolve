@@ -228,3 +228,17 @@ produces several eligible candidates still needs acceptance.
 PyPI returned vulnerability metadata for all 66 release constraints on
 December 3, 2026, with no advisories in those records. The CPU PyTorch pin
 was checked using the corresponding PyPI base version.
+
+## Specialist CLI admission (pending business acceptance)
+
+DPL framework and prebuilt replay reserve resources for the operations they
+execute. Goal replay includes the native build budget because it can compile
+OpenROAD in its private evaluation workspace.
+
+On a 4-core, 8 GiB GCD instance, the public CLI ran DPL framework with a
+verified prebuilt core and a saved Query context. All three EF baseline jobs
+succeeded. Common CTS and routing consumed the selected placement, route DRC
+was zero, and the SDK resolved all three fact views. The CLI recovered the
+same Run ID. Goal cold replay on that instance was rejected before EF
+submission. The root gate passed 1,438 tests, and Pyright reported zero errors
+for the resource module.

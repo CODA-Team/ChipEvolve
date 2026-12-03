@@ -412,7 +412,9 @@ def native_budgets(
     active = ["physical"]
     if capability == "goal":
         active.append("analysis")
-    if operation != "replay" or code_source:
+    # Goal evaluates in a private build workspace even for replay. DPL's
+    # framework and prebuilt replay use the existing qualified installation.
+    if capability == "goal" or operation == "evolve" or code_source:
         active.extend(["build", "variant_build"])
     result: list[TaskBudget] = []
     families = {

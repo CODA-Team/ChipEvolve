@@ -155,6 +155,48 @@ def test_goal_unqualified_variant_refused_and_flow_stage_overrides_checked():
         resources.require_capacity(budgets[1], capacity)
 
 
+@pytest.mark.parametrize(
+    ("capability", "operation", "code_source", "kinds", "fits"),
+    [
+        ("dpl", "framework", False, ["code-physical"], True),
+        ("dpl", "replay", False, ["code-physical"], True),
+        ("dpl", "replay", True, ["code-physical", "code-build", "code-variant"], False),
+        (
+            "goal",
+            "replay",
+            False,
+            ["code-physical", "code-analysis", "code-build", "code-variant"],
+            False,
+        ),
+    ],
+)
+def test_native_operation_budget_matches_the_controller_build_path(
+    capability, operation, code_source, kinds, fits
+):
+    profile = {
+        "resources": {
+            "build": {"cpu_cores": 8, "memory_bytes": 64 << 30, "processes": 2048},
+            "analysis": {"cpu_cores": 1, "memory_bytes": 4 << 30, "processes": 2048},
+            "physical": {"cpu_cores": 4, "memory_bytes": 8 << 30, "processes": 2048},
+        }
+    }
+    capacity = resources.CapacitySnapshot(
+        "http://unit", 4, 8 << 30, "kernel_health", "unit"
+    )
+    budgets = resources.native_budgets(
+        capability, profile, 300, operation=operation, code_source=code_source
+    )
+    assert [budget.kind for budget in budgets] == kinds
+
+    if fits:
+        for budget in budgets:
+            resources.require_capacity(budget, capacity)
+    else:
+        with pytest.raises(BusinessInputError, match="capacity_exceeded"):
+            for budget in budgets:
+                resources.require_capacity(budget, capacity)
+
+
 def test_explicit_budget_conflict_does_not_submit(bound_profile, monkeypatch, tmp_path):
     owner, kernel = job_fixture(bound_profile, monkeypatch, tmp_path)
     with pytest.raises(ValueError, match="conflicts"):

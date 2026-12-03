@@ -187,6 +187,11 @@ baseline and diagnosis, then hand off their result and context with
 [Agent dispatch table](agent/README.md) for the placement and algorithm
 boundaries and the required evidence.
 
+Once the DPL core is prepared, `run --capability dpl --operation framework`
+runs its baseline methods with the configured physical budget. GoalEvolve can
+build OpenROAD in its private evaluation workspace even for `--operation replay`,
+so that command also requires the build budget.
+
 The platform's `resume` command recovers delivery from a saved checkpoint
 or a finished GoalEvolve campaign. An unfinished GoalEvolve campaign retains
 the original Teacher plan and Student work for native recovery.
