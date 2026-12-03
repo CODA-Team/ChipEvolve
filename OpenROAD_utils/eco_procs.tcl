@@ -475,6 +475,22 @@ proc eco_clone_gate { orig_inst_name clone_name sink_pins } {
     return $clone_name
 }
 
+proc eco_capture_timing_report {args} {
+    set report [file tempfile path]
+    try {
+        close $report
+        report_checks {*}$args > $path
+        set report [open $path r]
+        try {
+            return [read $report]
+        } finally {
+            close $report
+        }
+    } finally {
+        file delete $path
+    }
+}
+
 # ======================================================================
 # eco_top_paths_through
 # ----------------------------------------------------------------------
@@ -502,25 +518,8 @@ proc eco_top_paths_through { obj_type obj_name {n 5} {mode "max"} } {
         error "eco_top_paths_through: '$obj_name' not found"
     }
 
-    set tmp "/tmp/eco_paths_[pid]_[clock microseconds].rpt"
-
-    if {[catch {
-        report_checks -through $thru \
-                      -group_path_count $n \
-                      -path_delay $mode \
-                      -format end > $tmp
-    } err]} {
-        catch {file delete $tmp}
-        error "eco_top_paths_through: report_checks failed: $err"
-    }
-    if {![file exists $tmp]} {
-        error "eco_top_paths_through: no output file produced ($tmp)"
-    }
-
-    set fh [open $tmp r]
-    set raw [read $fh]
-    close $fh
-    file delete $tmp
+    set raw [eco_capture_timing_report -through $thru -group_path_count $n \
+                 -path_delay $mode -format end]
 
     # Anchor on trailing "<num> <num> <num> (STATUS)". Everything before
     # the three numbers is the endpoint label (may include a "(cell)"
@@ -568,17 +567,8 @@ proc eco_top_paths_through { obj_type obj_name {n 5} {mode "max"} } {
 proc eco_dump_path_siblings { out_file {n 5} } {
 
     # Get the worst setup path's instance list via report_checks.
-    set tmp "/tmp/eco_wpath_[pid]_[clock microseconds].rpt"
-    if {[catch {
-        report_checks -path_delay max -group_path_count 1 \
-                      -fields {net cap slew input fanout} \
-                      -format full > $tmp
-    } err]} {
-        catch {file delete $tmp}
-        error "eco_dump_path_siblings: report_checks failed: $err"
-    }
-
-    set fh [open $tmp r]; set raw [read $fh]; close $fh; file delete $tmp
+    set raw [eco_capture_timing_report -path_delay max -group_path_count 1 \
+                 -fields {net cap slew input fanout} -format full]
 
     # Walk lines; match output-pin rows matching  "<num> ... ^|v <inst>/<pin> (<cell>)".
     # Register cells are skipped (DFF*/SDFF*/LATCH*/ICG*).
@@ -732,8 +722,6 @@ proc eco_rank_fanout_by_slack { driver_inst {out_file ""} {mode "max"} } {
     # -- per-sink worst-slack via report_checks -through --------------
     set num {[-+]?[0-9]+\.?[0-9]*(?:[eE][-+]?[0-9]+)?}
     set pat "^(.+?)\\s+${num}\\s+${num}\\s+(${num})\\s*\\(\[^)\]+\\)\\s*\$"
-    set tmp "/tmp/eco_fanout_[pid]_[clock microseconds].rpt"
-
     set rows {}
     foreach sk $sinks {
         set pobj ""
@@ -743,23 +731,14 @@ proc eco_rank_fanout_by_slack { driver_inst {out_file ""} {mode "max"} } {
             lappend rows [list $sk 999.0]
             continue
         }
-        if {[catch {
-            report_checks -through $pobj \
-                          -group_path_count 1 \
-                          -path_delay $mode \
-                          -format end > $tmp
-        } err]} {
-            lappend rows [list $sk 999.0]
-            continue
-        }
-        set fh [open $tmp r]; set raw [read $fh]; close $fh
+        set raw [eco_capture_timing_report -through $pobj -group_path_count 1 \
+                     -path_delay $mode -format end]
         set slk 999.0
         foreach line [split $raw "\n"] {
             if {[regexp $pat $line -> _ s]} { set slk $s; break }
         }
         lappend rows [list $sk $slk]
     }
-    catch {file delete $tmp}
 
     # -- sort ascending (worst slack first) ---------------------------
     set rows [lsort -real -index 1 $rows]
@@ -845,17 +824,8 @@ proc eco_clone_gate_worst_half { driver_inst clone_name {split 0.5} {mode "max"}
 # ======================================================================
 proc eco_dump_fanout_ranks { out_file {min_fanout 20} } {
 
-    set tmp "/tmp/eco_frpath_[pid]_[clock microseconds].rpt"
-    if {[catch {
-        report_checks -path_delay max -group_path_count 1 \
-                      -fields {net cap slew input fanout} \
-                      -format full > $tmp
-    } err]} {
-        catch {file delete $tmp}
-        error "eco_dump_fanout_ranks: report_checks failed: $err"
-    }
-
-    set fh [open $tmp r]; set raw [read $fh]; close $fh; file delete $tmp
+    set raw [eco_capture_timing_report -path_delay max -group_path_count 1 \
+                 -fields {net cap slew input fanout} -format full]
 
     # Walk transition rows (same logic as eco_dump_path_siblings) to
     # get the ordered list of path instances.

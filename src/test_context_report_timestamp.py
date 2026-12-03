@@ -70,3 +70,52 @@ def test_writer_still_reports_actual_output_failure(
     assert "REPORT_STATUS 1" in result
     assert "couldn't open" in result
     assert not missing.exists()
+
+
+def test_timing_reports_use_configured_temp_directory(tmp_path, monkeypatch):
+    scratch = tmp_path / "tcl scratch"
+    scratch.mkdir()
+    monkeypatch.setenv("TMPDIR", str(scratch))
+    siblings, fanout = tmp_path / "siblings.rpt", tmp_path / "fanout.rpt"
+    result = tcl(
+        REPORTS
+        + r"""
+rename report_checks mock_report_checks
+proc report_checks {args} {
+    set path [lindex $args end]
+    if {[file dirname $path] ne $::env(TMPDIR)} {
+        error "report path is outside TMPDIR: $path"
+    }
+    mock_report_checks {*}$args
+}
+puts [list PATHS [eco_top_paths_through inst ordinary]]
+puts [list FANOUT [eco_rank_fanout_by_slack ordinary]]
+"""
+        + f"eco_dump_path_siblings {{{siblings}}}\n"
+        + f"eco_dump_fanout_ranks {{{fanout}}} 2\n"
+    )
+    assert "PATHS {{endpoint -0.125}}" in result
+    assert "FANOUT {{load_a/A -0.125} {load_b/A -0.125}}" in result
+    assert ["endpoint", "-0.125"] in [
+        line.split() for line in siblings.read_text().splitlines()
+    ]
+    assert ["load_a/A", "-0.125"] in [
+        line.split() for line in fanout.read_text().splitlines()
+    ]
+    assert list(scratch.iterdir()) == []
+
+
+def test_fanout_propagates_report_error_and_removes_temporary_file(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    result = tcl(
+        REPORTS
+        + r"""
+proc report_checks {args} {error {timing report unavailable}}
+set code [catch {eco_rank_fanout_by_slack ordinary} detail]
+puts [list RANK_STATUS $code $detail]
+"""
+    )
+    assert "RANK_STATUS 1 {timing report unavailable}" in result
+    assert list(tmp_path.iterdir()) == []
