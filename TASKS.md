@@ -330,3 +330,14 @@ Both affected CLI calls were checked using a routed GCD result from the fresh
 tutorial installation. They returned an error on the operation field before
 either experiment directory was created. The DPL, Goal and ORFS replay paths
 retain their operation bindings. The root gate passed 1,442 tests.
+
+## Model CLI preflight (pending business acceptance)
+
+Diagnosis checks for Codex before preparing facts. Dispatch also checks
+before opening an experiment when it needs a new diagnosis or a native ECO,
+DPL or Goal model search. DPL and Goal replay can reuse a saved context
+without the model CLI. Flow can still use its configured launcher.
+
+In a fresh GCD instance prepared for ECO, diagnosis and ECO both returned
+the missing CLI error with Codex hidden from PATH. The EF run list was
+unchanged. The root gate passed 1,451 tests.

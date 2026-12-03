@@ -37,6 +37,38 @@ def test_professional_inspection_is_read_only_before_creating_a_new_experiment(
     assert all(p.read_bytes() == raw for p, raw in before.items())
 
 
+@pytest.mark.parametrize(
+    "capability,operation,saved_context,needs_codex",
+    [
+        ("dpl", "replay", True, False),
+        ("dpl", "framework", True, False),
+        ("goal", "replay", True, False),
+        ("dpl", "evolve", True, True),
+        ("goal", "evolve", True, True),
+        ("eco", "evolve", True, True),
+        ("flow", "evolve", False, True),
+        ("flow", "evolve", True, False),
+    ],
+)
+def test_professional_checks_codex_for_the_requested_path(
+    tmp_path, monkeypatch, capability, operation, saved_context, needs_codex
+):
+    d, args, _, _ = prepare(tmp_path, monkeypatch, capability, "db", mock_codex=False)
+    monkeypatch.setenv("PATH", str(tmp_path / "no-programs"))
+    args = replace(
+        args,
+        key="model-check",
+        operation=operation,
+        context=args.context if saved_context else None,
+    )
+    if needs_codex:
+        with pytest.raises(BusinessInputError, match="missing_executable"):
+            professional.inspect_inputs(d, args)
+    else:
+        assert professional.inspect_inputs(d, args).request.operation == operation
+    assert not (d.state / "experiments/gcd/model-check").exists()
+
+
 @pytest.mark.parametrize("changed", ["source", "context", "objective"])
 def test_input_changed_after_preflight_rejects_before_materialization(
     tmp_path, monkeypatch, changed

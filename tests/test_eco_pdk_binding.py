@@ -147,6 +147,7 @@ def test_flat_common_pdk_prepares_native_layout_and_preserves_bound_rc(
             side_effect=lambda _origin, target, **_kwargs: target.mkdir(parents=True),
         ),
         patch("chip_evolve.workflow.eco.environment", return_value={}),
+        patch("chip_evolve.workflow.eco.require_codex", return_value="/test/codex"),
         patch("chip_evolve.workflow.eco.Jobs", return_value=jobs),
         pytest.raises(CopyBoundaryReached),
     ):
@@ -169,6 +170,7 @@ def test_flat_common_pdk_prepares_native_layout_and_preserves_bound_rc(
     assert profile["memory_gib"] == (24 if memory_gib is None else memory_gib)
     assert profile["cpu_cores"] == threads
     assert profile["environment"]["OMP_NUM_THREADS"] == str(threads)
+    assert profile["environment"]["TIMINGECO_CODEX_BIN"] == "/test/codex"
     assert profile["environment"]["DRT_EVERY_ITER"] == (
         "0" if drt_every_iter is False else "1"
     )

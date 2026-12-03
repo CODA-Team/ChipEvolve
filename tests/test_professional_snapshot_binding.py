@@ -12,10 +12,14 @@ from chip_evolve.workflow.professional import execute
 from tests.test_query_objective_handoff import inputs
 
 
-def prepare(tmp_path, monkeypatch, capability, snapshot):
+def prepare(tmp_path, monkeypatch, capability, snapshot, *, mock_codex=True):
     from tests.contract_fixtures import unit_admission
 
     unit_admission(monkeypatch, orchestration=True)
+    if mock_codex:
+        monkeypatch.setattr(
+            "chip_evolve.workflow.professional.require_codex", lambda: "/test/codex"
+        )
     deployment, source, _ = inputs(tmp_path)
     frame = read(source)
     packet = {

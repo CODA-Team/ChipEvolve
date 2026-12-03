@@ -15,6 +15,7 @@ from openroad_platform_client import KernelClient
 
 from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.core.jobs import digest
+from chip_evolve.core.runtime import require_codex
 
 
 def identity_bindings(
@@ -116,6 +117,7 @@ def diagnose(
         raise ValueError(
             "Query objective does not match the measured design/conditions"
         )
+    require_codex()
     from chip_evolve.facts.design_facts import ensure
 
     baseline = None

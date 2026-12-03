@@ -25,6 +25,7 @@ from chip_evolve.core.contracts import (
 from chip_evolve.workflow import dpl, eco, flow, goal
 from chip_evolve.workflow.environment import verify_professional_toolchain
 from chip_evolve.core.jobs import Jobs
+from chip_evolve.core.runtime import require_codex
 from chip_evolve.execution.physical import verify_measurement_conditions
 from chip_evolve.core.result_io import (
     file_ref,
@@ -153,6 +154,11 @@ def inspect_inputs(
         from chip_evolve.facts.flow_recipe import require_make_paths
 
         require_make_paths(deployment.state / "experiments" / args.design / args.key)
+    native_codex_search = request.capability == "eco" or (
+        request.capability in {"dpl", "goal"} and request.operation == "evolve"
+    )
+    if context is None or native_codex_search:
+        require_codex()
     return SpecialistPreflight(request, source, objective, context, context_path)
 
 

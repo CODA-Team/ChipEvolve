@@ -10,6 +10,7 @@ from eda_toolkits.objectives import condition_id, objective_id
 from tests.test_adoption_consistency import frame_at
 from tests.test_local_business import deployment
 from chip_evolve.core.config import read, write
+from chip_evolve.core.contracts import BusinessInputError
 from chip_evolve.workflow.diagnosis import diagnose
 
 
@@ -37,7 +38,12 @@ def inputs(tmp_path):
 
 
 def backend(monkeypatch, questions, *, expected_analyses=0):
-    monkeypatch.setattr("chip_evolve.facts.stage_facts.ensure_stage_facts", lambda *a: None)
+    monkeypatch.setattr(
+        "chip_evolve.workflow.diagnosis.require_codex", lambda: "/test/codex"
+    )
+    monkeypatch.setattr(
+        "chip_evolve.facts.stage_facts.ensure_stage_facts", lambda *a: None
+    )
     monkeypatch.setattr(
         "chip_evolve.workflow.diagnosis.scoped_analysis_references", lambda *a: []
     )
@@ -69,6 +75,20 @@ def backend(monkeypatch, questions, *, expected_analyses=0):
         return SimpleNamespace(returncode=0, stdout="{}", stderr="")
 
     monkeypatch.setattr("chip_evolve.workflow.diagnosis.subprocess.run", run)
+
+
+def test_diagnosis_requires_codex_before_materializing_facts(tmp_path, monkeypatch):
+    d, source, _ = inputs(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path / "no-programs"))
+
+    def unexpected(*args):
+        pytest.fail("missing Codex reached fact materialization")
+
+    monkeypatch.setattr("chip_evolve.facts.design_facts.ensure", unexpected)
+    with pytest.raises(BusinessInputError, match="missing_executable") as error:
+        diagnose(d, source, "Explain this design", 60, 4)
+    assert "codex login" in str(error.value)
+    assert not (source.parent / "query").exists()
 
 
 def test_query_gets_complete_frozen_limits_and_conditions(tmp_path, monkeypatch):
@@ -111,7 +131,12 @@ def test_mismatched_goal_binding_is_rejected_before_model(tmp_path, monkeypatch,
 
 def test_query_failure_includes_native_reason_and_trace(tmp_path, monkeypatch):
     d, source, _ = inputs(tmp_path)
-    monkeypatch.setattr("chip_evolve.facts.stage_facts.ensure_stage_facts", lambda *a: None)
+    monkeypatch.setattr(
+        "chip_evolve.workflow.diagnosis.require_codex", lambda: "/test/codex"
+    )
+    monkeypatch.setattr(
+        "chip_evolve.facts.stage_facts.ensure_stage_facts", lambda *a: None
+    )
     monkeypatch.setattr(
         "chip_evolve.workflow.diagnosis.scoped_analysis_references", lambda *a: []
     )

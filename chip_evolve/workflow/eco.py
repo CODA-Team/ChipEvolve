@@ -17,6 +17,7 @@ from chip_evolve.core.contracts import (
 )
 from chip_evolve.core.jobs import Jobs, digest
 from chip_evolve.core.native_process import invoke
+from chip_evolve.core.runtime import require_codex
 from chip_evolve.execution.physical import container
 from chip_evolve.core.resources import ensure_specialist_plan, admit_native_profile
 from chip_evolve.core.result_io import (
@@ -117,7 +118,7 @@ def _run_eco_transport(
             for row in design["libraries"]
         ),
         TIMINGECO_MODEL_BACKEND="codex",
-        TIMINGECO_CODEX_BIN=shutil.which("codex") or "codex",
+        TIMINGECO_CODEX_BIN=require_codex(),
         DRT_EVERY_ITER="1" if binding.get("drt_every_iter", True) else "0",
         TIMINGECO_MAX_ITERATIONS=str(args.rounds),
         OMP_NUM_THREADS=str(threads),
