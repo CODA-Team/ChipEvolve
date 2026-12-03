@@ -63,6 +63,19 @@ def _collection(path: Path) -> CandidateCollection:
     return result
 
 
+def _matching_campaign(
+    experiment: Path, summary: dict[str, Any]
+) -> tuple[str, dict[str, Any]]:
+    _, campaign = read_document(experiment / "platform-state/campaign.json")
+    campaign_id = identifier(required(campaign, "campaign_id"), "$.flow.campaign_id")
+    summary_id = identifier(
+        required(summary, "campaign_id"), "$.flow.summary.campaign_id"
+    )
+    if campaign_id != summary_id:
+        raise ValueError("Flow campaign identity differs from its terminal summary")
+    return campaign_id, campaign
+
+
 def collect_completed(
     deployment: Deployment, design_id: str, experiment: Path, objective: ObjectiveRef
 ) -> CandidateCollection:
@@ -82,7 +95,10 @@ def collect_completed(
                 "$.flow.summary",
                 "Collection requires a completed native Flow campaign",
             )
-        _deliver_candidates(deployment, design_id, experiment, objective.path)
+        campaign_id, _ = _matching_campaign(experiment, summary)
+        _deliver_candidates(
+            deployment, design_id, experiment, objective.path, campaign_id=campaign_id
+        )
         return _collection(experiment / "result.json")
 
 
@@ -102,6 +118,7 @@ def collect_failed_evidence(
                 design_id,
                 experiment,
                 objective.path,
+                campaign_id=native["campaign_id"],
                 output=output,
                 native_campaign=native,
             )
@@ -113,19 +130,13 @@ def _failed_terminal(
 ) -> dict[str, Any]:
     summary_path = _summary_path(deployment, design_id, experiment)
     _, summary = read_document(summary_path)
-    _, campaign = read_document(experiment / "platform-state/campaign.json")
-    campaign_id = identifier(required(campaign, "campaign_id"), "$.flow.campaign_id")
-    summary_id = identifier(
-        required(summary, "campaign_id"), "$.flow.summary.campaign_id"
-    )
+    campaign_id, campaign = _matching_campaign(experiment, summary)
     status_name = text(required(summary, "status"), "$.flow.summary.status")
     exit_code = required(summary, "exit_code")
     if exit_code is not None and type(exit_code) is not int:
         raise BusinessInputError(
             "invalid_type", "$.flow.summary.exit_code", "integer exit code required"
         )
-    if campaign_id != summary_id:
-        raise ValueError("Flow campaign identity differs from its terminal summary")
     owner = object_at(required(campaign, "owner"), "$.flow.owner")
     pid = count(required(owner, "pid"), "$.flow.owner.pid")
     if pid == 0:
@@ -184,6 +195,7 @@ def _deliver_candidates(
     experiment: Path,
     objective: Path,
     *,
+    campaign_id: str,
     output: Path | None = None,
     native_campaign: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -191,15 +203,30 @@ def _deliver_candidates(
     design = deployment.design(design_id)
     source = experiment / "source"
     output = output or experiment
-    output.mkdir(exist_ok=True)
-    jobs = Jobs(deployment, design_id, experiment)
-    candidates = []
+    routes = []
     for path in sorted(
         (experiment / "platform-state").glob("iteration-*/slot-*-route_finish.json")
     ):
         native = read(path)
         if native["status"] != "succeeded":
             continue
+        terminal = native["terminal_run"]
+        if (
+            native.get("campaign_id") != campaign_id
+            or terminal.get("experiment_id") != campaign_id
+            or terminal.get("run_id") != native["run_id"]
+            or terminal.get("status") != "succeeded"
+        ):
+            raise ValueError(
+                f"Flow route receipt does not belong to campaign {campaign_id}: {path}"
+            )
+        routes.append((path, native))
+    if not routes:
+        raise RuntimeError("No completed native Flow candidate")
+    output.mkdir(exist_ok=True)
+    jobs = Jobs(deployment, design_id, experiment)
+    candidates = []
+    for path, native in routes:
         record = {"run": native["terminal_run"], "artifacts": native["artifacts"]}
         folder = output / (path.parent.name + "-" + str(native["candidate_slot"]))
         folder.mkdir(exist_ok=True)
@@ -258,8 +285,6 @@ def _deliver_candidates(
         )
         write(folder / "result.json", candidate_frame)
         candidates.append(candidate_frame)
-    if not candidates:
-        raise RuntimeError("No completed native Flow candidate")
     write(output / "candidates.json", candidates)
     from chip_evolve.core.candidates import deliver_candidates
 

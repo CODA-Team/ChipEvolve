@@ -214,6 +214,10 @@ continue or finish. Query reaches Data Foundation through Data Interface.
 Five Agent modules and four infrastructure modules total nine Git submodules;
 Codex and the root orchestration package are not additional submodules.
 Specialist native promotion never substitutes for platform validation/adoption.
+Flow delivery checks the terminal summary against the campaign and checks all
+routed candidate receipts before reading artifacts from EF. Completed physical
+candidates from a failed search are delivered as evidence with the original
+campaign failure still visible.
 Frozen history lives in `archive/`, maintained test drivers in `tests/support/`,
 and runtime evidence in the configured `var/` instance. Wheel installation
 and frozen specialist source dependencies are both documented; the platform

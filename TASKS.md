@@ -182,3 +182,25 @@ SDK. Independent replay and adoption passed, and completed recovery returned
 route DRC. The logic proof ran with an explicit 8 GiB reservation. The same
 instance also confirmed all four specialist input bindings and rejected an
 unregistered Goal ODB. This check covered the bindings and the tutorial flow.
+
+## Live capacity and Flow recovery (pending business acceptance)
+
+The launcher, SDK and tutorial now read the effective instance budget from
+`/kernel/health`. The endpoint works before the first run. The local stack
+checks the reported execution directory and budget. A fresh installation
+confirmed the same 4-core, 8 GiB budget before submission and while a real
+ORFS task held a reservation. An incorrect execution directory was rejected.
+The GCD baseline and independent replay both had zero route DRC. Restarting
+the stack preserved the original result ID and all three SDK fact views.
+
+The current Flow collector delivered six routed candidates from a completed
+search and three from a failed search. The archived parent runs and artifacts
+were verified against the copied EF registry. Independent measurement and
+fact delivery ran under the original design conditions. Both collections
+resolved the ORFS and OpenSTA views through the SDK. The second collection
+retains the failed search status and marks its candidates as evidence.
+Mixed campaign receipts were rejected before artifact transfer in both paths.
+
+The affected gates passed 1,431 root tests and 393 execution tests with six
+host-dependent skips. Pyright reported zero errors in the 7-file strict and
+20-file core checks. This checkpoint is available locally.

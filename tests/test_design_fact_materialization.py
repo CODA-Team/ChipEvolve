@@ -260,20 +260,20 @@ def test_flow_delivers_every_finished_candidate_and_original_constraints(
     experiment = d.experiment("gcd", "flow")
     write(
         experiment / "source/flow/backup_dir/asap7/gcd/llm_usage_summary.json",
-        {"exit_code": 0, "status": "completed"},
+        {"exit_code": 0, "status": "completed", "campaign_id": "actual-campaign"},
+    )
+    write(
+        experiment / "platform-state/campaign.json",
+        {
+            "campaign_id": "actual-campaign",
+            "owner": {"pid": 999999999, "start_ticks": "not-live"},
+        },
     )
     failed_identity: str | None = None
     if terminal_evidence:
         write(
             experiment / "source/flow/backup_dir/asap7/gcd/llm_usage_summary.json",
             {"exit_code": 1, "status": "failed", "campaign_id": "actual-campaign"},
-        )
-        write(
-            experiment / "platform-state/campaign.json",
-            {
-                "campaign_id": "actual-campaign",
-                "owner": {"pid": 999999999, "start_ticks": "not-live"},
-            },
         )
         write(experiment / "status.json", {"status": "failed", "detail": "native"})
         write(experiment / "result.json", {"original": "untouched"})
@@ -305,8 +305,13 @@ def test_flow_delivers_every_finished_candidate_and_original_constraints(
             experiment / f"platform-state/iteration-1/slot-{slot}-route_finish.json",
             {
                 "status": "succeeded",
+                "campaign_id": "actual-campaign",
                 "run_id": f"physical-{slot}",
-                "terminal_run": {"run_id": f"physical-{slot}"},
+                "terminal_run": {
+                    "run_id": f"physical-{slot}",
+                    "experiment_id": "actual-campaign",
+                    "status": "succeeded",
+                },
                 "artifacts": [],
                 "candidate_slot": slot,
                 "candidate_id": f"candidate-{slot}",

@@ -39,8 +39,16 @@ def prepare(tmp_path, monkeypatch):
     calls = []
 
     def deliver(
-        deployment, design_id, root, objective, *, output=None, native_campaign=None
+        deployment,
+        design_id,
+        root,
+        objective,
+        *,
+        campaign_id,
+        output=None,
+        native_campaign=None,
     ):
+        assert campaign_id == "campaign"
         target = output or root
         target.mkdir(exist_ok=True)
         calls.append((target, native_campaign))
@@ -83,6 +91,48 @@ def test_success_api_rejects_non_success_terminal_before_delivery(
     with pytest.raises(BusinessInputError):
         flow_delivery.collect_completed(d, "gcd", exp, goal)
     assert calls == [] and not (exp / "result.json").exists()
+
+
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("wrong", ["receipt-campaign", "ef-campaign", "ef-run"])
+def test_mixed_route_receipts_fail_before_delivering_any_candidate(
+    tmp_path, monkeypatch, failed, wrong
+):
+    deliver = flow_delivery._deliver_candidates
+    d, exp, goal, summary, _ = prepare(tmp_path, monkeypatch)
+    monkeypatch.setattr(flow_delivery, "_deliver_candidates", deliver)
+    monkeypatch.setattr(
+        flow_delivery, "Jobs", lambda *a: pytest.fail("mixed receipt reached EF")
+    )
+    valid = {
+        "status": "succeeded",
+        "campaign_id": "campaign",
+        "run_id": "route-1",
+        "terminal_run": {
+            "status": "succeeded",
+            "run_id": "route-1",
+            "experiment_id": "campaign",
+        },
+    }
+    state = exp / "platform-state/iteration-1"
+    write(state / "slot-1-route_finish.json", valid)
+    invalid = read(state / "slot-1-route_finish.json")
+    invalid["run_id"] = invalid["terminal_run"]["run_id"] = "route-2"
+    if wrong == "receipt-campaign":
+        invalid["campaign_id"] = "foreign"
+    elif wrong == "ef-campaign":
+        invalid["terminal_run"]["experiment_id"] = "foreign"
+    else:
+        invalid["terminal_run"]["run_id"] = "another-run"
+    write(state / "slot-2-route_finish.json", invalid)
+    collector = flow_delivery.collect_completed
+    if failed:
+        write(summary, {**read(summary), "status": "failed", "exit_code": 1})
+        collector = flow_delivery.collect_failed_evidence
+    with pytest.raises(ValueError, match="does not belong to campaign"):
+        collector(d, "gcd", exp, goal)
+    assert not (exp / "iteration-1-1").exists()
+    assert not (exp / "completed-evidence").exists()
 
 
 def test_failed_search_keeps_evidence_only_and_lock_order(tmp_path, monkeypatch):

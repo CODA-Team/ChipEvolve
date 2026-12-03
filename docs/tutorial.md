@@ -32,13 +32,13 @@ health = KernelClient(config["kernel_url"]).health()
 budget = health["capacity"]
 print(f'{budget["budget_cpu_cores"]} CPU cores, '
       f'{budget["budget_memory_bytes"] / (1 << 30):g} GiB')
-print("Queued tasks:", health["queue"]["queued"])
+print("Queued stages:", health["queue"]["queued"])
 PY
 ```
 
 The budget gives the total CPU and memory available to the scheduler. Current
 jobs can temporarily reserve part of it. The fresh instance shows 4 cores,
-8 GiB and zero queued tasks. Now run the quickstart's `chip-evolve.py run`
+8 GiB and zero queued stages. Now run the quickstart's `chip-evolve.py run`
 command.
 
 ORFS runs OpenROAD and organizes its stages. During routing, OpenROAD decides
