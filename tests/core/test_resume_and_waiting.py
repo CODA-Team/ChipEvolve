@@ -13,6 +13,7 @@ from pathlib import Path
 from openroad_platform_contracts import (
     AttemptStatus,
     PluginManifest,
+    ResourceRequest,
     RuntimeRequirements,
     RuntimeStatus,
     TaskSpec,
@@ -169,6 +170,17 @@ def test_the_resource_view_reports_what_would_be_reserved(tmp_path):
     view = resources.run(run.run_id)
     assert view["would_reserve"]["cpu_cores"] == 1
     assert view["waiting_for"].startswith("claimable")
+
+
+def test_fractional_capacity_agrees_with_actual_claim(tmp_path):
+    rt, resources = runtime(tmp_path, capacity_cpu=4, capacity_memory=11 << 30)
+    run = rt.submit(task("rounded", resources=ResourceRequest(cpu_cores=3)))
+    view = resources.run(run.run_id)
+    assert view["capacity"]["budget_cpu_cores"] == 3
+    assert view["capacity"]["budget_memory_bytes"] == 7_086_696_039
+    assert view["waiting_for"].startswith("claimable")
+    start_and_hold(rt, run.run_id)
+    assert rt.store.resource_totals() == (3, 6 << 30)
 
 
 # --------------------------------------------------------------------------

@@ -125,17 +125,33 @@ def test_effective_reservation_preserves_runtime_limits(tmp_path):
     assert effective.memory_bytes == 6 << 30
 
 
-def test_memory_above_default_requires_manual_approval(tmp_path):
+def test_explicit_memory_is_admitted_against_the_platform_budget(tmp_path):
     rt = runtime(tmp_path)
+    rt.config.platform_fraction = 1.0
     spec = TaskSpec(
         task_id="task-large-memory", project_id="p", design_id="d",
         plugin_id="fake-capability",
         resources=ResourceRequest(memory_bytes=8 << 30),
     )
-    with pytest.raises(ValueError, match="memory_approval"):
+    rt.config.capacity_memory_bytes = 7 << 30
+    with pytest.raises(ValueError, match="memory exceeds platform budget"):
+        rt.submit(replace(spec, labels={"memory_approval": "manual"}))
+    rt.config.capacity_memory_bytes = 8 << 30
+    assert rt.submit(spec).status is RuntimeStatus.QUEUED
+
+
+def test_small_instance_can_queue_an_explicitly_sized_task(tmp_path):
+    rt = runtime(tmp_path)
+    rt.config.capacity_memory_bytes = 4 << 30
+    rt.config.platform_fraction = 1.0
+    spec = TaskSpec(
+        task_id="task-small", project_id="p", design_id="d",
+        plugin_id="fake-capability",
+    )
+    with pytest.raises(ValueError, match="memory exceeds platform budget"):
         rt.submit(spec)
-    approved = replace(spec, labels={"memory_approval": "manual"})
-    assert rt.submit(approved).status is RuntimeStatus.QUEUED
+    bounded = replace(spec, resources=ResourceRequest(memory_bytes=4 << 30))
+    assert rt.submit(bounded).status is RuntimeStatus.QUEUED
 
 
 # --------------------------------------------------------------------------

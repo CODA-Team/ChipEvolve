@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import base64
 import json
-import math
 import os
 import platform
 import shutil
@@ -44,6 +43,7 @@ from openroad_platform_contracts import (
 )
 
 from .adapter import AdapterExecution, ProcessAdapter, validate_artifact_declarations
+from .budget import resource_budget
 from .digest import sha256
 from .lease import LeasePulse
 from .observer import ProgressObserver
@@ -106,13 +106,19 @@ class RuntimeConfig:
     #: What a task that declares nothing still reserves.  Without this, a
     #: task could opt out of the scheduler entirely by staying silent.
     default_task_cpu_cores: int = 1
-    #: Ordinary EDA runs receive a six-gigabyte working budget. Larger jobs
-    #: must carry an explicit manual approval label.
+    #: Reservation used when a task omits its memory request.
     default_task_memory_bytes: int = 6 << 30
     #: Absolute host paths accepted as caller-provided inputs.  An empty tuple
     #: preserves the trusted local-library mode; shared deployments must set a
     #: bounded root and use uploaded inputs for everything else.
     allowed_input_roots: tuple[Path, ...] = ()
+
+    def budget(self) -> tuple[int, int]:
+        return resource_budget(
+            cast(int, self.capacity_cpu_cores),
+            cast(int, self.capacity_memory_bytes),
+            self.platform_fraction,
+        )
 
     def reservation_for(self, task: TaskSpec) -> ResourceRequest:
         """What this task will reserve, whether or not it asked for anything.
@@ -321,23 +327,11 @@ class WorkflowRuntime:
     def _check_resources(self, task: TaskSpec) -> None:
         """Refuse a task whose declared limits this host cannot enforce."""
         resources = self.config.reservation_for(task)
-        budget_cpu = max(1, math.ceil(cast(int, self.config.capacity_cpu_cores) * self.config.platform_fraction))
-        budget_memory = max(
-            1,
-            math.ceil(cast(int, self.config.capacity_memory_bytes) * self.config.platform_fraction),
-        )
-        if budget_cpu < 1 or budget_memory < self.config.default_task_memory_bytes:
-            raise ValueError("platform capacity is smaller than the default task reservation")
+        budget_cpu, budget_memory = self.config.budget()
         if resources.cpu_cores is not None and resources.cpu_cores > budget_cpu:
             raise ValueError("requested cpu_cores exceed platform budget")
         if resources.memory_bytes is not None and resources.memory_bytes > budget_memory:
             raise ValueError("requested memory exceeds platform budget")
-        if (resources.memory_bytes is not None
-                and resources.memory_bytes > self.config.default_task_memory_bytes
-                and task.labels.get("memory_approval") != "manual"):
-            raise ValueError(
-                "memory requests above 6 GiB require labels.memory_approval='manual'"
-            )
         if task.resources is not None and task.resources.declared and not self.adapter.supports_limits():
             raise ResourceLimitsUnsupported(f"this host cannot measure a process tree, so the requested limits ({resources.describe()}) cannot be enforced")
 

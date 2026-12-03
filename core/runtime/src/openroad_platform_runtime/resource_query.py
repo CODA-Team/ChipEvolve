@@ -44,10 +44,7 @@ class ResourceQuery:
 
         need = self.config.reservation_for(record.task_spec)
         have_cpu, have_memory = self.store.resource_totals()
-        budget_cpu = int(cast(int, self.config.capacity_cpu_cores)
-                         * self.config.platform_fraction)
-        budget_memory = int(cast(int, self.config.capacity_memory_bytes)
-                            * self.config.platform_fraction)
+        budget_cpu, budget_memory = self.config.budget()
         free_cpu = budget_cpu - have_cpu
         free_memory = budget_memory - have_memory
 
@@ -72,13 +69,14 @@ class ResourceQuery:
         task = self.store.get_run(run_id).task_spec
         requested = task.resources.to_dict() if task.resources is not None else None
         reserved = self.config.reservation_for(task)
+        budget_cpu, budget_memory = self.config.budget()
         return {
             "capacity": {
                 "cpu_cores": self.config.capacity_cpu_cores,
                 "memory_bytes": self.config.capacity_memory_bytes,
                 "platform_fraction": self.config.platform_fraction,
-                "budget_cpu_cores": int(cast(int, self.config.capacity_cpu_cores) * self.config.platform_fraction),
-                "budget_memory_bytes": int(cast(int, self.config.capacity_memory_bytes) * self.config.platform_fraction),
+                "budget_cpu_cores": budget_cpu,
+                "budget_memory_bytes": budget_memory,
             },
             "reserved": {
                 "cpu_cores": reserved_cpu,

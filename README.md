@@ -18,3 +18,6 @@ bash tools/start-platform.sh
 The local gateway defaults to one worker attempt at a time. Set
 `--worker-concurrency` explicitly when another deployment has a different
 resource policy; maintenance, cancellation and HTTP reads remain responsive.
+The configured CPU and memory capacity governs admission and reservations.
+Explicit memory requests can exceed the 6 GiB default when they fit the
+instance budget. A request that omits memory still reserves the default.

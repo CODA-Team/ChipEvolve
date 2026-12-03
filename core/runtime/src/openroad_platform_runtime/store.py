@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import math
 import shutil
 import sqlite3
 import threading
@@ -26,6 +25,7 @@ from openroad_platform_contracts import (
     run_transition_allowed,
 )
 
+from .budget import resource_budget
 from .digest import sha256
 from .process_fence import fence_expired_process
 from .worker_presence import touch as touch_worker
@@ -662,8 +662,7 @@ class RuntimeStore:
                     if memory <= 0:
                         raise RuntimeStoreError("memory_bytes is required for resource reservation")
                     totals = self._connection.execute("SELECT COALESCE(SUM(cpu_cores),0) cpu, COALESCE(SUM(memory_bytes),0) mem FROM runtime_resource_reservations").fetchone()
-                    cpu_budget = max(1, math.ceil(capacity_cpu_cores * platform_fraction))
-                    memory_budget = max(1, math.ceil(capacity_memory_bytes * platform_fraction))
+                    cpu_budget, memory_budget = resource_budget(capacity_cpu_cores, capacity_memory_bytes, platform_fraction)
                     if int(totals["cpu"]) + cpu > cpu_budget or int(totals["mem"]) + memory > memory_budget:
                         self._connection.execute("ROLLBACK")
                         return None
