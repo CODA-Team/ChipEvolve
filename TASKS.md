@@ -217,5 +217,14 @@ Four archived GoalEvolve Student checkpoints matched their EF registrations.
 Common OpenROAD measurement produced zero route DRC for each. Both fact views
 were readable through the SDK, and restarting the stack preserved each Run ID.
 The current DPL collector recovered the registered winner and kept its Run ID
-without a new EF task. A current DPL run with additional non-winning candidates
-still needs acceptance. Native search was outside this measurement run.
+without a new EF task. An isolated replay used the same campaign's archived
+control as its comparison reference and delivered the registered Student as
+an additional candidate. CTS and routing used the candidate's recorded
+placement hash. Route DRC was zero, the SDK resolved both fact views, and
+recovery after restart preserved the run IDs and EF task set. The original
+campaign promoted this Student. A current native search that naturally
+produces several eligible candidates still needs acceptance.
+
+PyPI returned vulnerability metadata for all 66 release constraints on
+December 3, 2026, with no advisories in those records. The CPU PyTorch pin
+was checked using the corresponding PyPI base version.
