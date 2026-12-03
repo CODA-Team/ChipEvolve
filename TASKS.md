@@ -242,3 +242,18 @@ was zero, and the SDK resolved all three fact views. The CLI recovered the
 same Run ID. Goal cold replay on that instance was rejected before EF
 submission. The root gate passed 1,438 tests, and Pyright reported zero errors
 for the resource module.
+
+## Goal public recovery (pending business acceptance)
+
+The public `resume` command recovered the archived GCD campaign from its
+native completion receipt. It resolved the retained baseline to its original
+physical producer even though the four Student checkpoints had the same
+bytes. The common run and all four additional candidates completed with
+zero route DRC and readable SDK facts. This recovery submitted 21 shared
+measurement and fact tasks. Service restart reused all five result IDs
+without creating tasks. The CLI rejected a missing candidate receipt in
+the isolated copy and recovered the same result after restoration.
+
+Both Python examples in the ASP-DAC walkthrough ran against the installed
+GCD instance. The fact example reads setup worst slack, total power and area
+with canonical units through Data Interface.

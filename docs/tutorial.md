@@ -66,7 +66,8 @@ result = json.loads((instance / "experiments/gcd/baseline/result.json").read_tex
 
 kernel = KernelClient(config["kernel_url"])
 print("Physical run:", kernel.run(result["physical_run_id"])["status"])
-print("Physical artifacts:", [row["kind"] for row in kernel.artifacts(result["physical_run_id"])])
+artifacts = kernel.artifacts(result["physical_run_id"])
+print("Physical artifact kinds:", sorted({row["kind"] for row in artifacts}))
 
 data = EdaAiClient(config["data_url"], config["kernel_url"])
 for view, snapshot in result["snapshot_ids"].items():
@@ -74,16 +75,24 @@ for view, snapshot in result["snapshot_ids"].items():
     assert scope["run_id"] == result["run_id"]
     print(view, snapshot)
 
-for metric in ("finish__timing__setup__ws", "finish__power__total",
-               "finish__design__instance__area"):
-    print(metric, result["metrics"][metric])
+response = data.get_metrics(
+    run_id=result["run_id"],
+    snapshot_id=result["snapshot_ids"]["orfs"],
+    stage="finish",
+)
+metrics = {row["name"]: row for row in response["data"]["metrics"]}
+for name in ("WS", "POWER_TOTAL", "AREA"):
+    metric = metrics[name]
+    assert metric["status"] == "available"
+    print(name, metric["value"], metric["unit"])
 PY
 ```
 
 Use the physical run ID to read EDA logs, reservations and output files. Use
 the measured run and snapshot IDs to read comparable design facts. A frontend
 can use the same SDK methods and EF read endpoints. These two services own the
-run catalogue and the fact catalogue respectively.
+run catalogue and the fact catalogue respectively. The SDK returns canonical
+metric names and units. `WS` is setup worst slack.
 
 ## 3. Verify and recover
 
