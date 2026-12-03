@@ -336,6 +336,26 @@ def test_other_invalid_search_budgets_submit_nothing(
     assert submissions == []
 
 
+@pytest.mark.parametrize("capability", ["flow", "eco"])
+def test_experiment_replay_cannot_start_a_new_search(tmp_path, submissions, capability):
+    from tests.contract_fixtures import specialist_request
+
+    d = deployment(tmp_path)
+    source = result_file(tmp_path / "source")
+    request = RunCommand(
+        d.path, "gcd", "replay", capability, source=source, operation="replay"
+    )
+    with pytest.raises(BusinessInputError, match="invalid_mode") as cli_error:
+        commands.run_experiment(d, request)
+    assert cli_error.value.path == "$.operation"
+    assert "validate" in str(cli_error.value)
+    assert not (d.state / "experiments/gcd/replay").exists()
+
+    with pytest.raises(BusinessInputError, match="invalid_mode") as adapter_error:
+        specialist_request(capability, operation="replay")
+    assert adapter_error.value.path == "$.operation"
+
+
 @pytest.mark.parametrize(
     "capability,seconds,rounds,candidates,recipe",
     [

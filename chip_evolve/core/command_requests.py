@@ -14,6 +14,7 @@ from chip_evolve.core.contracts import (
     QualifiedEnvironmentRef,
     SearchBudget,
     SpecialistRequest,
+    require_operation,
 )
 
 
@@ -68,14 +69,7 @@ class RunCommand:
                 "$.flow_recipe",
                 "--flow-recipe source applies to Flow only",
             )
-        if self.operation not in {"evolve", "replay", "framework"}:
-            raise BusinessInputError("invalid_mode", "$.operation", "unknown operation")
-        if self.operation == "framework" and self.capability != "dpl":
-            raise BusinessInputError(
-                "invalid_mode",
-                "$.operation",
-                "--operation framework selects the original DPL framework only",
-            )
+        require_operation(self.capability, self.operation)
         if self.capability == "orfs" and bool(self.source) != (
             self.operation == "replay"
         ):

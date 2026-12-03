@@ -20,6 +20,14 @@ FlowRecipe: TypeAlias = Literal["legacy", "source"]
 ExecutionState: TypeAlias = Literal["succeeded", "failed", "timed_out"]
 DeliveryState: TypeAlias = Literal["completed"]
 
+_OPERATIONS: dict[Capability, tuple[Operation, ...]] = {
+    "orfs": ("evolve", "replay"),
+    "flow": ("evolve",),
+    "dpl": ("evolve", "replay", "framework"),
+    "goal": ("evolve", "replay"),
+    "eco": ("evolve",),
+}
+
 
 class BusinessInputError(ValueError):
     """An input failure with a stable category and an exact field location."""
@@ -27,6 +35,16 @@ class BusinessInputError(ValueError):
     def __init__(self, code: str, path: str, detail: str):
         self.code, self.path, self.detail = code, path, detail
         super().__init__(f"{code}: {path}: {detail}")
+
+
+def require_operation(capability: Capability, operation: Operation) -> None:
+    supported = _OPERATIONS[capability]
+    if operation in supported:
+        return
+    detail = f"{capability} supports {', '.join(supported)}."
+    if operation == "replay":
+        detail += " Use validate to independently check a saved result."
+    raise BusinessInputError("invalid_mode", "$.operation", detail)
 
 
 @dataclass(frozen=True)
@@ -513,12 +531,7 @@ class SpecialistRequest:
             raise BusinessInputError(
                 "invalid_capability", "$.capability", "unknown specialist"
             )
-        if self.operation not in {"evolve", "replay", "framework"}:
-            raise BusinessInputError("invalid_mode", "$.operation", "unknown operation")
-        if self.operation == "framework" and self.capability != "dpl":
-            raise BusinessInputError(
-                "invalid_mode", "$.operation", "framework is DPL only"
-            )
+        require_operation(self.capability, self.operation)
         if self.capability in {"flow", "dpl"} and self.budget.candidates is None:
             raise BusinessInputError(
                 "invalid_budget", "$.candidates", "candidate count required"

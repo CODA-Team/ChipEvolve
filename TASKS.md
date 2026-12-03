@@ -317,3 +317,16 @@ same 13 EF runs. Both services were stopped at the end.
 The same checkout passed 3,214 tests with six host-dependent skips. This
 walkthrough used its recorded TimingECOAgent pin. The report portability fix
 has its own paired validation and awaits module synchronization.
+
+## Specialist operation dispatch (pending business acceptance)
+
+The CLI request and typed specialist adapters use the same supported-operation
+table. Flow and Timing ECO reject `run --operation replay` before creating an
+experiment. Previously both adapters could take that request and start a new
+search. Independent result validation and delivery recovery keep their
+existing `validate` and `resume` commands.
+
+Both affected CLI calls were checked using a routed GCD result from the fresh
+tutorial installation. They returned an error on the operation field before
+either experiment directory was created. The DPL, Goal and ORFS replay paths
+retain their operation bindings. The root gate passed 1,442 tests.

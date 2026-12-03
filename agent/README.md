@@ -38,6 +38,15 @@ to supply an explicit objective with matching measurement conditions. Use
 source contains that recipe. The launcher checks the context's design, run,
 and snapshot and verifies the objective's measurement conditions.
 
+Flow and Timing ECO use the default `evolve` operation. DPLEvolve and
+GoalEvolve also support `--operation replay` for their native implementations.
+`--operation framework` runs DPLEvolve's baseline methods. Pass the saved
+`--context` to reuse a diagnosis for either operation. Diagnosis and native
+model searches require a signed-in Codex CLI on `PATH`.
+
+Use `validate` to independently check a saved specialist result. Use `resume`
+to recover delivery for an existing experiment.
+
 Each module maintains its own runtime instructions and controller. Its
 `AGENTS.md` guides work on its source code.
 
