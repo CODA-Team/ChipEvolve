@@ -300,3 +300,20 @@ accepting another catalogue. The current startup rejected it. With a short
 task running in the first instance, stop refused a configuration pointing to
 the idle second instance. After the task succeeded, the same command stopped
 only the first instance. The root gate passed 1,440 tests.
+
+## ASP-DAC walkthrough rerun (pending business acceptance)
+
+A fresh Rocky Linux x86_64 checkout of `c5ef269` resolved all nine pins from
+a local Git mirror, rebuilt 11 project wheels and installed ten environments.
+It used the fixed dependency wheelhouse and qualified ORFS image. Both Python
+blocks in the walkthrough ran as written.
+
+The GCD baseline and its independent replay each had zero route DRC. The
+logic proof covered all 18 output bits, the SDK resolved all three fact
+views, and selection recorded the adopted baseline. After stopping and
+restarting the stack, `resume` returned the original measured Run ID and the
+same 13 EF runs. Both services were stopped at the end.
+
+The same checkout passed 3,214 tests with six host-dependent skips. This
+walkthrough used its recorded TimingECOAgent pin. The report portability fix
+has its own paired validation and awaits module synchronization.

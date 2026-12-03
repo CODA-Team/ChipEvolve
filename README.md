@@ -210,7 +210,7 @@ Bootstrap installs Pyright's bundled Node.js runtime into the Query Agent
 environment. Include the pinned `nodejs-wheel-binaries` wheel in an offline
 dependency directory used for the checks.
 
-The release candidate is published on `engineering/cleanup-b6cfd1d`. See [engineering status](TASKS.md) for verified platforms and specialist runs. Historical experiment records remain in Git and under `archive/`, and the previous implementation is in [`discarded/`](discarded/).
+Published backend checkpoints are on `engineering/cleanup-b6cfd1d`. See [engineering status](TASKS.md) for validation evidence and outstanding acceptance. Historical experiment records remain in Git and under `archive/`, and the previous implementation is in [`discarded/`](discarded/).
 
 The [admin guide](admin/README.md) lists the public installation and runtime
 tools. Its [file catalog](admin/FILE_CATALOG.csv) records automated test support,

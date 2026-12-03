@@ -17,8 +17,10 @@ library. You can complete it before setting up a model account.
 Use the [GCD quickstart](../README.md#run-the-small-gcd-example) to install the
 pinned wheels, prepare the ORFS image and start `gcd-demo`. For a classroom
 instance, initialize the stack with `--cpu-cores 4 --memory-gib 8`. This covers
-the baseline and independent proof. Stop at the stack's `start` command and
-check the instance budget before submitting the circuit.
+the baseline and independent proof. To try Timing ECO later, use its
+[preparation command](../README.md#try-the-timing-eco-handoff) in place of the
+default `prepare-gcd` command. Start the stack and check its budget before
+submitting the circuit.
 
 ```bash
 admin/.venv/bin/python - <<'PY'
@@ -96,9 +98,12 @@ metric names and units. `WS` is setup worst slack.
 
 ## 3. Verify and recover
 
-Run the quickstart's `validate`, `select` and `resume` commands. Validation
-checks the design logic and independently replays the physical work. Selection
-records your decision and reason. Resume should return the original baseline
-run ID. After this exercise, the optional [Timing ECO handoff](../README.md#try-the-timing-eco-handoff)
-uses a cited Analysis Agent diagnosis to try a repair on a routed design.
-Stop the local stack using the quickstart's stop command when you finish.
+Run the quickstart's `validate` and `select` commands. Validation checks the
+design logic and independently replays the physical work. Selection records
+your decision and reason.
+
+Stop the stack and start it again with the same `var/gcd-stack.json`. Then run
+the quickstart's `resume` command. It should return the original baseline run ID
+without submitting another physical run. If you enabled Timing ECO when preparing
+the instance, you can now hand the routed result and a cited Analysis Agent
+diagnosis to it. Stop the local stack when you finish.
