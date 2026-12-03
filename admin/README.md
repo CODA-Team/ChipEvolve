@@ -22,6 +22,12 @@ checks for active work at the execution port from the recorded launch command.
 Instances, wheels and logs live under `var/`. Each project's environment lives
 in its own `.venv` directory.
 
+Installation checks the nine clean module checkouts and the wheel build commits
+before creating environments. If an install fails partway through, the installer
+removes the environments it created and leaves the install log under the chosen
+output directory. Diagnose the error there and retry `bootstrap.py` with a new
+`--output` directory.
+
 Run `python3 dev.py root check` for dependency, lint, formatting and all root
 `tests/test_*.py` checks. For the gateway integration tests, the root test
 environment installs the same pinned EF and Toolkits wheels as their module

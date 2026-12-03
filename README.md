@@ -207,6 +207,8 @@ to run the nine module checks and the root regression suite. Each module uses
 its own `.venv`. The root suite uses `admin/.venv` and its tests are named
 `tests/test_*.py`. To check a separate installation of one module, run
 `python3 dev.py --python /path/to/venv/bin/python MODULE check`.
+The GoalEvolve checks compile C++17 regression fixtures. Make a complete C++
+toolchain, including standard headers and linker, available as `c++` on `PATH`.
 GoalEvolve's platform check runs `tests/unit`. With the paper archive checked
 out, run `python3 dev.py goalevolve check tests/artifact` to check its layout
 and manifests as well.

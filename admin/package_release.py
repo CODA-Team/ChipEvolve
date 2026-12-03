@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from install_workspace import WHEEL_SOURCE_DIRS, git_at
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -15,38 +17,17 @@ def main():
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     packages = [
-        root / "execution-foundation" / name
-        for name in (
-            "contracts",
-            "core/client",
-            "core/runtime",
-            "core/registry",
-            "core/evaluator",
-            "core/provenance",
-            "gateway",
-        )
+        root / project / directory
+        for project, directories in WHEEL_SOURCE_DIRS.items()
+        for directory in directories
     ]
-    packages.extend(
-        root / name
-        for name in (
-            "toolkits",
-            "data-foundation",
-            "data-interface",
-            "agent/query-agent",
-        )
-    )
     commits = {}
     for path in packages:
-        status = subprocess.check_output(
-            ["git", "status", "--porcelain", "--", "."], cwd=path, text=True
-        )
-        if status:
+        if git_at(path, "status", "--porcelain", "--", "."):
             parser.error(
                 f"Release wheel source must be committed: {path.relative_to(root)}"
             )
-        commits[path] = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=path, text=True
-        ).strip()
+        commits[path] = git_at(path, "rev-parse", "HEAD")
 
     output = args.output.resolve()
     output.mkdir(exist_ok=False)
@@ -67,7 +48,14 @@ def main():
             str(path),
         ]
         subprocess.run(command, env=env, check=True)
-        receipts.append({"source": str(path), "commit": commit, "command": command})
+        receipts.append(
+            {
+                "source": str(path),
+                "source_path": path.relative_to(root).as_posix(),
+                "commit": commit,
+                "command": command,
+            }
+        )
     hashes = {
         path.name: hashlib.sha256(path.read_bytes()).hexdigest()
         for path in sorted(output.glob("*.whl"))

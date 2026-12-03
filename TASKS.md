@@ -9,7 +9,7 @@ and the [ASP-DAC walkthrough](docs/tutorial.md) to follow a design run.
 
 | Area | Evidence |
 |---|---|
-| Installation and checks | On Rocky Linux x86_64, a fresh checkout with the nine exact pins rebuilt 11 project wheels and installed ten independent Python environments. The walkthrough checkout passed 3,214 tests with six host-dependent skips. Subsequent root changes passed 1,451 tests. |
+| Installation and checks | On Rocky Linux x86_64, the installer rejected a stale wheel bundle, rolled back a partial install and retried in the same checkout. The nine pinned modules rebuilt 11 project wheels and installed ten independent Python environments. The checks recorded 3,228 passes and six host-dependent skips across the workspace run and a GoalEvolve rerun with a complete C++17 toolchain. |
 | GCD walkthrough | A four-core, 8 GiB instance ran GCD through ORFS and OpenROAD. The baseline and independent replay had zero route DRC. The SDK resolved three fact views, Yosys proved all 18 output bits, and selection recorded the baseline. Restarting delivered the original Run ID and the same 13 execution records. |
 | Scheduling and service ownership | EF reports the effective CPU and memory budget. Startup detects a different fact database. Stop checks active work at the port belonging to the recorded EF process. |
 | Specialist handoff | The GCD records cover Query evidence, Flow candidate delivery, DPL placement handoff, Goal recovery and Timing ECO. A separate local ECO fix preserves the timing reports with read-only `/tmp`. The [dispatch table](agent/README.md) describes the supported input and operation for each Agent. |

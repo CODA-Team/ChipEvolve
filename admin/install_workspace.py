@@ -4,9 +4,11 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 PLATFORM_CLIENT = ["openroad-platform-contracts", "openroad-platform-client"]
@@ -15,6 +17,21 @@ EXECUTION_SERVICE_PACKAGES = [
     "openroad-platform-" + name
     for name in ("runtime", "registry", "evaluator", "provenance", "gateway")
 ]
+WHEEL_SOURCE_DIRS = {
+    "execution-foundation": (
+        "contracts",
+        "core/client",
+        "core/runtime",
+        "core/registry",
+        "core/evaluator",
+        "core/provenance",
+        "gateway",
+    ),
+    "toolkits": (".",),
+    "data-foundation": (".",),
+    "data-interface": (".",),
+    "agent/query-agent": (".",),
+}
 PACKAGES = {
     "execution-foundation": [*PLATFORM_CLIENT, *EXECUTION_SERVICE_PACKAGES],
     "data-foundation": [
@@ -72,6 +89,71 @@ EXTERNAL_DEPENDENCIES = (
 )
 
 
+def git_at(directory: Path, *args: str) -> str:
+    return subprocess.check_output(["git", *args], cwd=directory, text=True).strip()
+
+
+def workspace_commits(workspace: Path) -> dict[str, str]:
+    manifest = json.loads((workspace / "SOURCE_MANIFEST.json").read_text())
+    pins = {row["path"]: row for row in manifest["modules"]}
+    commits = {}
+    for project in PACKAGES:
+        directory = workspace / project
+        if not directory.is_dir() or (
+            project != "admin" and not (directory / ".git").exists()
+        ):
+            raise ValueError(f"Initialize the {project} checkout before installation")
+        if project == "admin":
+            commit = git_at(workspace, "rev-parse", "HEAD")
+        else:
+            expected = pins[project]
+            commit, tree = git_at(
+                directory, "show", "-s", "--format=%H%n%T", "HEAD"
+            ).splitlines()
+            gitlink = git_at(workspace, "rev-parse", f"HEAD:{project}")
+            if commit != gitlink or commit != expected["source_commit"]:
+                raise ValueError(
+                    f"{project} must be at the workspace pin {expected['source_commit']}"
+                )
+            if tree != expected["source_tree"]:
+                raise ValueError(
+                    f"{project} source tree differs from SOURCE_MANIFEST.json"
+                )
+            if git_at(
+                directory,
+                "status",
+                "--porcelain",
+                "--untracked-files=normal",
+                "--",
+                ".",
+            ):
+                raise ValueError(f"{project} has local changes. Use a clean checkout.")
+        venv = directory / ".venv"
+        if venv.exists() or venv.is_symlink():
+            raise ValueError(f"{project} already has a .venv. Use a fresh checkout.")
+        commits[project] = commit
+    return commits
+
+
+def check_wheel_builds(builds: list[dict], commits: dict[str, str]) -> None:
+    # Earlier bundles recorded the fully qualified build path.
+    recorded = [
+        (Path(row.get("source_path") or row["source"]), row["commit"]) for row in builds
+    ]
+    for project, directories in WHEEL_SOURCE_DIRS.items():
+        for directory in directories:
+            source = Path(project) / directory
+            matches = [
+                commit
+                for path, commit in recorded
+                if path.parts[-len(source.parts) :] == source.parts
+            ]
+            if matches != [commits[project]]:
+                raise ValueError(
+                    f"Wheels for {source} must be built from {commits[project]}"
+                )
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--workspace", type=Path, required=True)
@@ -81,8 +163,12 @@ def main():
     a = p.parse_args()
     a.workspace = a.workspace.resolve()
     a.evidence = a.evidence.resolve()
-    a.evidence.mkdir(parents=True, exist_ok=False)
     manifest = json.loads((a.packages / "manifest.json").read_text())
+    try:
+        commits = workspace_commits(a.workspace)
+        check_wheel_builds(manifest["builds"], commits)
+    except ValueError as error:
+        p.error(str(error))
     wheels = {}
     for name, expected in manifest["wheels"].items():
         path = (a.packages / name).resolve()
@@ -92,6 +178,12 @@ def main():
         if distribution in wheels:
             raise ValueError(f"Multiple candidate wheels for {distribution}")
         wheels[distribution] = str(path)
+    missing = {
+        name for packages in PACKAGES.values() for name in packages
+    } - wheels.keys()
+    if missing:
+        p.error(f"Missing project wheels: {', '.join(sorted(missing))}")
+    a.evidence.mkdir(parents=True, exist_ok=False)
     env = dict(
         os.environ,
         PYTHONNOUSERSITE="1",
@@ -103,15 +195,12 @@ def main():
         env.pop(key, None)
     started = time.monotonic()
     records = []
-    with (a.evidence / "terminal.log").open("w") as terminal:
+    with ExitStack() as rollback, (a.evidence / "terminal.log").open("w") as terminal:
         for project, distributions in PACKAGES.items():
             directory = a.workspace / project
-            if not directory.is_dir() or (
-                project != "admin" and not (directory / ".git").exists()
-            ):
-                raise RuntimeError(f"Project checkout missing: {directory}")
             venv = directory / ".venv"
-            assert not venv.exists(), "installation requires a clean venv destination"
+            venv.mkdir()
+            rollback.callback(shutil.rmtree, venv)
             subprocess.run(
                 [sys.executable, "-m", "venv", str(venv)],
                 env=env,
@@ -167,26 +256,24 @@ def main():
             (a.evidence / (evidence_name + "-pip-inspect.json")).write_text(
                 json.dumps(inspect, indent=2) + "\n"
             )
-            commits = subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], cwd=directory, text=True
-            ).strip()
             records.append(
                 {
                     "project": project,
-                    "commit": commits,
+                    "commit": commits[project],
                     "python": str(python),
                     "installed_distributions": distributions,
                     "editable_dependencies": False,
                 }
             )
-    result = {
-        "installed": records,
-        "seconds": time.monotonic() - started,
-        "wheel_hashes": manifest["wheels"],
-        "runtime_source_dependencies": False,
-        "validation": "Installation only; service/business replay is a separate acceptance.",
-    }
-    (a.evidence / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
+        result = {
+            "installed": records,
+            "seconds": time.monotonic() - started,
+            "wheel_hashes": manifest["wheels"],
+            "runtime_source_dependencies": False,
+            "validation": "Installation only; service/business replay is a separate acceptance.",
+        }
+        (a.evidence / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
+        rollback.pop_all()
     print(json.dumps(result))
 
 
