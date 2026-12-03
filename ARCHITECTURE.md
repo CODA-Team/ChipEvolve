@@ -194,6 +194,10 @@ Capacity is checked before root submission/upload and before native frontend
 dispatch. Process thresholds differ from reservable CPU/memory. Full builds
 keep 64 GiB/2048 processes/eight threads/one LTO worker; no implicit shrinking.
 Saved task specs and completed recovery retain their original resource values.
+Execution Foundation uses the same capacity calculation at submission, claim
+and status reporting. Explicit memory requests are bounded by that capacity.
+The 6 GiB default applies when a request omits a memory limit. The stack's
+`--workers` setting limits how many attempts can run within the shared budget.
 
 `_compat.py` contains 47 fixed eager aliases; two root runner files cover the
 remaining legacy module names. All 49 resolve to the canonical module objects.

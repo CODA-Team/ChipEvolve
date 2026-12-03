@@ -1,0 +1,74 @@
+# ASP-DAC backend walkthrough
+
+Follow one GCD circuit from a Verilog design to an OpenROAD result you can
+inspect in Python. The example uses one local instance and the Nangate45 cell
+library. You can complete it before setting up a model account.
+
+| What you want to do | Use | Where to read the code |
+|---|---|---|
+| Start, inspect or resume an experiment | `chip-evolve.py` | [CLI and commands](../chip_evolve/workflow/cli.py) |
+| See what is running, what is waiting, and which files it produced | Execution Foundation through `KernelClient` | [Execution Foundation](../execution-foundation/) |
+| Read timing, power, area and design objects | Data Interface through `EdaAiClient` | [Data Interface](../data-interface/) |
+| Find out how an artifact became a design fact | Data Foundation and Toolkits | [Fact publication](../chip_evolve/facts/design_facts.py) |
+| Choose an optimization based on evidence | Codex, the Analysis Agent and a specialist | [Agent dispatch table](../agent/README.md) |
+
+## 1. Install and run
+
+Use the [GCD quickstart](../README.md#run-the-small-gcd-example) to install the
+pinned wheels, prepare the ORFS image and start `gcd-demo`. For a classroom
+instance, initialize the stack with `--cpu-cores 4 --memory-gib 8`. This covers
+the baseline and independent proof. Finish the quickstart through its
+`chip-evolve.py run` command.
+
+ORFS runs OpenROAD and organizes its stages. During routing, OpenROAD decides
+where to place the wires connecting cells. The running instance stores its
+configuration and results under `var/instances/gcd-demo/`. The baseline
+`result.json` records a physical run, a measured run and three fact snapshots.
+An ODB is the saved state OpenROAD can load. A snapshot is a queryable view
+derived from registered results.
+
+## 2. Inspect the results
+
+From the repository root, use the installed SDK and execution client.
+
+```bash
+admin/.venv/bin/python - <<'PY'
+import json
+from pathlib import Path
+
+from eda_ai_client import EdaAiClient
+from openroad_platform_client import KernelClient
+
+instance = Path("var/instances/gcd-demo")
+config = json.loads((instance / "local.json").read_text())
+result = json.loads((instance / "experiments/gcd/baseline/result.json").read_text())
+
+kernel = KernelClient(config["kernel_url"])
+print("Physical run:", kernel.run(result["physical_run_id"])["status"])
+print("Physical artifacts:", [row["kind"] for row in kernel.artifacts(result["physical_run_id"])])
+
+data = EdaAiClient(config["data_url"], config["kernel_url"])
+for view, snapshot in result["snapshot_ids"].items():
+    scope = data.resolve_scope(snapshot_id=snapshot)["scope"]
+    assert scope["run_id"] == result["run_id"]
+    print(view, snapshot)
+
+for metric in ("finish__timing__setup__ws", "finish__power__total",
+               "finish__design__instance__area"):
+    print(metric, result["metrics"][metric])
+PY
+```
+
+Use the physical run ID to read EDA logs, reservations and output files. Use
+the measured run and snapshot IDs to read comparable design facts. A frontend
+can use the same SDK methods and EF read endpoints. These two services own the
+run catalogue and the fact catalogue respectively.
+
+## 3. Verify and recover
+
+Run the quickstart's `validate`, `select` and `resume` commands. Validation
+checks the design logic and independently replays the physical work. Selection
+records your decision and reason. Resume should return the original baseline
+run ID. After this exercise, the optional [Timing ECO handoff](../README.md#try-the-timing-eco-handoff)
+uses a cited Analysis Agent diagnosis to try a repair on a routed design.
+Stop the local stack using the quickstart's stop command when you finish.

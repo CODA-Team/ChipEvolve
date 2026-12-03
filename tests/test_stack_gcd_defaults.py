@@ -12,6 +12,22 @@ from admin.release import gcd_flow
 from chip_evolve.core.toolchain import layout_paths
 
 
+@pytest.mark.parametrize("workers", [None, 2])
+def test_stack_passes_the_configured_worker_limit_to_ef(tmp_path, workers):
+    config = {
+        "workspace": str(tmp_path),
+        "state_root": str(tmp_path / "var/instance"),
+        "kernel_port": 29710,
+        "data_port": 29934,
+        "cpu_cores": 4,
+        "memory_gib": 12,
+    }
+    if workers is not None:
+        config["workers"] = workers
+    command = stack.commands(config)["execution"]
+    assert command[command.index("--worker-concurrency") + 1] == str(workers or 1)
+
+
 def prepared_stack(tmp_path, monkeypatch):
     state = tmp_path / "var/instance"
     state.mkdir(parents=True)

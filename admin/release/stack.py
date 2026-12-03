@@ -104,6 +104,9 @@ def configuration(path, *, capacity=True):
         raise ValueError("Two distinct unprivileged ports are required")
     if capacity:
         value.update(stack_resources(value))
+        workers = value.get("workers", 1)
+        if type(workers) is not int or workers < 1:
+            raise ValueError("Stack workers must be a positive integer")
         if value["cpu_cores"] < 2 or value["memory_gib"] < 4:
             raise ValueError("The GCD stack requires at least two CPU cores and 4 GiB")
     return value
@@ -140,7 +143,7 @@ def commands(config):
             "--platform-fraction",
             "1.0",
             "--worker-concurrency",
-            "1",
+            str(config.get("workers", 1)),
         ],
         "data": [
             str(df),
@@ -476,6 +479,9 @@ def main():
     parser.add_argument("--data-port", type=int, default=19924)
     parser.add_argument("--cpu-cores", type=int)
     parser.add_argument("--memory-gib", type=int)
+    parser.add_argument(
+        "--workers", type=int, default=1, help="maximum simultaneous EF attempts"
+    )
     parser.add_argument("--activity-lock", type=Path)
     parser.add_argument(
         "--eco-python",
@@ -491,6 +497,8 @@ def main():
             parser.error("init needs a new config path, --workspace and --image")
         if not re.fullmatch("[A-Za-z0-9_-]+", args.instance):
             parser.error("instance name must use letters, numbers, dash or underscore")
+        if args.workers < 1:
+            parser.error("--workers must be a positive integer")
         root = args.workspace.resolve()
         if (
             not args.image.is_file()
@@ -521,6 +529,7 @@ def main():
             "data_port": args.data_port,
             "cpu_cores": args.cpu_cores,
             "memory_gib": args.memory_gib,
+            "workers": args.workers,
             "activity_lock": str(
                 args.activity_lock.resolve()
                 if args.activity_lock

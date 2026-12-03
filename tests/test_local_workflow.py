@@ -246,7 +246,10 @@ def test_completed_recovery_rejects_a_different_requested_goal(tmp_path):
     assert digest(folder / "result.json") == before
 
 
-def test_changed_staged_bytes_cannot_reuse_a_saved_job(tmp_path, monkeypatch):
+@pytest.mark.parametrize("historical", [False, True])
+def test_changed_staged_bytes_cannot_reuse_a_saved_job(
+    tmp_path, monkeypatch, historical
+):
     from tests.contract_fixtures import unit_admission
 
     unit_admission(monkeypatch)
@@ -269,7 +272,14 @@ def test_changed_staged_bytes_cannot_reuse_a_saved_job(tmp_path, monkeypatch):
     jobs = Jobs(d, "aes", tmp_path / "experiment")
     staged = [{"source": str(path), "destination": "inputs/design"}]
     jobs.submit("route", {"adapter": "command"}, staged)
+    spec = jobs.experiment / "jobs/route/task.json"
+    receipt = read(spec)
+    assert "memory_approval" not in receipt["labels"]
+    if historical:
+        receipt["labels"]["memory_approval"] = "manual"
+        write(spec, receipt)
     jobs.submit("route", {"adapter": "command"}, staged)
+    assert read(spec) == receipt
     assert len(calls) == 1 and calls[0]["idempotent"]
     assert calls[0]["idempotency_key"] == "aes-experiment:route"
     path.write_bytes(b"changed")

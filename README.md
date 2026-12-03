@@ -36,6 +36,9 @@ The root package `chip_evolve/` implements the commands behind `chip-evolve.py`.
 
 ## Run the small GCD example
 
+The [ASP-DAC backend walkthrough](docs/tutorial.md) follows this example from
+task submission to the SDK and identifies the interfaces a frontend can use.
+
 Use a checkout of the engineering candidate with all nine pinned submodules initialized. You need Linux, Git, Python 3.12 with `venv`, Apptainer, and an ORFS SIF with the Nangate45 GCD example. The qualified image is based on ORFS `5105b0a77` and OpenROAD `27288f5c90`. Pass its absolute path in `ORFS_SIF`. The GCD flow reserves up to eight available CPU cores and 4 GiB of memory. To set smaller stack capacity, pass `--cpu-cores` and `--memory-gib` to `init`.
 
 On openEuler 24.03, install Apptainer from the distribution's package repository.
@@ -110,6 +113,8 @@ Named resource defaults live in `chip_evolve/core/profiles/resources-v1.json`.
 A new request above the instance's total CPU/memory capacity is rejected before
 submission; a busy instance still uses EF's queue. Unknown remote capacity is
 rejected unless the public resource endpoint supplies a verifiable total budget.
+Set `--workers 2` at `init` to let a local stack run up to two attempts at a
+time when their reservations fit the shared budget. The default is one attempt.
 
 Stop the instance after using it.
 

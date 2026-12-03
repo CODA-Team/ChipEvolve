@@ -168,7 +168,8 @@ class Jobs:
         folder = self.experiment / "jobs" / key
         folder.mkdir(parents=True, exist_ok=True)
         saved = folder / "task.json"
-        if saved.exists() and budget is None:
+        previous = read(saved) if saved.exists() else None
+        if previous is not None and budget is None:
             selected = frozen_budget(
                 saved, cpu=cpu, memory_gib=memory_gib, seconds=seconds
             )
@@ -182,7 +183,6 @@ class Jobs:
             "inputs": inputs,
             "staged_inputs": staged,
             "labels": {
-                "memory_approval": "manual",
                 **({"parent_run_id": parent} if parent else {}),
                 **(
                     {"run_type": "analysis", "analysis_of_run_id": analysis_parent}
@@ -198,6 +198,8 @@ class Jobs:
                 if value is not None
             },
         }
+        if previous is not None and "memory_approval" in previous.get("labels", {}):
+            task["labels"]["memory_approval"] = previous["labels"]["memory_approval"]
         if objective:
             from eda_toolkits.objectives import bind_task_objective
 
@@ -206,7 +208,7 @@ class Jobs:
             from eda_toolkits.context import bind_task_context
 
             bind_task_context(task, context)
-        if saved.exists() and read(saved) != task:
+        if previous is not None and previous != task:
             raise ValueError("A saved business job cannot silently change inputs")
         identity = {row["source"]: digest(Path(row["source"])) for row in staged}
         hashes = folder / "staged-hashes.json"
