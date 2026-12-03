@@ -1,15 +1,4 @@
-"""Read-only views: what is reserved, what was used, and why a run has not started.
-
-Deliberately a query adapter.  It does not schedule work and does not expose
-SQLite rows; a different store or execution backend can provide the same small
-read model later.
-
-``waiting_for`` is the one that answers a question an operator asks out loud.
-A run sitting in ``queued`` looks identical whether the machine is full, whether
-no worker is running, or whether something is stuck -- and those need three
-different responses from whoever is looking at it.  The platform knows which,
-so it says.
-"""
+"""Read-only views of capacity, reservations, usage and queue wait reasons."""
 
 from __future__ import annotations
 
@@ -30,6 +19,16 @@ class ResourceQuery:
     def __init__(self, store: RuntimeStore, config: RuntimeConfig):
         self.store = store
         self.config = config
+
+    def capacity(self) -> dict[str, Any]:
+        budget_cpu, budget_memory = self.config.budget()
+        return {
+            "cpu_cores": self.config.capacity_cpu_cores,
+            "memory_bytes": self.config.capacity_memory_bytes,
+            "platform_fraction": self.config.platform_fraction,
+            "budget_cpu_cores": budget_cpu,
+            "budget_memory_bytes": budget_memory,
+        }
 
     def waiting_for(self, run_id: str) -> str | None:
         """Why this run has not started, in one line, or ``None`` if it has.
@@ -69,15 +68,8 @@ class ResourceQuery:
         task = self.store.get_run(run_id).task_spec
         requested = task.resources.to_dict() if task.resources is not None else None
         reserved = self.config.reservation_for(task)
-        budget_cpu, budget_memory = self.config.budget()
         return {
-            "capacity": {
-                "cpu_cores": self.config.capacity_cpu_cores,
-                "memory_bytes": self.config.capacity_memory_bytes,
-                "platform_fraction": self.config.platform_fraction,
-                "budget_cpu_cores": budget_cpu,
-                "budget_memory_bytes": budget_memory,
-            },
+            "capacity": self.capacity(),
             "reserved": {
                 "cpu_cores": reserved_cpu,
                 "memory_bytes": reserved_memory,
