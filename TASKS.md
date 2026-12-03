@@ -165,3 +165,20 @@ The root gate passed 1,419 tests. The recorded GCD baseline and its independent
 replay pass the new checks. The historical receipt review, negative cases and
 evidence limits are documented in the
 [P0 engineering receipt](docs/release/2026-12-03/P0_EVIDENCE.md).
+
+## Local queue and tutorial (pending business acceptance)
+
+Execution Foundation uses one effective CPU and memory budget for submission,
+claim and queue reporting. An explicit request is checked against that budget.
+The 6 GiB default still applies when the task omits memory. The local stack can
+set the worker limit at initialization. Fresh root tasks omit the old
+`memory_approval` label and saved tasks retain their recorded inputs.
+
+A clean isolated checkout built 11 wheels and ten environments on a single
+Linux host. The 4-core, 8 GiB GCD instance ran with two worker slots.
+The [walkthrough](docs/tutorial.md) resolved all three fact views through the
+SDK. Independent replay and adoption passed, and completed recovery returned
+`run-ea2a2d878f3349dba450731f60cd245e`. The baseline and replay both had zero
+route DRC. The logic proof ran with an explicit 8 GiB reservation. The same
+instance also confirmed all four specialist input bindings and rejected an
+unregistered Goal ODB. This check covered the bindings and the tutorial flow.
