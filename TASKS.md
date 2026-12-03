@@ -21,7 +21,9 @@ and the [ASP-DAC walkthrough](docs/tutorial.md) to follow a design run.
   clone after synchronization. The local Data Foundation fix `d3a5079` now
   returns a Run ID for queued timing analysis with selected fields. Its wheel
   passed all 386 Data Foundation tests, including read-only polling and explicit
-  import before reading the child snapshot.
+  import before reading the child snapshot. A real OpenROAD query against the
+  qualified GCD checkpoint kept the same Run ID after DF restarted, registered
+  one result bundle, and returned two setup and two hold paths after import.
 - Record the written Timing ECO redistribution permission alongside its
   [upstream attribution](agent/timing-eco-agent/NOTICE).
 - Confirm the backend acceptance scope with the owner. The recorded specialist
