@@ -16,6 +16,7 @@ import re
 from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -72,7 +73,10 @@ def declared_dependencies(package: Path) -> list[str]:
         f"{pyproject} does not state `dependencies` explicitly; write `[]` "
         f"rather than leaving it implied"
     )
-    return re.findall(r'"([^"]+)"', match.group(1))
+    return [
+        Requirement(specifier).name
+        for specifier in re.findall(r'"([^"]+)"', match.group(1))
+    ]
 
 
 def platform_imports(package: Path, source_root: str) -> set[str]:

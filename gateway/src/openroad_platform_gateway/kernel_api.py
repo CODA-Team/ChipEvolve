@@ -107,6 +107,8 @@ class KernelApi:
             {
                 "service": "kernel",
                 "status": "ok",
+                "state_root": str(self.state_root) if self.state_root else None,
+                "capacity": ResourceQuery(self.store, self.runtime.config).capacity(),
                 "plugins": len(self.registry.list()),
                 "admitted": sum(1 for p in self.registry.list() if p.executable),
                 "evaluator": {

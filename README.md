@@ -21,3 +21,7 @@ resource policy; maintenance, cancellation and HTTP reads remain responsive.
 The configured CPU and memory capacity governs admission and reservations.
 Explicit memory requests can exceed the 6 GiB default when they fit the
 instance budget. A request that omits memory still reserves the default.
+`KernelClient.health()` returns the execution instance's absolute `state_root`
+and its `capacity` before any run exists. The fields `budget_cpu_cores` and
+`budget_memory_bytes` are the effective totals after applying
+`platform_fraction`. Per-run resource views report the same totals.

@@ -121,7 +121,14 @@ def test_fifty_clients_upload_all_stage_inputs_with_exact_hashes(local):
 
 def test_http_runs_progress_resources_artifacts_and_durable_store(local, tmp_path):
     client, kernel = local
-    assert client.health()["status"] == "ok"
+    assert client.runs() == []
+    health = client.health()
+    assert health["status"] == "ok"
+    assert health["state_root"] == str(tmp_path / "state")
+    expected_cpu, expected_memory = kernel.runtime.config.budget()
+    assert health["capacity"]["budget_cpu_cores"] == expected_cpu
+    assert health["capacity"]["budget_memory_bytes"] == expected_memory
+    assert client.runs() == []
     run = client.submit(task(), idempotency_key="one")["run"]
     assert (
         client.submit(task(), idempotency_key="one")["run"]["run_id"] == run["run_id"]
@@ -140,7 +147,7 @@ def test_http_runs_progress_resources_artifacts_and_durable_store(local, tmp_pat
         client.artifact_excerpt(run["run_id"], report["artifact_id"])["sha256"]
         == report["sha256"]
     )
-    assert client.resources(run["run_id"])
+    assert client.resources(run["run_id"])["capacity"] == health["capacity"]
     assert kernel.store.list_events(run["run_id"])
     assert not (tmp_path / "state/identity.db").exists()
     assert (

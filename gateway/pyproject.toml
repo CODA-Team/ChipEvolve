@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openroad-platform-gateway"
-version = "0.2.1.dev1"
+version = "0.2.1.dev2"
 description = "Single-machine execution API and worker"
 requires-python = ">=3.9"
 dependencies = [
   "openroad-platform-contracts",
-  "openroad-platform-runtime",
+  "openroad-platform-runtime>=0.2.1.dev3",
   "openroad-platform-registry",
   "openroad-platform-evaluator",
   "openroad-platform-provenance",
