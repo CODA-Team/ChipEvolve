@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 
-def configure_plugins(output: Path, *, image: str | None = None, activity_lock: str | None = None) -> dict:
+def configure_plugins(output: Path, *, image: str | None = None, activity_lock: str | Path | None = None) -> dict:
     destination = output / 'openroad-data'
     destination.mkdir(parents=True, exist_ok=True)
     resource = files('eda_toolkits.openroad')
@@ -15,13 +15,14 @@ def configure_plugins(output: Path, *, image: str | None = None, activity_lock: 
     if image is None and existing.is_file():
         configured = json.loads(existing.read_text()).get('environment', {})
         image = configured.get('EDA_ORFS_IMAGE')
-        activity_lock = activity_lock or configured.get('EDA_ACTIVITY_LOCK')
+        if activity_lock is None:
+            activity_lock = configured.get('EDA_ACTIVITY_LOCK')
     if image is not None:
         if not Path(image).is_file():
             raise ValueError('configured ORFS image does not exist')
         manifest['environment'] = {'EDA_ORFS_IMAGE':str(Path(image).resolve())}
-    lease = Path(activity_lock).resolve() if activity_lock else output.resolve().parent / 'eda-activity.lock'
-    manifest.setdefault('environment', {})['EDA_ACTIVITY_LOCK'] = str(lease)
+    if activity_lock:
+        manifest.setdefault('environment', {})['EDA_ACTIVITY_LOCK'] = str(Path(activity_lock).resolve())
     (destination / 'openroad-data.plugin.json').write_text(json.dumps(manifest, indent=2) + '\n')
     (destination / 'provenance.json').write_text(resource.joinpath('provenance.json').read_text())
     return {'plugin_root': str(output.resolve()), 'python': sys.executable,
