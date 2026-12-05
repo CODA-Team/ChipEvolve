@@ -63,7 +63,7 @@ def _run_eco_transport(
     objective: Path,
     context: Path,
 ) -> dict[str, Any]:
-    binding = deployment.value["professional"]["eco"]
+    binding = {**deployment.value["professional"]["eco"], **args.strategy_overrides}
     design = deployment.design(args.design)
     threads = design.get("orfs_execution", {}).get(
         "cpu_cores", preset("eco-session")["cpu_cores"]

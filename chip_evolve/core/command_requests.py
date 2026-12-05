@@ -14,7 +14,9 @@ from chip_evolve.core.contracts import (
     QualifiedEnvironmentRef,
     SearchBudget,
     SpecialistRequest,
+    StrategyPairs,
     require_operation,
+    validate_strategy,
 )
 
 QUERY_STEPS = 12
@@ -45,6 +47,7 @@ class RunCommand:
     flow_recipe: FlowRecipe | None = None
     environment: Path | None = None
     operation: Operation = "evolve"
+    strategy: StrategyPairs = ()
 
     def normalized(
         self, default_environment: Path | None = None
@@ -118,6 +121,7 @@ class RunCommand:
         )
         if candidates is not None:
             positive(candidates, "candidates")
+        strategy = validate_strategy(self.capability, self.strategy)
         environment = self.environment or default_environment
         return NormalizedRunCommand(
             config=self.config,
@@ -134,6 +138,7 @@ class RunCommand:
             flow_recipe=recipe,
             objective=self.objective.resolve() if self.objective else None,
             environment=environment.resolve() if environment else None,
+            strategy=strategy,
         )
 
     def specialist(
@@ -160,11 +165,12 @@ class RunCommand:
             self.code_source,
             self.flow_recipe,
             environment,
+            self.strategy,
         )
 
     def to_wire(self) -> dict[str, JSONValue]:
         """Original flat request keys, including explicit nulls and CLI identity."""
-        return {
+        wire: dict[str, JSONValue] = {
             "config": str(self.config),
             "command": "run",
             "design": self.design,
@@ -181,6 +187,9 @@ class RunCommand:
             "environment": str(self.environment) if self.environment else None,
             "operation": self.operation,
         }
+        if self.strategy:
+            wire["strategy"] = dict(self.strategy)
+        return wire
 
 
 @dataclass(frozen=True)

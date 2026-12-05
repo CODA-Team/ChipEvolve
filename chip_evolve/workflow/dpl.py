@@ -135,7 +135,7 @@ def _run_dpl_transport(
 
     deadline = time.time() + args.seconds
     design = deployment.design(args.design)
-    binding = deployment.value["professional"]["dpl"]
+    binding = {**deployment.value["professional"]["dpl"], **args.strategy_overrides}
     python = binding.get("python") or str(Path(binding["source"]) / ".venv/bin/python")
     if not Path(python).is_absolute() or not Path(python).is_file():
         raise ValueError(

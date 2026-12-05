@@ -139,7 +139,7 @@ def _run_goal_transport(
         fixed = descriptor(deployment, args.code_source.resolve())
         write(experiment / "fixed-source.json", fixed)
     design = deployment.design(args.design)
-    binding = deployment.value["professional"]["goal"]
+    binding = {**deployment.value["professional"]["goal"], **args.strategy_overrides}
     config = read(binding["campaign_template"])
     if args.operation == "evolve":
         students = config.get("students") or [f"student_{i}" for i in range(1, 5)]

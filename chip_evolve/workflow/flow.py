@@ -10,6 +10,7 @@ from typing import Any
 from chip_evolve.core.clock import flow_sdc
 from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.core.contracts import (
+    BusinessInputError,
     DiagnosisContextRef,
     ObjectiveRef,
     PhysicalResult,
@@ -69,7 +70,40 @@ def _run_flow_transport(
     source_path: Path,
 ) -> dict[str, Any]:
     design = deployment.design(args.design)
-    binding = deployment.value["professional"]["flow"]
+    raw_binding = deployment.value["professional"]["flow"]
+    overrides = args.strategy_overrides
+    binding = {**raw_binding, **overrides}
+    flow_objective = binding.get("objective", "TNS_EVAL")
+    selection = binding.get("selection", "gwtw")
+    agentic = binding.get("agentic", True)
+    fresh = binding.get("fresh", True)
+    no_llm = binding.get("no_llm", False)
+    if "predictor" in overrides:
+        predictor = overrides["predictor"]
+    elif "predictor" in raw_binding and "objective" not in overrides:
+        predictor = raw_binding["predictor"]
+    else:
+        predictor = flow_objective == "TNS_EVAL"
+    if predictor and flow_objective != "TNS_EVAL":
+        raise BusinessInputError(
+            "invalid_strategy",
+            "$.strategy.predictor",
+            "predictor=true requires objective=TNS_EVAL",
+        )
+    if no_llm and not agentic:
+        raise BusinessInputError(
+            "invalid_strategy",
+            "$.strategy.no_llm",
+            "no_llm=true requires agentic=true",
+        )
+    if (
+        "weight_wl" in binding or "weight_ecp" in binding
+    ) and flow_objective != "combo":
+        raise BusinessInputError(
+            "invalid_strategy",
+            "$.strategy.objective",
+            "weight_wl/weight_ecp require objective=combo",
+        )
     extra_args = binding.get("extra_args", [])
     if not isinstance(extra_args, list) or any(
         not isinstance(arg, str) for arg in extra_args
@@ -213,13 +247,13 @@ def _run_flow_transport(
         "-d",
         design["nickname"],
         "-o",
-        binding.get("objective", "TNS_EVAL"),
+        str(flow_objective),
         "-i",
         str(args.rounds),
         "-r",
         str(args.candidates),
         "-s",
-        binding.get("selection", "gwtw"),
+        str(selection),
         "--seed",
         str(seed),
         "--cpus",
@@ -227,10 +261,23 @@ def _run_flow_transport(
         "--timeout",
         str(stage_seconds) + "s",
     ]
+    if "num_kill" in binding:
+        command.extend(["-k", str(binding["num_kill"])])
+    if "max_concurrent_runs" in binding:
+        command.extend(["--max-concurrent-runs", str(binding["max_concurrent_runs"])])
+    if "weight_wl" in binding:
+        command.extend(["--weight-wl", str(binding["weight_wl"])])
+    if "weight_ecp" in binding:
+        command.extend(["--weight-ecp", str(binding["weight_ecp"])])
     command.extend(
         flag
-        for name, flag in (("agentic", "-A"), ("predictor", "-P"), ("fresh", "-F"))
-        if binding.get(name, True)
+        for enabled, flag in (
+            (agentic, "-A"),
+            (no_llm, "-N"),
+            (predictor, "-P"),
+            (fresh, "-F"),
+        )
+        if enabled
     )
     command.extend(extra_args)
     invoke(command, source, env, experiment, args.seconds)

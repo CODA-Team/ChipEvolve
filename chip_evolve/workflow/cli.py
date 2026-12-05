@@ -49,6 +49,13 @@ def _main() -> int:
     run.add_argument(
         "--operation", choices=["replay", "evolve", "framework"], default="evolve"
     )
+    run.add_argument(
+        "--strategy",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="repeatable per-run native strategy override (KEY=VALUE)",
+    )
     query = commands.add_parser("diagnose")
     query.add_argument("--result", type=Path, required=True)
     query.add_argument("--against", type=Path)
@@ -121,7 +128,7 @@ def _main() -> int:
         ValidateCommand,
         WatchCommand,
     )
-    from chip_evolve.core.contracts import BusinessInputError
+    from chip_evolve.core.contracts import BusinessInputError, parse_strategy_items
     from chip_evolve.workflow import commands as handlers
 
     try:
@@ -143,6 +150,7 @@ def _main() -> int:
                     flow_recipe=args.flow_recipe,
                     environment=args.environment,
                     operation=args.operation,
+                    strategy=parse_strategy_items(args.capability, args.strategy),
                 ),
             )
         if args.command == "candidates":

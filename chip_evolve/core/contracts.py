@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,6 +14,8 @@ if TYPE_CHECKING:
 JSONScalar: TypeAlias = None | bool | int | float | str
 JSONValue: TypeAlias = JSONScalar | Mapping[str, "JSONValue"] | Sequence["JSONValue"]
 JSONObject: TypeAlias = Mapping[str, JSONValue]
+StrategyValue: TypeAlias = str | int | float | bool
+StrategyPairs: TypeAlias = tuple[tuple[str, StrategyValue], ...]
 SpecialistKind: TypeAlias = Literal["flow", "dpl", "goal", "eco"]
 Capability: TypeAlias = Literal["orfs", "flow", "dpl", "goal", "eco"]
 Operation: TypeAlias = Literal["evolve", "replay", "framework"]
@@ -515,6 +518,225 @@ class QualifiedEnvironmentRef:
     environment_id: str
 
 
+_STRATEGY_SPECS: dict[SpecialistKind, dict[str, tuple[str, tuple[str, ...] | None]]] = {
+    "flow": {
+        "objective": ("choice", ("TNS_EVAL", "ecp", "wl", "combo")),
+        "selection": ("choice", ("gwtw", "elitist")),
+        "agentic": ("bool", None),
+        "predictor": ("bool", None),
+        "no_llm": ("bool", None),
+        "fresh": ("bool", None),
+        "num_kill": ("nonneg_int", None),
+        "weight_wl": ("nonneg_float", None),
+        "weight_ecp": ("nonneg_float", None),
+        "max_concurrent_runs": ("pos_int", None),
+        "seed": ("nonneg_int", None),
+    },
+    "dpl": {
+        "start_kind": ("choice", ("framework", "diamond", "default_negotiation")),
+        "max_parallel": ("pos_int", None),
+        "runtime_multiplier": ("pos_float", None),
+    },
+    "goal": {
+        "promotion_policy": ("choice", ("strict_evidence", "power_first")),
+        "repository_graph": ("choice", ("on", "off")),
+    },
+    "eco": {
+        "path_group": ("nonempty_str", None),
+        "drt_every_iter": ("bool", None),
+    },
+}
+
+
+def _coerce_strategy_value(
+    key: str, raw: str, kind: str, choices: tuple[str, ...] | None
+) -> StrategyValue:
+    path = f"$.strategy.{key}"
+    if kind == "choice":
+        assert choices is not None
+        if raw not in choices:
+            raise BusinessInputError(
+                "invalid_strategy",
+                path,
+                f"expected one of {', '.join(choices)}",
+            )
+        return raw
+    if kind == "bool":
+        lowered = raw.strip().lower()
+        if lowered in {"true", "1", "yes", "on"}:
+            return True
+        if lowered in {"false", "0", "no", "off"}:
+            return False
+        raise BusinessInputError("invalid_strategy", path, "boolean required")
+    if kind in {"pos_int", "nonneg_int"}:
+        try:
+            value = int(raw)
+        except ValueError as error:
+            raise BusinessInputError(
+                "invalid_strategy", path, "integer required"
+            ) from error
+        minimum = 1 if kind == "pos_int" else 0
+        if value < minimum:
+            raise BusinessInputError(
+                "invalid_strategy",
+                path,
+                f"integer >= {minimum} required",
+            )
+        return value
+    if kind in {"pos_float", "nonneg_float"}:
+        try:
+            value = float(raw)
+        except ValueError as error:
+            raise BusinessInputError(
+                "invalid_strategy", path, "finite number required"
+            ) from error
+        if not math.isfinite(value) or (
+            value <= 0 if kind == "pos_float" else value < 0
+        ):
+            detail = (
+                "positive finite number required"
+                if kind == "pos_float"
+                else "nonnegative finite number required"
+            )
+            raise BusinessInputError("invalid_strategy", path, detail)
+        return value
+    stripped = raw.strip()
+    if not stripped:
+        raise BusinessInputError("invalid_strategy", path, "non-empty value required")
+    return stripped
+
+
+def parse_strategy_items(capability: Capability, items: Sequence[str]) -> StrategyPairs:
+    if not items:
+        return ()
+    if capability == "orfs":
+        raise BusinessInputError(
+            "invalid_mode",
+            "$.strategy",
+            "--strategy applies to specialist capabilities (flow, dpl, goal, eco) only",
+        )
+    specs = _STRATEGY_SPECS[capability]
+    parsed: list[tuple[str, StrategyValue]] = []
+    seen: set[str] = set()
+    for item in items:
+        if "=" not in item:
+            raise BusinessInputError(
+                "invalid_strategy",
+                "$.strategy",
+                f"expected KEY=VALUE, got {item!r}",
+            )
+        key, raw = item.split("=", 1)
+        key = key.strip()
+        if key not in specs:
+            raise BusinessInputError(
+                "invalid_strategy",
+                f"$.strategy.{key or '<empty>'}",
+                f"unsupported strategy key for {capability}; allowed: {', '.join(specs)}",
+            )
+        if key in seen:
+            raise BusinessInputError(
+                "invalid_strategy",
+                f"$.strategy.{key}",
+                "duplicate strategy key",
+            )
+        seen.add(key)
+        kind, choices = specs[key]
+        parsed.append((key, _coerce_strategy_value(key, raw, kind, choices)))
+    return validate_strategy(capability, tuple(parsed))
+
+
+def validate_strategy(capability: Capability, strategy: StrategyPairs) -> StrategyPairs:
+    if not strategy:
+        return ()
+    if capability == "orfs":
+        raise BusinessInputError(
+            "invalid_mode",
+            "$.strategy",
+            "--strategy applies to specialist capabilities (flow, dpl, goal, eco) only",
+        )
+    specs = _STRATEGY_SPECS[capability]
+    seen: set[str] = set()
+    values: dict[str, StrategyValue] = {}
+    for key, value in strategy:
+        if key not in specs:
+            raise BusinessInputError(
+                "invalid_strategy",
+                f"$.strategy.{key}",
+                f"unsupported strategy key for {capability}; allowed: {', '.join(specs)}",
+            )
+        if key in seen:
+            raise BusinessInputError(
+                "invalid_strategy", f"$.strategy.{key}", "duplicate strategy key"
+            )
+        seen.add(key)
+        kind, choices = specs[key]
+        path = f"$.strategy.{key}"
+        if kind == "choice":
+            assert choices is not None
+            if not isinstance(value, str) or value not in choices:
+                raise BusinessInputError(
+                    "invalid_strategy",
+                    path,
+                    f"expected one of {', '.join(choices)}",
+                )
+        elif kind == "bool":
+            if not isinstance(value, bool):
+                raise BusinessInputError("invalid_strategy", path, "boolean required")
+        elif kind in {"pos_int", "nonneg_int"}:
+            minimum = 1 if kind == "pos_int" else 0
+            if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+                raise BusinessInputError(
+                    "invalid_strategy", path, f"integer >= {minimum} required"
+                )
+        elif kind in {"pos_float", "nonneg_float"}:
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or (value <= 0 if kind == "pos_float" else value < 0)
+            ):
+                raise BusinessInputError(
+                    "invalid_strategy",
+                    path,
+                    "positive finite number required"
+                    if kind == "pos_float"
+                    else "nonnegative finite number required",
+                )
+        elif not isinstance(value, str) or not value.strip():
+            raise BusinessInputError(
+                "invalid_strategy", path, "non-empty value required"
+            )
+        values[key] = value
+    if capability == "flow":
+        if (
+            values.get("predictor") is True
+            and "objective" in values
+            and values["objective"] != "TNS_EVAL"
+        ):
+            raise BusinessInputError(
+                "invalid_strategy",
+                "$.strategy.predictor",
+                "predictor=true requires objective=TNS_EVAL",
+            )
+        if values.get("no_llm") is True and values.get("agentic") is False:
+            raise BusinessInputError(
+                "invalid_strategy",
+                "$.strategy.no_llm",
+                "no_llm=true requires agentic=true",
+            )
+        if (
+            ("weight_wl" in values or "weight_ecp" in values)
+            and "objective" in values
+            and values["objective"] != "combo"
+        ):
+            raise BusinessInputError(
+                "invalid_strategy",
+                "$.strategy.objective",
+                "weight_wl/weight_ecp require objective=combo",
+            )
+    return tuple(strategy)
+
+
 @dataclass(frozen=True)
 class SpecialistRequest:
     design: str
@@ -525,6 +747,7 @@ class SpecialistRequest:
     code_source: Path | None = None
     flow_recipe: FlowRecipe = "legacy"
     environment: QualifiedEnvironmentRef | None = None
+    strategy: StrategyPairs = ()
 
     def __post_init__(self) -> None:
         if self.capability not in {"flow", "dpl", "goal", "eco"}:
@@ -553,6 +776,7 @@ class SpecialistRequest:
             raise BusinessInputError(
                 "invalid_mode", "$.flow_recipe", "source recipe is Flow only"
             )
+        validate_strategy(self.capability, self.strategy)
 
     @property
     def seconds(self) -> int:
@@ -565,6 +789,10 @@ class SpecialistRequest:
     @property
     def candidates(self) -> int | None:
         return self.budget.candidates
+
+    @property
+    def strategy_overrides(self) -> dict[str, StrategyValue]:
+        return dict(self.strategy)
 
 
 @dataclass(frozen=True)
