@@ -22,6 +22,14 @@ same application instead of launching another model. `--model flash` requires
 `--flash-config` and a shared `--cost-ledger`; settings reference a user-only
 credential file. Credentials never enter prompts or model traces.
 
+`investigate --steps N` sets the persisted step budget in every model mode.
+The default is 12 and the accepted range is 1–100. The tool call, analysis and
+read byte budgets can also be set explicitly for larger investigations. Snapshots
+of one run all have the `subject` role. For a comparison across runs of one design,
+every snapshot of the first run is `baseline` and every other snapshot is `candidate`.
+Regression checks cover multi-view scope assignment and hosted actions reaching
+the persisted step limit.
+
 An existing host can retrieve the current `act --decision` format without an
 investigation, service connection or model call:
 

@@ -35,10 +35,10 @@ class FixedScope(BaseModel):
 class InvestigationBudget(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     max_steps: int = Field(default=12, ge=1, le=100)
-    max_tool_calls: int = Field(default=32, ge=1, le=1000)
-    max_analyses: int = Field(default=2, ge=0, le=10)
-    max_read_bytes: int = Field(default=262144, ge=1024, le=16777216)
-    max_seconds: float = Field(default=180, gt=0, le=3600)
+    max_tool_calls: int = Field(default=32, ge=1)
+    max_analyses: int = Field(default=2, ge=0)
+    max_read_bytes: int = Field(default=262144, ge=1024)
+    max_seconds: float = Field(default=180, gt=0, le=28800)
 
 
 class OperationArgument(BaseModel):
@@ -67,7 +67,7 @@ class AnalysisRequest(BaseModel):
     check: Literal["setup", "hold", "both"] = "both"
     path_count: int = Field(default=5, ge=1, le=200)
     endpoint_path_count: int = Field(default=1, ge=1, le=200)
-    timeout_seconds: int = Field(default=120, ge=1, le=180)
+    timeout_seconds: int = Field(default=120, ge=1, le=3600)
     expected_artifacts: list[str] = Field(default_factory=lambda: ["data_snapshot"])
 
 

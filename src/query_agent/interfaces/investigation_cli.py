@@ -119,7 +119,9 @@ def add_commands(commands: Any) -> None:
         parser.add_argument("--jev-launcher", type=Path)
         parser.add_argument("--jev-pricing", type=Path)
         parser.add_argument("--handoff-permissions", type=Path)
-        parser.add_argument("--steps", type=int)
+        parser.add_argument(
+            "--steps", type=int, default=12 if name == "investigate" else None
+        )
         parser.add_argument(
             "--codex-mode", choices=("hosted", "turns"), default="turns"
         )
@@ -200,6 +202,7 @@ def run_command(args: argparse.Namespace) -> int:
             args.question,
             snapshot_ids,
             budget=InvestigationBudget(
+                max_steps=args.steps,
                 max_seconds=args.max_seconds,
                 max_analyses=args.max_analyses,
                 max_tool_calls=args.max_tool_calls,
@@ -331,4 +334,7 @@ def run_model(
             action_options=options,
             state_root=args.state_root,
         ).run(application, state)
-    return application.run(state.investigation_id, max_iterations=args.steps)
+    return application.run(
+        state.investigation_id,
+        max_iterations=args.steps if args.command == "resume" else None,
+    )

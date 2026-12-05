@@ -83,19 +83,23 @@ class InvestigationService:
             raise InvestigationPolicyError(
                 "investigation needs unique explicit snapshots"
             )
-        scopes = [
-            self.data.resolve_scope(
-                sid,
-                "subject"
-                if len(snapshot_ids) == 1
-                else ("baseline" if index == 0 else "candidate"),
-            )
-            for index, sid in enumerate(snapshot_ids)
-        ]
+        scopes = [self.data.resolve_scope(sid, "subject") for sid in snapshot_ids]
         if len({scope.design_id for scope in scopes}) != 1:
             raise InvestigationPolicyError(
                 "comparison snapshots must belong to the same design"
             )
+        run_ids = list(dict.fromkeys(scope.run_id for scope in scopes))
+        if len(run_ids) > 1:
+            scopes = [
+                scope.model_copy(
+                    update={
+                        "role": "baseline"
+                        if scope.run_id == run_ids[0]
+                        else "candidate"
+                    }
+                )
+                for scope in scopes
+            ]
         state = InvestigationState(
             investigation_id="inv-" + uuid.uuid4().hex,
             question=question,
