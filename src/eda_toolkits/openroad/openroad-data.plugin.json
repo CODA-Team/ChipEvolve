@@ -18,7 +18,7 @@
     "aarch64",
     "arm64"
   ],
-  "default_timeout_seconds": 3600,
+  "default_timeout_seconds": 28800,
   "artifact_rules": [
     {
       "kind": "data_snapshot",
