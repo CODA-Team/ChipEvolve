@@ -256,6 +256,36 @@ def test_task_registers_original_metrics_and_odb(tmp_path):
 
 
 @pytest.mark.parametrize(
+    "operation,overrides,timeout",
+    [
+        ("baseline", {}, 3600),
+        ("placement", {"physical_timeout_seconds": 4200}, 4200),
+        ("core_build", {}, 5400),
+        ("variant_build", {"build_timeout_seconds": 6300}, 6300),
+    ],
+)
+def test_task_uses_platform_design_id_and_native_operation_timeout(
+    tmp_path, operation, overrides, timeout
+):
+    profile = {
+        "experiment_id": "physical-budget",
+        "design": "jpeg",
+        "design_id": "jpeg-asap7-high-utilization",
+        "resources": {"physical": {}, "build": {}},
+        "client_python": "/python",
+        "agent_root": "/control",
+        "profile_path": "/profile",
+        **overrides,
+    }
+    request = {"operation": operation, "outputs": []}
+    task = pe.task_for(profile, request, tmp_path / "request", "key")
+    assert task["design_id"] == "jpeg-asap7-high-utilization"
+    assert task["timeout_seconds"] == timeout
+    del profile["design_id"]
+    assert pe.task_for(profile, request, tmp_path / "request", "key")["design_id"] == "jpeg"
+
+
+@pytest.mark.parametrize(
     "operation", ["baseline", "variant_build", "core_build", "placement"]
 )
 @pytest.mark.parametrize("threads", [4, 10, 16])
@@ -435,6 +465,11 @@ def test_reopening_same_request_does_not_create_another_run(tmp_path, monkeypatc
     assert len(runs) == 1
     request["source_files"] = {"a.cpp": "new-candidate"}
     assert pe.delegate(profile, "baseline", []) == 0
+    assert len(runs) == 2
+    profile["deadline_epoch"] = time.time() - 1
+    request["source_files"] = {"a.cpp": "after-deadline"}
+    with pytest.raises(TimeoutError, match="supervision budget exhausted"):
+        pe.delegate(profile, "baseline", [])
     assert len(runs) == 2
 
 

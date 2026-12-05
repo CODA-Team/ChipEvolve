@@ -290,7 +290,7 @@ def task_for(
         "task_id": profile["experiment_id"] + "-" + key,
         "project_id": "dplevolve-common-u3",
         "experiment_id": profile["experiment_id"],
-        "design_id": profile["design"],
+        "design_id": profile.get("design_id") or profile["design"],
         "plugin_id": "openroad-data",
         "labels": {
             "memory_approval": "manual",
@@ -319,7 +319,11 @@ def task_for(
         "staged_inputs": [
             {"source": str(request_path), "destination": "inputs/request.json"}
         ],
-        "timeout_seconds": 5400 if operation.endswith("build") else 900,
+        "timeout_seconds": (
+            profile.get("build_timeout_seconds", 5400)
+            if operation.endswith("build")
+            else profile.get("physical_timeout_seconds", 3600)
+        ),
         "resources": resources,
         "max_attempts": 1,
         "expected_artifacts": ["data_snapshot"],
@@ -346,6 +350,8 @@ def delegate(profile: dict[str, Any], operation: str, argv: list[str]) -> int:
         raise ValueError("Operation identity collision")
     write_json(request_path, request)
     client = KernelClient(profile["kernel_url"], timeout=60)
+    if time.time() >= profile["deadline_epoch"]:
+        raise TimeoutError("U3 supervision budget exhausted")
     submitted = client.submit(
         task_for(profile, request, request_path, key),
         idempotent=True,
