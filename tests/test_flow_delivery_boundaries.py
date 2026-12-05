@@ -1,6 +1,8 @@
 """Flow terminal admission and locking belong to the delivery owner."""
 
 import os
+import json
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -157,6 +159,72 @@ def test_failed_search_keeps_evidence_only_and_lock_order(tmp_path, monkeypatch)
     )
     assert calls[0][0] == exp / "completed-evidence"
     assert wire_object(result.wire) == read(exp / "completed-evidence/result.json")
+
+
+@pytest.mark.parametrize("state", ["succeeded", "failed", "timed_out"])
+def test_collect_flow_cli_can_recover_terminal_candidate_evidence(
+    tmp_path, monkeypatch, capsys, state
+):
+    from chip_evolve.workflow import cli
+
+    d, exp, goal, summary, calls = prepare(tmp_path, monkeypatch)
+    write(exp / "input-receipt.json", {"objective": str(goal.path)})
+    if state == "failed":
+        write(summary, {**read(summary), "status": "failed", "exit_code": 1})
+    elif state == "timed_out":
+        write(summary, {**read(summary), "status": "running", "exit_code": None})
+        write(exp / "status.json", {"status": "failed", "error_type": "TimeoutExpired"})
+        write(
+            exp / "native-frontend-cleanup.json",
+            {
+                "status": "completed",
+                "reason": "TimeoutExpired",
+                "owner_pid": 1073741824,
+            },
+        )
+    monkeypatch.setattr(cli, "Deployment", lambda _path: d)
+    argv = [
+        "chip-evolve",
+        "--config",
+        str(d.path),
+        "collect-flow",
+        "--design",
+        "gcd",
+        "--key",
+        exp.name,
+    ]
+    if state != "succeeded":
+        monkeypatch.setattr(sys, "argv", argv)
+        with pytest.raises(SystemExit) as error:
+            cli.main()
+        assert error.value.code == 2
+        assert not calls
+    monkeypatch.setattr(sys, "argv", [*argv, "--allow-failed-evidence"])
+    if state == "timed_out":
+        from chip_evolve.core.lifecycle import WorkPending
+
+        original_status = (exp / "status.json").read_bytes()
+
+        def waiting_for_measurement(*_args, **_kwargs):
+            raise WorkPending({"experiment": str(exp), "reason": "waiting for EF"})
+
+        with monkeypatch.context() as pending:
+            pending.setattr(
+                flow_delivery, "_deliver_candidates", waiting_for_measurement
+            )
+            assert cli.main() == 3
+        assert json.loads(capsys.readouterr().out)["evidence_only"] is True
+        assert (exp / "status.json").read_bytes() == original_status
+    assert cli.main() == 0
+    receipt = json.loads(capsys.readouterr().out)
+    output = exp if state == "succeeded" else exp / "completed-evidence"
+    assert receipt["result"] == str(output / "result.json")
+    assert receipt["execution_state"] == state
+    assert len(receipt["candidate_results"]) == 1
+    assert (exp / "delivery-recovery.json").exists() == (state == "succeeded")
+    if state != "succeeded":
+        assert not (exp / "result.json").exists()
+        assert read(output / "result.json")["evidence_only"] is True
 
 
 @pytest.mark.parametrize(

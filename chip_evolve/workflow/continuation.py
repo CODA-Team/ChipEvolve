@@ -12,9 +12,11 @@ from typing import Any
 from chip_evolve.core.config import Deployment, business_lock, read, write
 from chip_evolve.core.jobs import digest
 from chip_evolve.core.native_process import invoke
+from chip_evolve.core.result_io import load_context_ref, physical_view, read_document
 from chip_evolve.facts.source_snapshot import environment, freeze, inventory
 from chip_evolve.workflow.environment import verify_runtime_image
 from chip_evolve.workflow.goal import goal_checkpoint_origin, latest_producer
+from chip_evolve.workflow.professional import bind_context
 
 
 def continuation_contract(
@@ -112,10 +114,9 @@ def run(
     deployment: Deployment, previous: Path, context: Path, key: str, seconds: int
 ) -> dict[str, Any]:
     previous = previous.resolve()
-    frame, parent = (
-        read(previous / "result.json"),
-        read(previous / "campaign/parent.json"),
-    )
+    origin, frame = read_document(previous / "result.json")
+    bind_context(physical_view(origin, frame), load_context_ref(context))
+    parent = read(previous / "campaign/parent.json")
     pinned_image = deployment.value.get("toolchain", {}).get("image_sha256")
     if deployment.value.get("runtime") and pinned_image:
         if frame["conditions"]["toolchain"]["image_sha256"] != pinned_image:
@@ -202,14 +203,6 @@ def run(
                 "input_role": "same frozen original benchmark; current validated source-parent output supplied as diagnostic context",
             },
         )
-        from eda_toolkits.context import load_context
-
-        packet = load_context(context.resolve())
-        if (packet["scope"]["design_id"], packet["scope"]["run_id"]) != (
-            frame["design_id"],
-            frame["run_id"],
-        ):
-            raise ValueError("Continuation context belongs to another source run")
         write(
             experiment / "request.json",
             {
@@ -235,7 +228,7 @@ def run(
                 "--rounds",
                 "1",
                 "--repository-graph",
-                "on",
+                deployment.value["professional"]["goal"].get("repository_graph", "on"),
             ],
             controller,
             env,
@@ -292,24 +285,21 @@ def main() -> None:
     args = parser.parse_args()
     from chip_evolve.core.command_requests import ContinueGoalCommand, positive
     from chip_evolve.core.contracts import BusinessInputError
-    from chip_evolve.core.result_io import load_context_ref, load_physical_result
 
     command = ContinueGoalCommand(
         args.previous / "result.json", args.context, args.key, args.seconds
     )
     try:
         positive(command.seconds, "seconds")
-        load_physical_result(command.result)
-        load_context_ref(command.context)
+        result = run(
+            Deployment(args.config),
+            command.result.parent,
+            command.context,
+            command.key,
+            command.seconds,
+        )
     except BusinessInputError as error:
         parser.error(str(error))
-    result = run(
-        Deployment(args.config),
-        command.result.parent,
-        command.context,
-        command.key,
-        command.seconds,
-    )
     print(json.dumps({"run_id": result["run_id"], "metrics": result["metrics"]}))
 
 

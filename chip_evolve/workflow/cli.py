@@ -6,6 +6,7 @@ import argparse
 import json
 from pathlib import Path
 
+from chip_evolve.core.command_requests import QUERY_ANALYSES, QUERY_STEPS
 from chip_evolve.core.config import Deployment, write
 
 
@@ -18,7 +19,7 @@ def main() -> int:
         if not isinstance(error, WorkPending):
             raise
         receipt = error.receipt
-        if receipt.get("experiment"):
+        if receipt.get("experiment") and not receipt.get("evidence_only"):
             write(Path(receipt["experiment"]) / "status.json", receipt)
         print(json.dumps(receipt, ensure_ascii=False))
         return 3
@@ -42,7 +43,7 @@ def _main() -> int:
     run.add_argument("--code-source", type=Path)
     run.add_argument("--seconds", type=int)
     run.add_argument("--rounds", type=int)
-    run.add_argument("--candidates", type=int)
+    run.add_argument("--candidates", type=int, help="Flow runs or DPL/Goal Students")
     run.add_argument("--flow-recipe", choices=["legacy", "source"], default=None)
     run.add_argument("--environment", type=Path)
     run.add_argument(
@@ -56,9 +57,9 @@ def _main() -> int:
         default="Explain current timing, power and area limits with cited design evidence. Distinguish observed facts from hypotheses; suggest mechanisms for the professional agents.",
     )
     query.add_argument("--seconds", type=int, default=600)
-    query.add_argument("--steps", type=int, default=6)
+    query.add_argument("--steps", type=int, default=QUERY_STEPS)
     query.add_argument(
-        "--analyses", type=int, default=0, help="maximum new analysis jobs"
+        "--analyses", type=int, default=QUERY_ANALYSES, help="maximum new analysis jobs"
     )
     for name in ["show", "select"]:
         sub = commands.add_parser(name)
@@ -74,6 +75,11 @@ def _main() -> int:
     collect = commands.add_parser("collect-flow")
     collect.add_argument("--design", required=True)
     collect.add_argument("--key", required=True)
+    collect.add_argument(
+        "--allow-failed-evidence",
+        action="store_true",
+        help="retain completed candidate evidence from failed or timed-out campaigns",
+    )
     resume = commands.add_parser("resume")
     resume.add_argument("--design", required=True)
     resume.add_argument("--key", required=True)
@@ -103,6 +109,7 @@ def _main() -> int:
     deployment = Deployment(args.config)
     from chip_evolve.core.command_requests import (
         CandidateFactsCommand,
+        CollectFlowCommand,
         CompareCommand,
         ContinueGoalCommand,
         DesignCommand,
@@ -160,7 +167,8 @@ def _main() -> int:
             )
         if args.command == "collect-flow":
             return handlers.collect_flow(
-                deployment, ResumeCommand(args.design, args.key)
+                deployment,
+                CollectFlowCommand(args.design, args.key, args.allow_failed_evidence),
             )
         if args.command == "watch":
             return handlers.watch(deployment, WatchCommand(args.design, args.run_id))

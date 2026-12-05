@@ -17,6 +17,9 @@ from chip_evolve.core.contracts import (
     require_operation,
 )
 
+QUERY_STEPS = 12
+QUERY_ANALYSES = 2
+
 
 def positive(value: int | None, field: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
@@ -86,11 +89,15 @@ class RunCommand:
                 "$.code_source",
                 "--code-source requires DPL or Goal --operation replay",
             )
-        if self.candidates is not None and self.capability not in {"flow", "dpl"}:
+        if self.candidates is not None and self.capability not in {
+            "flow",
+            "dpl",
+            "goal",
+        }:
             raise BusinessInputError(
                 "invalid_mode",
                 "$.candidates",
-                "--candidates applies to Flow/DPL; Goal keeps four Students",
+                "--candidates applies to Flow, DPL and Goal",
             )
         seconds = positive(
             self.seconds
@@ -101,13 +108,13 @@ class RunCommand:
         rounds = positive(
             self.rounds
             if self.rounds is not None
-            else (2 if self.capability == "flow" else 1),
+            else {"flow": 2, "eco": 8}.get(self.capability, 1),
             "rounds",
         )
         candidates = (
             self.candidates
             if self.candidates is not None
-            else {"flow": 12, "dpl": 3, "goal": 4}.get(self.capability)
+            else {"flow": 12, "dpl": 4, "goal": 4}.get(self.capability)
         )
         if candidates is not None:
             positive(candidates, "candidates")
@@ -218,6 +225,11 @@ class ResumeCommand(DesignCommand):
 
 
 @dataclass(frozen=True)
+class CollectFlowCommand(ResumeCommand):
+    allow_failed_evidence: bool = False
+
+
+@dataclass(frozen=True)
 class WatchCommand(DesignCommand):
     run_id: str
 
@@ -226,9 +238,9 @@ class WatchCommand(DesignCommand):
 class DiagnoseCommand(ResultCommand):
     question: str
     seconds: int = 600
-    steps: int = 6
+    steps: int = QUERY_STEPS
     against: Path | None = None
-    analyses: int = 0
+    analyses: int = QUERY_ANALYSES
 
 
 @dataclass(frozen=True)

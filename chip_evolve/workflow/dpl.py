@@ -75,12 +75,13 @@ def dpl_search_command(
         "--threads",
         str(threads),
         "--max-parallel",
-        "2",
+        str(binding.get("max_parallel", min(args.candidates, 4))),
         "--skip-core-build",
         "--reuse-baseline-preflight",
         "--launch",
     ]
     for name in (
+        "start_kind",
         "model",
         "reasoning_effort",
         "teacher_model",
@@ -90,6 +91,8 @@ def dpl_search_command(
     ):
         if binding.get(name) is not None:
             command += ["--" + name.replace("_", "-"), binding[name]]
+    if binding.get("runtime_multiplier") is not None:
+        command += ["--student-runtime-multiplier", str(binding["runtime_multiplier"])]
     return command
 
 
@@ -202,6 +205,7 @@ def _run_dpl_transport(
         "experiment_id": args.design + "-" + experiment.name,
         "platform": design["platform"],
         "design": design["nickname"],
+        "design_id": args.design,
         "case": case_id,
         "flow_variant": experiment.name,
         "deadline_epoch": deadline,
@@ -218,6 +222,9 @@ def _run_dpl_transport(
             "parent_run_id": frame["run_id"],
         },
     }
+    for name in ("physical_timeout_seconds", "build_timeout_seconds"):
+        if binding.get(name) is not None:
+            profile[name] = binding[name]
     resources = profile["resources"]
     physical_threads = resources.get("physical", {}).get(
         "cpu_cores", preset("code-physical")["cpu_cores"]

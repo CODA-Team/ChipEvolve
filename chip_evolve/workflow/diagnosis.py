@@ -13,8 +13,16 @@ from uuid import uuid4
 from eda_toolkits.objectives import condition_id, load_objective, prompt_context
 from openroad_platform_client import KernelClient
 
+from chip_evolve.core.command_requests import QUERY_ANALYSES, QUERY_STEPS
 from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.core.jobs import digest
+from chip_evolve.core.result_io import (
+    identifier,
+    load_context_ref,
+    read_document,
+    required,
+    wire_object,
+)
 from chip_evolve.core.runtime import require_codex
 
 
@@ -98,10 +106,10 @@ def diagnose(
     result_path: Path,
     question: str,
     seconds: int,
-    steps: int,
+    steps: int = QUERY_STEPS,
     *,
     against: Path | None = None,
-    analyses: int = 0,
+    analyses: int = QUERY_ANALYSES,
 ) -> dict[str, Any]:
     from chip_evolve.core.candidates import result_frame
 
@@ -117,7 +125,10 @@ def diagnose(
         raise ValueError(
             "Query objective does not match the measured design/conditions"
         )
-    require_codex()
+    query = deployment.value.get("query", {})
+    model = query.get("model", "codex")
+    if model == "codex":
+        require_codex()
     from chip_evolve.facts.design_facts import ensure
 
     baseline = None
@@ -147,7 +158,7 @@ def diagnose(
         "and its native recipes), not design RTL; TimingECOAgent applies its existing local "
         "ECO primitives. Map recommendations to these actual capabilities. A diagnosis "
         "does not expand the native edit scope or replace original scoring."
-        " TimingECOAgent's default path report focuses on reg2reg; check whether "
+        " TimingECOAgent can report all path groups; check whether "
         "an action can affect the actual failing group, including register-to-output paths. "
         "Native TimingECOAgent is dispatched separately by ChipEvolve using the exported "
         "professional context. The investigation's propose_handoff(role=eco) targets only "
@@ -238,17 +249,17 @@ def diagnose(
         question,
         *settings,
         "--model",
-        "codex",
+        model,
         "--codex-mode",
-        "hosted",
+        query.get("codex_mode", "hosted"),
         "--max-seconds",
         str(seconds),
         "--max-analyses",
         str(analyses),
         "--max-tool-calls",
-        "64",
+        str(query.get("max_tool_calls", 128)),
         "--max-read-bytes",
-        "524288",
+        str(query.get("max_read_bytes", 1048576)),
         "--steps",
         str(steps),
     ]
@@ -299,9 +310,11 @@ def diagnose(
     (folder / "export.stderr").write_text(completed.stderr)
     if completed.returncode:
         raise RuntimeError("Professional context export failed; trace retained")
-    value = read(context)
+    _, exported = read_document(context)
+    value = wire_object(exported)
+    query_context_id = identifier(required(exported, "context_id"), "$.context_id")
     write(folder / "query-context-original.json", value)
-    value["query_context_id"] = value["context_id"]
+    value["query_context_id"] = query_context_id
     value["identity_bindings"] = bindings
     value["context_id"] = hashlib.sha256(
         json.dumps(
@@ -311,6 +324,7 @@ def diagnose(
         ).encode()
     ).hexdigest()
     write(context, value)
+    load_context_ref(context)
     receipt = {
         "context": str(context),
         "context_id": value["context_id"],

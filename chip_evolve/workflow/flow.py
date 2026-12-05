@@ -70,6 +70,11 @@ def _run_flow_transport(
 ) -> dict[str, Any]:
     design = deployment.design(args.design)
     binding = deployment.value["professional"]["flow"]
+    extra_args = binding.get("extra_args", [])
+    if not isinstance(extra_args, list) or any(
+        not isinstance(arg, str) for arg in extra_args
+    ):
+        raise ValueError("Flow extra_args must be a list of native argument strings")
     execution = binding.get("execution", {})
     seed = binding.get("seed", 42)
     if type(seed) is not int or seed < 0:
@@ -118,14 +123,17 @@ def _run_flow_transport(
         if source_mode
         else Path(frame["files"]["sdc"])
     )
-    sdc = sdc_path.read_text()
-    (config_dir / "constraint.sdc").write_text(
-        flow_sdc(
-            sdc,
-            design["clock_period_ns"],
-            time_unit="ps" if design["platform"] == "asap7" else "ns",
-        )
+    sdc = flow_sdc(
+        sdc_path.read_text(),
+        design["clock_period_ns"],
+        time_unit="ps" if design["platform"] == "asap7" else "ns",
     )
+    sdc_template = config_dir / "constraint.sdc"
+    sdc_template.write_text(sdc)
+    if (design["platform"], design["nickname"]) == ("asap7", "jpeg"):
+        # Pinned Flow stages read this filename directly for ASAP7 JPEG.
+        sdc_template = config_dir / "jpeg_encoder15_7nm.sdc"
+        sdc_template.write_text(sdc)
     profile = tool_profile(deployment, source, experiment)
     wrappers = experiment / "identity-tools"
     wrappers.mkdir()
@@ -190,6 +198,7 @@ def _run_flow_transport(
         DRP_PLATFORM_CONFIG=str(settings),
         DRP_LLM_TRANSPORT="codex",
         DRP_CODEX_AUDIT_DIR=str(experiment / "model-audit"),
+        DRP_SDC_TEMPLATE=str(sdc_template),
     )
     if source_mode:
         env["DRP_SOURCE_PARAMETERS"] = str(experiment / "baseline-parameters.json")
@@ -204,16 +213,13 @@ def _run_flow_transport(
         "-d",
         design["nickname"],
         "-o",
-        "TNS_EVAL",
+        binding.get("objective", "TNS_EVAL"),
         "-i",
         str(args.rounds),
         "-r",
         str(args.candidates),
         "-s",
-        "gwtw",
-        "-A",
-        "-P",
-        "-F",
+        binding.get("selection", "gwtw"),
         "--seed",
         str(seed),
         "--cpus",
@@ -221,6 +227,12 @@ def _run_flow_transport(
         "--timeout",
         str(stage_seconds) + "s",
     ]
+    command.extend(
+        flag
+        for name, flag in (("agentic", "-A"), ("predictor", "-P"), ("fresh", "-F"))
+        if binding.get(name, True)
+    )
+    command.extend(extra_args)
     invoke(command, source, env, experiment, args.seconds)
     return collect_flow(deployment, args.design, experiment, objective)
 

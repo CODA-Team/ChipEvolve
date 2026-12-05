@@ -11,6 +11,7 @@ from typing import Any
 
 from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.core.contracts import (
+    BusinessInputError,
     DiagnosisContextRef,
     ObjectiveRef,
     PhysicalResult,
@@ -139,6 +140,18 @@ def _run_goal_transport(
         write(experiment / "fixed-source.json", fixed)
     design = deployment.design(args.design)
     binding = deployment.value["professional"]["goal"]
+    config = read(binding["campaign_template"])
+    if args.operation == "evolve":
+        students = config.get("students") or [f"student_{i}" for i in range(1, 5)]
+        if args.candidates > len(students):
+            raise BusinessInputError(
+                "invalid_budget",
+                "$.candidates",
+                f"Goal requested {args.candidates} Students but the template defines {len(students)}",
+            )
+        config["students"] = students[: args.candidates]
+    if "promotion_policy" in binding:
+        config["promotion"] = binding["promotion_policy"]
     source = experiment / "controller"
     freeze(
         Path(binding["source"]),
@@ -224,7 +237,6 @@ def _run_goal_transport(
     )
     profile_path = experiment / "profile.json"
     profile = read(binding["profile_template"])
-    config = read(binding["campaign_template"])
     build_seed = config.get("build_seed_root") or profile["source_seed"]
     profile.update(
         profile_path=str(profile_path),
@@ -276,7 +288,8 @@ def _run_goal_transport(
     if fixed:
         profile["read_roots"].append(fixed["source_root"])
     write(profile_path, profile)
-    native_targets = dict(config["target_metrics"])
+    target_overrides = binding.get("target_metrics", {})
+    native_targets = {**config["target_metrics"], **target_overrides}
     config.update(
         design=design["top"],
         benchmark_root=str(bench_root),
@@ -285,20 +298,22 @@ def _run_goal_transport(
         campaign_ready=False,
         max_campaign_rounds=args.rounds,
         source_root=profile["source_seed"],
-        baseline_metrics={
-            "dynamic_power_pw": 1,
-            "leakage_power_pw": 1,
-            "tns_abs_ns": 1,
-        },
-        target_metrics={"dynamic_power_pw": 0, "leakage_power_pw": 0, "tns_abs_ns": 0},
+        baseline_metrics=dict.fromkeys(native_targets, 1),
+        target_metrics=dict.fromkeys(native_targets, 0),
     )
     config_path = experiment / "baseline-config.json"
     if fixed:
         config.update(
             source_root=fixed["source_root"],
             build_seed_root=build_seed,
+            target_metrics=_goal_targets(native_targets, objective),
             **fixed["recipe_parameters"],
         )
+        parent_metrics = fixed["parent"]["metrics"]
+        if config["baseline_metrics"].keys() <= parent_metrics.keys():
+            config["baseline_metrics"] = {
+                name: parent_metrics[name] for name in config["baseline_metrics"]
+            }
     write(config_path, config)
     env = environment(objective, context)
     env["GOALEVOLVE_PLATFORM_PROFILE"] = str(profile_path)
@@ -343,7 +358,10 @@ def _run_goal_transport(
             baseline_evaluation_root=str(experiment / "baseline"),
             campaign_ready=True,
             baseline_metrics=metrics,
-            target_metrics=_goal_targets(native_targets, objective),
+            target_metrics={
+                **_goal_targets(native_targets, objective),
+                **target_overrides,
+            },
         )
         campaign_path = experiment / "evolve-config.json"
         write(campaign_path, config)
@@ -360,7 +378,7 @@ def _run_goal_transport(
                 "--rounds",
                 str(args.rounds),
                 "--repository-graph",
-                "on",
+                binding.get("repository_graph", "on"),
             ],
             source,
             env,

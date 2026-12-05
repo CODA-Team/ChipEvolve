@@ -121,6 +121,7 @@ def _run_eco_transport(
         ),
         TIMINGECO_MODEL_BACKEND="codex",
         TIMINGECO_CODEX_BIN=require_codex(),
+        TIMINGECO_PATH_GROUP=binding.get("path_group", "all"),
         DRT_EVERY_ITER="1" if binding.get("drt_every_iter", True) else "0",
         TIMINGECO_MAX_ITERATIONS=str(args.rounds),
         OMP_NUM_THREADS=str(threads),

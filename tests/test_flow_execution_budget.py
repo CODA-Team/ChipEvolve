@@ -13,7 +13,9 @@ from chip_evolve.workflow.flow import _run_flow_transport as run_flow
 @pytest.fixture(autouse=True)
 def native_capacity_collaborator(monkeypatch):
     # Scope is this offline native-transport test module, not root admission tests.
-    monkeypatch.setattr("chip_evolve.workflow.flow.admit_native_profile", unit_native_admission)
+    monkeypatch.setattr(
+        "chip_evolve.workflow.flow.admit_native_profile", unit_native_admission
+    )
 
 
 def fixture(tmp_path, execution=None):
@@ -81,7 +83,9 @@ def test_budget_reaches_native_command_and_ef_reservation(
         patch("chip_evolve.workflow.flow.flow_source", return_value=source),
         patch("chip_evolve.workflow.flow.tool_profile", return_value=profile),
         patch("chip_evolve.workflow.flow.invoke") as invoke,
-        patch("chip_evolve.workflow.flow.collect_flow", return_value={"delivered": True}),
+        patch(
+            "chip_evolve.workflow.flow.collect_flow", return_value={"delivered": True}
+        ),
     ):
         assert run_flow(
             d,
@@ -92,7 +96,7 @@ def test_budget_reaches_native_command_and_ef_reservation(
             tmp_path / "context.json",
             tmp_path / "result.json",
         ) == {"delivered": True}
-    command, _, _, _, seconds = invoke.call_args.args
+    command, _, env, _, seconds = invoke.call_args.args
     settings = read(experiment / "platform.json")
     threads, memory, stage = expected
     assert command[command.index("--cpus") + 1] == str(threads)
@@ -100,6 +104,15 @@ def test_budget_reaches_native_command_and_ef_reservation(
     assert command[command.index("-i") + 1] == "2"
     assert command[command.index("-r") + 1] == "50"
     assert command[command.index("-o") + 1] == "TNS_EVAL"
+    assert command[command.index("-s") + 1] == "gwtw"
+    assert {"-A", "-P", "-F"} <= set(command)
+    expected_sdc = source / "flow/designs/asap7/jpeg/jpeg_encoder15_7nm.sdc"
+    assert env["DRP_SDC_TEMPLATE"] == str(expected_sdc)
+    assert "-period $clk_period" in expected_sdc.read_text()
+    assert (
+        expected_sdc.read_bytes()
+        == expected_sdc.with_name("constraint.sdc").read_bytes()
+    )
     assert settings["threads"] == threads
     assert settings["resources"]["memory_bytes"] == memory << 30
     assert settings["stage_timeout_seconds"] == stage
@@ -137,9 +150,17 @@ def test_invalid_budget_fails_before_preparing_native_files(tmp_path, field, val
     prepare.assert_not_called()
 
 
-def test_explicit_campaign_seed_reaches_native_search(tmp_path):
+def test_explicit_campaign_settings_reach_native_search(tmp_path):
     d, args, experiment, source, sdc, profile = fixture(tmp_path)
-    d.value["professional"]["flow"]["seed"] = 29
+    d.value["professional"]["flow"].update(
+        seed=29,
+        objective="combo",
+        selection="elitist",
+        agentic=False,
+        predictor=False,
+        fresh=False,
+        extra_args=["--weight-wl", "0.25", "--weight-ecp", "0.75"],
+    )
     with (
         patch("chip_evolve.workflow.flow.flow_source", return_value=source),
         patch("chip_evolve.workflow.flow.tool_profile", return_value=profile),
@@ -157,6 +178,10 @@ def test_explicit_campaign_seed_reaches_native_search(tmp_path):
         )
     command = invoke.call_args.args[0]
     assert command[command.index("--seed") + 1] == "29"
+    assert command[command.index("-o") + 1] == "combo"
+    assert command[command.index("-s") + 1] == "elitist"
+    assert {"-A", "-P", "-F"}.isdisjoint(command)
+    assert command[-4:] == ["--weight-wl", "0.25", "--weight-ecp", "0.75"]
 
 
 def test_explicit_clean_identity_quota_reaches_the_frozen_native_config(tmp_path):

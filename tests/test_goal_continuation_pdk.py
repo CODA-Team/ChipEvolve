@@ -8,6 +8,8 @@ from chip_evolve.workflow import continuation
 from chip_evolve.execution import delivery
 from chip_evolve.core.config import read, write
 from chip_evolve.core.jobs import digest
+from chip_evolve.core.result_io import load_physical_result
+from tests.test_business_contracts import context_file, result_file
 
 
 @pytest.mark.parametrize("platform", ["asap7", "nangate45"])
@@ -26,15 +28,14 @@ def test_continuation_delivers_the_original_technology(
     original_checkpoint.parent.mkdir(parents=True)
     original_checkpoint.write_bytes(b"qualified source layout")
     write(previous / "campaign/parent.json", original_parent)
-    write(
-        previous / "result.json",
-        {
-            "design_id": "gcd",
-            "run_id": "source-run",
-            "objective": str(tmp_path / "objective.json"),
-            "qualification": {"input_odb_sha256": digest(original_checkpoint)},
-        },
+    result = result_file(tmp_path, "previous")
+    frame = read(result)
+    frame.update(
+        snapshot_ids={"opendb": "snapshot-db"},
+        qualification={"input_odb_sha256": digest(original_checkpoint)},
     )
+    write(result, frame)
+    context = context_file(tmp_path, load_physical_result(result))
     pdk = previous / "inputs" / platform
     if explicit_pdk:
         pdk = previous / "inputs/frozen-technology"
@@ -76,10 +77,6 @@ def test_continuation_delivers_the_original_technology(
     )
     monkeypatch.setattr(continuation, "inventory", lambda _path: {})
     monkeypatch.setattr(continuation, "environment", lambda *_args: {})
-    monkeypatch.setattr(
-        "eda_toolkits.context.load_context",
-        lambda _path: {"scope": {"design_id": "gcd", "run_id": "source-run"}},
-    )
 
     def native_round(*_args):
         assert read(experiment / "evolve-config.json")["target_metrics"] == {
@@ -100,10 +97,22 @@ def test_continuation_delivers_the_original_technology(
         delivery, "checkpoint", lambda _experiment, **fields: captured.update(fields)
     )
     monkeypatch.setattr(delivery, "finish", lambda *_args: {"run_id": "delivered"})
-    result = continuation.run(
-        deployment, previous, tmp_path / "context.json", "continued", 60
-    )
+    result = continuation.run(deployment, previous, context, "continued", 60)
     assert result == {"run_id": "delivered"}
     assert captured["pdk"] == pdk
     assert (captured["pdk"] / "setRC.tcl").read_text() == "frozen " + platform + " RC\n"
     assert captured["producer"] == "producer"
+
+
+def test_continuation_rejects_context_from_another_snapshot_of_the_same_run(tmp_path):
+    from chip_evolve.core.contracts import BusinessInputError
+    from tests.test_local_business import deployment
+
+    result = result_file(tmp_path, "previous")
+    frame = read(result)
+    frame["snapshot_ids"] = {"opendb": "post-timing"}
+    write(result, frame)
+    context = context_file(tmp_path, load_physical_result(result))
+    with pytest.raises(BusinessInputError, match="snapshot is not a source fact view"):
+        continuation.run(deployment(tmp_path), result.parent, context, "next", 60)
+    assert not (tmp_path / "experiments").exists()

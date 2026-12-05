@@ -8,7 +8,11 @@ from http.client import HTTPException
 from pathlib import Path
 
 from chip_evolve.core.artifact_inputs import require_dispatch_inputs
-from chip_evolve.core.command_requests import NormalizedRunCommand
+from chip_evolve.core.command_requests import (
+    QUERY_ANALYSES,
+    QUERY_STEPS,
+    NormalizedRunCommand,
+)
 from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.core.contracts import (
     BusinessInputError,
@@ -157,7 +161,10 @@ def inspect_inputs(
     native_codex_search = request.capability == "eco" or (
         request.capability in {"dpl", "goal"} and request.operation == "evolve"
     )
-    if context is None or native_codex_search:
+    query_uses_codex = (
+        deployment.value.get("query", {}).get("model", "codex") == "codex"
+    )
+    if native_codex_search or (context is None and query_uses_codex):
         require_codex()
     return SpecialistPreflight(request, source, objective, context, context_path)
 
@@ -202,7 +209,8 @@ def prepare_inputs(
             source.origin.path,
             "Explain the current design bottleneck with evidence and suggest native professional optimization mechanisms. Distinguish hypotheses from facts.",
             600,
-            6,
+            steps=QUERY_STEPS,
+            analyses=QUERY_ANALYSES,
         )
         context = load_context_ref(Path(diagnostic["context"]))
     bind_context(source, context)

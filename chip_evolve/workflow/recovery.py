@@ -8,9 +8,28 @@ from typing import Any
 from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.core.contracts import BusinessInputError
 from chip_evolve.core.jobs import digest
+from chip_evolve.core.result_io import load_objective_ref, wire_object
 from chip_evolve.execution import delivery, native_physical, physical
 from chip_evolve.facts.code_evidence import summarize_inventory
-from chip_evolve.workflow import environment, flow, goal
+from chip_evolve.workflow import environment, flow, flow_delivery, goal
+
+
+def recover_flow(
+    deployment: Deployment,
+    design_id: str,
+    experiment: Path,
+    *,
+    allow_failed_evidence: bool = False,
+) -> tuple[Path, dict[str, Any]]:
+    objective = Path(read(experiment / "input-receipt.json")["objective"])
+    if allow_failed_evidence:
+        collection = flow_delivery.collect_with_failed_evidence(
+            deployment, design_id, experiment, load_objective_ref(objective)
+        )
+        return collection.origin.path, wire_object(collection.wire)
+    return experiment / "result.json", flow.collect_flow(
+        deployment, design_id, experiment, objective
+    )
 
 
 def recover(deployment: Deployment, design_id: str, key: str) -> dict[str, Any]:
@@ -100,8 +119,7 @@ def recover(deployment: Deployment, design_id: str, key: str) -> dict[str, Any]:
             objective=Path(request["objective"]) if request.get("objective") else None,
         )
     elif request["capability"] == "flow":
-        objective = Path(read(experiment / "input-receipt.json")["objective"])
-        result = flow.collect_flow(deployment, design_id, experiment, objective)
+        _, result = recover_flow(deployment, design_id, experiment)
     elif (
         request["capability"] == "goal"
         and request.get("operation") == "evolve"

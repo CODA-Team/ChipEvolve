@@ -37,7 +37,7 @@ def inputs(tmp_path):
     return d, source, objective
 
 
-def backend(monkeypatch, questions, *, expected_analyses=0):
+def backend(monkeypatch, questions, *, expected_analyses=2, settings=None, facts=True):
     monkeypatch.setattr(
         "chip_evolve.workflow.diagnosis.require_codex", lambda: "/test/codex"
     )
@@ -53,6 +53,15 @@ def backend(monkeypatch, questions, *, expected_analyses=0):
             assert command[command.index("--max-analyses") + 1] == str(
                 expected_analyses
             )
+            expected_settings = {
+                "--max-tool-calls": "128",
+                "--max-read-bytes": "1048576",
+                "--model": "codex",
+                "--codex-mode": "hosted",
+                **(settings or {}),
+            }
+            for flag, value in expected_settings.items():
+                assert command[command.index(flag) + 1] == value
             questions.append(command[command.index("investigate") + 1])
             state = {
                 "scopes": [{"design_id": "gcd", "run_id": "reference"}],
@@ -62,13 +71,32 @@ def backend(monkeypatch, questions, *, expected_analyses=0):
             }
             return SimpleNamespace(returncode=0, stdout=json.dumps(state), stderr="")
         target = Path(command[command.index("--package-output") + 1])
+        scope = {
+            "design_id": "gcd",
+            "run_id": "reference",
+            "snapshot_id": "db",
+        }
         write(
             target,
             {
+                "schema_version": "chip-evolve.design-context.v1",
                 "context_id": "query-context",
+                "scope": scope,
                 "summary": "Measured facts and acceptance criteria",
-                "confirmed_facts": [],
-                "hypotheses": [],
+                "confirmed_facts": [
+                    {"text": "Setup timing is met", "evidence_ids": ["setup-timing"]}
+                ]
+                if facts
+                else [],
+                "evidence": [
+                    {
+                        "evidence_id": "setup-timing",
+                        "scope": scope,
+                        "locator": {"uri": "artifact://timing/summary.json"},
+                        "source_hash": "a" * 64,
+                    }
+                ],
+                "hypotheses": ["Buffer resizing may reduce leakage"],
                 "limitations": [],
             },
         )
@@ -114,6 +142,49 @@ def test_query_can_request_a_bounded_supplement(tmp_path, monkeypatch):
     backend(monkeypatch, questions, expected_analyses=1)
     diagnose(d, source, "Obtain more complete timing paths", 60, 4, analyses=1)
     assert questions[0].startswith("Obtain more complete timing paths")
+
+
+def test_query_cli_defaults_and_deployment_overrides(tmp_path, monkeypatch):
+    import sys
+
+    from chip_evolve.workflow import cli
+
+    d, source, _ = inputs(tmp_path)
+    d.value["query"] = {
+        "max_tool_calls": 192,
+        "max_read_bytes": 2097152,
+        "model": "flash",
+        "codex_mode": "turns",
+    }
+    backend(
+        monkeypatch,
+        [],
+        settings={
+            "--max-tool-calls": "192",
+            "--max-read-bytes": "2097152",
+            "--model": "flash",
+            "--codex-mode": "turns",
+            "--steps": "12",
+            "--max-seconds": "600",
+        },
+    )
+    monkeypatch.setattr(cli, "Deployment", lambda _path: d)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["chip-evolve", "--config", str(d.path), "diagnose", "--result", str(source)],
+    )
+    assert cli.main() == 0
+
+
+def test_query_hypothesis_only_export_fails_before_publishing_receipt(
+    tmp_path, monkeypatch
+):
+    d, source, _ = inputs(tmp_path)
+    backend(monkeypatch, [], facts=False)
+    with pytest.raises(BusinessInputError, match="actual supported facts required"):
+        diagnose(d, source, "Explain this design", 60)
+    assert not (source.parent / "diagnosis.json").exists()
 
 
 @pytest.mark.parametrize("field", ["objective_id", "condition_id", "design_id"])

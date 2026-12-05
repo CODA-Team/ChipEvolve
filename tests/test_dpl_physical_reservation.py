@@ -50,6 +50,7 @@ def test_dpl_reservation_reaches_frozen_profile(
         binding["python"] = str(dpl_python)
     if memory_gib is not None:
         binding["physical_memory_gib"] = memory_gib
+        binding.update(physical_timeout_seconds=4300, build_timeout_seconds=6300)
     deployment = SimpleNamespace(
         design=lambda _: {"platform": "asap7", "nickname": "gcd"},
         value={
@@ -62,7 +63,9 @@ def test_dpl_reservation_reaches_frozen_profile(
     experiment = tmp_path / "experiment"
     experiment.mkdir()
     monkeypatch.setattr(professional, "freeze", lambda *a, **kw: None)
-    monkeypatch.setattr("chip_evolve.facts.dpl_case.prepare_case", lambda *a: "gcd_asap7")
+    monkeypatch.setattr(
+        "chip_evolve.facts.dpl_case.prepare_case", lambda *a: "gcd_asap7"
+    )
     monkeypatch.setattr(professional.shutil, "copytree", lambda *a, **kw: None)
     monkeypatch.setattr(professional.subprocess, "run", lambda *a, **kw: None)
     monkeypatch.setattr(professional, "inventory", lambda *a: {})
@@ -97,7 +100,7 @@ def test_dpl_reservation_reaches_frozen_profile(
     with pytest.raises(BaselineReached):
         professional._run_dpl_transport(
             cast(Deployment, deployment),
-            specialist_request("dpl", seconds=600),
+            specialist_request("dpl", design="gcd-qualified", seconds=600),
             experiment,
             frame,
             tmp_path / "objective.json",
@@ -114,3 +117,9 @@ def test_dpl_reservation_reaches_frozen_profile(
     assert profile["resources"]["variant_build"] == resources["variant_build"]
     assert profile["data_context"]["parent_run_id"] == "parent"
     assert profile["client_python"] == "/client/python"
+    assert profile["design_id"] == "gcd-qualified"
+    assert profile["design"] == "gcd"
+    assert profile.get("physical_timeout_seconds") == binding.get(
+        "physical_timeout_seconds"
+    )
+    assert profile.get("build_timeout_seconds") == binding.get("build_timeout_seconds")

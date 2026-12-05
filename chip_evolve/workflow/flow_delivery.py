@@ -16,6 +16,7 @@ from chip_evolve.core.contracts import (
     ObjectiveRef,
 )
 from chip_evolve.core.jobs import Jobs, digest
+from chip_evolve.core.lifecycle import WorkPending
 from chip_evolve.core.result_io import (
     count,
     file_ref,
@@ -113,16 +114,29 @@ def collect_failed_evidence(
         with business_lock(lock):
             native = _failed_terminal(deployment, design_id, experiment)
             output = experiment / "completed-evidence"
-            _deliver_candidates(
-                deployment,
-                design_id,
-                experiment,
-                objective.path,
-                campaign_id=native["campaign_id"],
-                output=output,
-                native_campaign=native,
-            )
+            try:
+                _deliver_candidates(
+                    deployment,
+                    design_id,
+                    experiment,
+                    objective.path,
+                    campaign_id=native["campaign_id"],
+                    output=output,
+                    native_campaign=native,
+                )
+            except WorkPending as error:
+                # The original supervisor status is part of the terminal evidence.
+                raise WorkPending({**error.receipt, "evidence_only": True}) from error
             return _collection(output / "result.json")
+
+
+def collect_with_failed_evidence(
+    deployment: Deployment, design_id: str, experiment: Path, objective: ObjectiveRef
+) -> CandidateCollection:
+    _, summary = read_document(_summary_path(deployment, design_id, experiment))
+    if summary.get("status") in ("failed", "running"):
+        return collect_failed_evidence(deployment, design_id, experiment, objective)
+    return collect_completed(deployment, design_id, experiment, objective)
 
 
 def _failed_terminal(

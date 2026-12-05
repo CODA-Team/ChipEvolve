@@ -8,6 +8,8 @@ import pytest
 
 from chip_evolve.workflow import goal as native
 from chip_evolve.core.config import Deployment, read, write
+from chip_evolve.core.result_io import load_physical_result
+from tests.test_business_contracts import context_file, result_file
 
 
 @pytest.mark.parametrize("platform", ["asap7", "nangate45"])
@@ -41,10 +43,13 @@ def test_goal_profile_and_inputs_use_the_bound_pdk(
     )
     campaign = tmp_path / "campaign-template.json"
     donor = tmp_path / "build-donor"
+    students = ["student_1", "student_2", "student_3", "student_4"]
+    metrics = {"dynamic_power_pw": 10, "leakage_power_pw": 5, "tns_abs_ns": 2}
     write(
         campaign,
         {
             **({"build_seed_root": str(donor)} if explicit_donor else {}),
+            "students": students,
             "target_metrics": {
                 "dynamic_power_pw": 0,
                 "leakage_power_pw": 0,
@@ -77,6 +82,9 @@ def test_goal_profile_and_inputs_use_the_bound_pdk(
                     "pdk_template": str(pdk),
                     "profile_template": str(profile),
                     "campaign_template": str(campaign),
+                    "repository_graph": "off",
+                    "target_metrics": {"leakage_power_pw": 3},
+                    "promotion_policy": "power_first",
                 }
             },
         },
@@ -99,9 +107,16 @@ def test_goal_profile_and_inputs_use_the_bound_pdk(
     monkeypatch.setattr(native, "environment", lambda *_args: {})
     monkeypatch.setattr(native, "container", lambda _deployment, command: command)
     selected = tmp_path / "selected-source"
+    objective = tmp_path / "objective.json"
+    write(objective, {"constraints": {"setup_tns_ns_min": -0.75}})
+    parent_metrics = {**metrics, "runtime_s": 30}
     monkeypatch.setattr(
         "chip_evolve.workflow.goal_replay.descriptor",
-        lambda *_args: {"source_root": str(selected), "recipe_parameters": {}},
+        lambda *_args: {
+            "source_root": str(selected),
+            "recipe_parameters": {},
+            "parent": {"metrics": parent_metrics},
+        },
     )
     monkeypatch.setattr(
         native,
@@ -111,7 +126,18 @@ def test_goal_profile_and_inputs_use_the_bound_pdk(
         ),
     )
 
-    def before_native(*_args):
+    def before_native(command, *_args):
+        if "run" in command:
+            campaign = read(experiment / "evolve-config.json")
+            assert campaign["students"] == students[:2]
+            assert campaign["promotion"] == "power_first"
+            assert campaign["target_metrics"] == {
+                "dynamic_power_pw": 0,
+                "leakage_power_pw": 3,
+                "tns_abs_ns": 0.75,
+            }
+            assert command[command.index("--repository-graph") + 1] == "off"
+            raise RuntimeError("checked-before-native-launch")
         actual = read(experiment / "profile.json")
         config = read(experiment / "baseline-config.json")
         assert actual["resources"]["physical"]["cpu_cores"] == 4
@@ -128,6 +154,8 @@ def test_goal_profile_and_inputs_use_the_bound_pdk(
             assert "build_seed_root" not in config
         if operation == "replay":
             assert str(selected) in actual["read_roots"]
+            assert config["target_metrics"]["tns_abs_ns"] == 0.75
+            assert config["baseline_metrics"] == metrics
         expected = experiment / "inputs" / platform
         assert actual["pdk_root"] == str(expected)
         assert (expected / "lib/standard.lib").read_text() == library.read_text()
@@ -135,7 +163,9 @@ def test_goal_profile_and_inputs_use_the_bound_pdk(
             assert actual["equivalent_cells"] == str(expected / "equivalent_cells.csv")
         else:
             assert "equivalent_cells" not in actual
-        raise RuntimeError("checked-before-native-launch")
+        if operation == "replay":
+            raise RuntimeError("checked-before-native-launch")
+        write(experiment / "baseline/baseline.json", {"ok": True, "metrics": metrics})
 
     monkeypatch.setattr(native, "invoke", before_native)
     args = specialist_request(
@@ -145,6 +175,7 @@ def test_goal_profile_and_inputs_use_the_bound_pdk(
         operation=operation,
         design="gcd",
         rounds=1,
+        candidates=2,
     )
     with pytest.raises(RuntimeError, match="checked-before-native-launch"):
         native._run_goal_transport(
@@ -152,7 +183,7 @@ def test_goal_profile_and_inputs_use_the_bound_pdk(
             args,
             experiment,
             frame,
-            tmp_path / "objective.json",
+            objective,
             tmp_path / "context.json",
         )
 
@@ -168,13 +199,14 @@ def test_goal_continuation_preserves_the_original_build_donor_mount(
     checkpoint = previous / "campaign/parents/selected/design_checkpoint.odb"
     checkpoint.parent.mkdir(parents=True)
     checkpoint.write_bytes(b"qualified selected layout")
-    write(
-        previous / "result.json",
-        {
-            "design_id": "gcd",
-            "qualification": {"input_odb_sha256": digest(checkpoint)},
-        },
+    result = result_file(tmp_path, "previous")
+    frame = read(result)
+    frame.update(
+        snapshot_ids={"opendb": "snapshot-db"},
+        qualification={"input_odb_sha256": digest(checkpoint)},
     )
+    write(result, frame)
+    context = context_file(tmp_path, load_physical_result(result))
     write(previous / "campaign/parent.json", {"source_hash": "selected"})
     donor = str(tmp_path / "donor")
     write(
@@ -208,4 +240,4 @@ def test_goal_continuation_preserves_the_original_build_donor_mount(
 
     monkeypatch.setattr(continuation, "write", before_native)
     with pytest.raises(RuntimeError, match="continuation-mount-checked-before-launch"):
-        continuation.run(deployment, previous, tmp_path / "context.json", "next", 60)
+        continuation.run(deployment, previous, context, "next", 60)

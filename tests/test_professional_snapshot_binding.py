@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -124,3 +125,19 @@ def test_declared_source_fact_views_remain_usable(
         read(experiment / "input-receipt.json")["source_run_id"] == frame.output.run_id
     )
     assert args.source.read_bytes() == source_bytes
+
+
+def test_automatic_diagnosis_uses_the_full_query_defaults(tmp_path, monkeypatch):
+    deployment, args, experiment, dispatched = prepare(
+        tmp_path, monkeypatch, "dpl", "db"
+    )
+    calls = []
+
+    def diagnose(_deployment, source, _question, seconds, *, steps, analyses):
+        calls.append((source, seconds, steps, analyses))
+        return {"context": str(args.context)}
+
+    monkeypatch.setattr("chip_evolve.workflow.diagnosis.diagnose", diagnose)
+    result = execute(deployment, replace(args, context=None), experiment)
+    assert calls == [(args.source, 600, 12, 2)]
+    assert dispatched == [result.output]

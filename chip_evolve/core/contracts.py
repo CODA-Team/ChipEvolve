@@ -532,7 +532,10 @@ class SpecialistRequest:
                 "invalid_capability", "$.capability", "unknown specialist"
             )
         require_operation(self.capability, self.operation)
-        if self.capability in {"flow", "dpl"} and self.budget.candidates is None:
+        if (
+            self.capability in {"flow", "dpl", "goal"}
+            and self.budget.candidates is None
+        ):
             raise BusinessInputError(
                 "invalid_budget", "$.candidates", "candidate count required"
             )
@@ -541,10 +544,6 @@ class SpecialistRequest:
         ):
             raise BusinessInputError(
                 "invalid_mode", "$.code_source", "fixed source requires DPL/Goal replay"
-            )
-        if self.capability == "goal" and self.budget.candidates != 4:
-            raise BusinessInputError(
-                "invalid_budget", "$.candidates", "Goal keeps four Students"
             )
         if self.capability == "eco" and self.budget.candidates is not None:
             raise BusinessInputError(

@@ -9,6 +9,7 @@ from typing import TypeAlias
 
 from chip_evolve.core.command_requests import (
     CandidateFactsCommand,
+    CollectFlowCommand,
     CompareCommand,
     ContinueGoalCommand,
     DesignCommand,
@@ -126,7 +127,6 @@ def continue_goal(deployment: Deployment, args: ContinueGoalCommand) -> int:
     from chip_evolve.workflow.continuation import run as continue_goal
 
     design_id = load_physical_result(args.result).design_id
-    load_context_ref(args.context)
     experiment = deployment.state / "experiments" / design_id / args.key
     try:
         result = continue_goal(
@@ -185,20 +185,26 @@ def compare(deployment: Deployment, args: CompareCommand) -> int:
     return 0
 
 
-def collect_flow(deployment: Deployment, args: ResumeCommand) -> int:
-    from chip_evolve.workflow.flow import collect_flow
+def collect_flow(deployment: Deployment, args: CollectFlowCommand) -> int:
+    from chip_evolve.workflow.recovery import recover_flow
 
     experiment = deployment.state / "experiments" / args.design / args.key
-    objective = Path(read(experiment / "input-receipt.json")["objective"])
-    result = collect_flow(deployment, args.design, experiment, objective)
-    write(
-        experiment / "delivery-recovery.json",
-        {"status": "succeeded", "result": str(experiment / "result.json")},
+    path, result = recover_flow(
+        deployment,
+        args.design,
+        experiment,
+        allow_failed_evidence=args.allow_failed_evidence,
     )
+    if path == experiment / "result.json":
+        write(
+            experiment / "delivery-recovery.json",
+            {"status": "succeeded", "result": str(path)},
+        )
     print(
         json.dumps(
             {
-                "result": str(experiment / "result.json"),
+                "result": str(path),
+                "execution_state": result["execution_state"],
                 "candidate_results": result["candidate_results"],
             }
         )

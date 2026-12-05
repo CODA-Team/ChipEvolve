@@ -50,32 +50,47 @@ def test_explicit_dpl_models_reach_original_teacher_student_cli():
         "teacher_reasoning_effort": "xhigh",
         "student_model": "student-model",
         "student_reasoning_effort": "medium",
+        "start_kind": "diamond",
+        "max_parallel": 2,
     }
     args = specialist_request("dpl", rounds=2, candidates=3)
     command = dpl.dpl_search_command(
-        binding, "/client/python", Path("/native"), args, "case", "run-key", 4
+        {**binding, "runtime_multiplier": 2.5},
+        "/client/python",
+        Path("/native"),
+        args,
+        "case",
+        "run-key",
+        4,
     )
     for name, value in binding.items():
         flag = "--" + name.replace("_", "-")
-        assert command[command.index(flag) + 1] == value
+        assert command[command.index(flag) + 1] == str(value)
     assert command[command.index("--children") + 1] == "3"
     assert command[command.index("--iterations") + 1] == "2"
     assert command[command.index("--threads") + 1] == "4"
-    assert command[command.index("--max-parallel") + 1] == "2"
+    assert command[command.index("--student-runtime-multiplier") + 1] == "2.5"
     assert "--reuse-baseline-preflight" in command and "--launch" in command
 
 
-def test_unspecified_dpl_model_settings_preserve_original_cli_defaults():
+@pytest.mark.parametrize("candidates,parallel", [(2, 2), (4, 4), (6, 4)])
+def test_unspecified_dpl_settings_keep_native_models_and_scale_parallelism(
+    candidates, parallel
+):
     command = dpl.dpl_search_command(
         {},
         "/client/python",
         Path("/native"),
-        specialist_request("dpl", rounds=1, candidates=3),
+        specialist_request("dpl", rounds=1, candidates=candidates),
         "case",
         "run-key",
         8,
     )
     assert not any("model" in word or "reasoning" in word for word in command)
+    assert command[command.index("--max-parallel") + 1] == str(parallel)
+    assert (
+        "--start-kind" not in command and "--student-runtime-multiplier" not in command
+    )
 
 
 def test_timeout_cancellation_is_scoped_and_collects_before_mutating_pages(tmp_path):

@@ -361,9 +361,9 @@ def test_experiment_replay_cannot_start_a_new_search(tmp_path, submissions, capa
     [
         ("orfs", 5400, 1, None, "legacy"),
         ("flow", 10800, 2, 12, "source"),
-        ("dpl", 10800, 1, 3, "legacy"),
+        ("dpl", 10800, 1, 4, "legacy"),
         ("goal", 10800, 1, 4, "legacy"),
-        ("eco", 5400, 1, None, "legacy"),
+        ("eco", 5400, 8, None, "legacy"),
     ],
 )
 def test_default_normalization_preserves_flat_request_wire(
@@ -391,6 +391,14 @@ def test_default_normalization_preserves_flat_request_wire(
         "flow_recipe": recipe,
     }
     assert "budget" not in wire
+
+
+@pytest.mark.parametrize("count", [1, 2, 6])
+def test_goal_candidate_count_reaches_the_specialist_request(tmp_path, count):
+    command = RunCommand(
+        tmp_path / "deployment.json", "gcd", "goal", "goal", candidates=count
+    )
+    assert command.normalized().specialist().candidates == count
 
 
 @pytest.mark.parametrize(

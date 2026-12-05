@@ -29,29 +29,29 @@
     },
     {
       "path": "agent/query-agent",
-      "source_commit": "23805cbab2e22cbe38d638883418d34752684a22",
-      "source_tree": "628e3a2e1a9733566fca528ed9127b469b98e2c8",
+      "source_commit": "4e98209d9e4b1bb39b8af8caae4d5a18ef616293",
+      "source_tree": "74874ab59ca288ce01ea75b03461ebe889f2d720",
       "url": "https://github.com/CODA-Team/ChipEvolve.git",
       "branch": "modules/query-agent"
     },
     {
       "path": "toolkits",
-      "source_commit": "a2566a71724850177679d8aef6d56cf2ed262567",
-      "source_tree": "702cbfafea220be0083e3277230b3bb85674c070",
+      "source_commit": "b6587313a68731a69263094ebc4561053dc8c0b7",
+      "source_tree": "b451a86172d07e4a3714463bab1eea7597755be3",
       "url": "https://github.com/CODA-Team/ChipEvolve.git",
       "branch": "modules/toolkits"
     },
     {
       "path": "agent/flow-agent",
-      "source_commit": "50f84117d22479d4078a83e5abbeffa2e245efd9",
-      "source_tree": "340cedab1b2919d9945212212c7c3fe0060291dc",
+      "source_commit": "5a94342089cccc55301db8d60f29a65a293fc5dc",
+      "source_tree": "d76ee549430801c46a31b61c3fa29ad83ad18f1a",
       "url": "https://github.com/CODA-Team/ChipEvolve.git",
       "branch": "modules/flow-agent"
     },
     {
       "path": "agent/dplevolve",
-      "source_commit": "7e809b9eaea1d0a8b4c32d3f1b9cac3a7a707bc1",
-      "source_tree": "3ce8d70b1945585d71d1216f27aa9752a8d1ada7",
+      "source_commit": "1769fa43f888b29683d91b1d5d02f6b2745e036e",
+      "source_tree": "e2c59ad2e7dc5610d8a2e0df506acd1ba63689ca",
       "url": "https://github.com/CODA-Team/ChipEvolve.git",
       "branch": "modules/dplevolve",
       "upstream_url": "https://github.com/CODA-Team/DPLEvolve.git",
@@ -60,8 +60,8 @@
     },
     {
       "path": "agent/goalevolve",
-      "source_commit": "05e01716a3609a4f2a0b66cf6e827a1e00df5164",
-      "source_tree": "63f3a9f0626abe8ca7d648f96af77fb4435295b8",
+      "source_commit": "28b18d86f330abf145f5165b2cf1ee0858c8386d",
+      "source_tree": "3e023d3541dfe12c811f1aff4e0fb899d54744a1",
       "url": "https://github.com/CODA-Team/ChipEvolve.git",
       "branch": "modules/goalevolve",
       "upstream_url": "https://github.com/CODA-Team/GoalEvolve.git",
@@ -70,8 +70,8 @@
     },
     {
       "path": "agent/timing-eco-agent",
-      "source_commit": "fb956e3837f161f18a3da3f7106cf2c6b5980eee",
-      "source_tree": "458e41c935a7c1f4d1f2a3eda57821d60a215aa9",
+      "source_commit": "4015c574b0d1165b8e52c74e87998584dd072e51",
+      "source_tree": "e11304f6c159b31c84ae0a7c29d485bde60b34a7",
       "url": "https://github.com/CODA-Team/ChipEvolve.git",
       "branch": "modules/timing-eco-agent",
       "upstream_url": "https://github.com/ASU-VDA-Lab/TimingECOAgent.git",

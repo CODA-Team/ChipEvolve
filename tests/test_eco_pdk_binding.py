@@ -115,6 +115,7 @@ def test_flat_common_pdk_prepares_native_layout_and_preserves_bound_rc(
         deployment.value["professional"]["eco"]["session_memory_gib"] = memory_gib
     if drt_every_iter is not None:
         deployment.value["professional"]["eco"]["drt_every_iter"] = drt_every_iter
+        deployment.value["professional"]["eco"]["path_group"] = "reg2out"
     deployment.value["designs"]["any-design"] = {
         "libraries": [{"path": str(library)}],
         "top": "unit",
@@ -171,6 +172,9 @@ def test_flat_common_pdk_prepares_native_layout_and_preserves_bound_rc(
     assert profile["cpu_cores"] == threads
     assert profile["environment"]["OMP_NUM_THREADS"] == str(threads)
     assert profile["environment"]["TIMINGECO_CODEX_BIN"] == "/test/codex"
+    assert profile["environment"]["TIMINGECO_PATH_GROUP"] == (
+        "all" if drt_every_iter is None else "reg2out"
+    )
     assert profile["environment"]["DRT_EVERY_ITER"] == (
         "0" if drt_every_iter is False else "1"
     )
