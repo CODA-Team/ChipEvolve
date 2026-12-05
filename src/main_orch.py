@@ -1110,10 +1110,14 @@ def make_report_cmd(report_file: str, endpoint_count: int = TOP_PATHS) -> str:
     # -group_count gives us N distinct worst endpoints; -endpoint_path_count 1
     # returns one path per endpoint. That avoids the common degenerate case
     # where the top-N are all the same endpoint.
+    path_group = _os.environ.get("TIMINGECO_PATH_GROUP", "reg2reg")
+    path_group_option = (
+        f"-path_group {path_group} " if path_group and path_group.lower() != "all" else ""
+    )
     return (
         "report_checks "
         "-slack_max 0 -fields {slew input_pins cap fanout net} "
-        "-path_group reg2reg "
+        f"{path_group_option}"
         f"-group_path_count {endpoint_count} -endpoint_path_count 1 "
         f"> {report_file}"
     )
