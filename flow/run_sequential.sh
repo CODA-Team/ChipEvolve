@@ -76,15 +76,8 @@ setup_base_files() {
 
 # Get clock period from SDC file
 get_base_clock_period() {
-    local sdc_file
-    if [[ "$PLATFORM" == "asap7" && "$DESIGN" == "jpeg" ]]; then
-        sdc_file="${DESIGN_DIR}/jpeg_encoder15_7nm.sdc"
-    else
-        sdc_file="${DESIGN_DIR}/constraint.sdc"
-    fi
-
-    if [[ -f "$sdc_file" ]]; then
-        grep "set clk_period" "$sdc_file" | awk '{print $3}' | head -1
+    if [[ -f "$BASE_SDC" ]]; then
+        grep "set clk_period" "$BASE_SDC" | awk '{print $3}' | head -1
     else
         echo "0"
     fi
@@ -240,13 +233,6 @@ generate_config_files() {
         rm -f "${DESIGN_DIR}"/jpeg_encoder15_7nm_[0-9]*.sdc 2>/dev/null || true
     fi
 
-    # Base SDC file
-    if [[ "$PLATFORM" == "asap7" && "$DESIGN" == "jpeg" ]]; then
-        local base_sdc="${DESIGN_DIR}/jpeg_encoder15_7nm.sdc"
-    else
-        local base_sdc="${DESIGN_DIR}/constraint.sdc"
-    fi
-
     # NOTE: positional read — field order MUST match the 10-D upstream CSV.
     local i=1
     tail -n +2 "$CSV_FILE" | while IFS=',' read -r synth_flatten core_util gp_pad dp_pad enable_dpo lb_addon tns_percent floorplan_pin_adjust floorplan_above_adjust clk_period; do
@@ -305,7 +291,7 @@ export SDC_FILE = ${new_sdc}
 CONFIGEOF
 
         # Create per-run SDC content with modified clock period
-        cp "$base_sdc" "$new_sdc"
+        cp "$BASE_SDC" "$new_sdc"
         # Rewrite atomically without relying on GNU/BSD-specific sed -i syntax.
         awk -v period="$clk_period" '
             BEGIN { print "set clk_period " period }
@@ -326,6 +312,13 @@ CONFIGEOF
 
 # Main execution
 setup_base_files
+
+BASE_SDC="${DESIGN_DIR}/constraint.sdc"
+if [[ -f "${DRP_SDC_TEMPLATE:-}" ]]; then
+    BASE_SDC="$DRP_SDC_TEMPLATE"
+elif [[ ! -f "$BASE_SDC" && "$PLATFORM" == "asap7" && "$DESIGN" == "jpeg" ]]; then
+    BASE_SDC="${DESIGN_DIR}/jpeg_encoder15_7nm.sdc"
+fi
 
 if [[ "$ITERATION" -eq 1 ]]; then
     # First iteration: generate random parameters

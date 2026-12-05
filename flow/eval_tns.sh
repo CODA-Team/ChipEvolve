@@ -34,7 +34,8 @@ esac
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PLATFORM_DIR="${SCRIPT_DIR}/platforms/${platform}"
-CP0_FILE="${SCRIPT_DIR}/designs/${platform}/${design}/cp0.txt"
+DESIGN_DIR="${SCRIPT_DIR}/designs/${platform}/${design}"
+CP0_FILE="${DESIGN_DIR}/cp0.txt"
 
 # Hardcoded CP_0 discount factor
 CP0_FACTOR=0.9
@@ -88,11 +89,12 @@ case "$platform" in
 esac
 export LIB_FILES
 
-# --- Determine base SDC file (used as template for CP_0 SDC) ---
-if [[ "$platform" == "asap7" && "$design" == "jpeg" ]]; then
-    BASE_SDC="${SCRIPT_DIR}/designs/${platform}/${design}/jpeg_encoder15_7nm.sdc"
-else
-    BASE_SDC="${SCRIPT_DIR}/designs/${platform}/${design}/constraint.sdc"
+# --- Determine the base SDC for the CP_0 clock port ---
+BASE_SDC="${DESIGN_DIR}/constraint.sdc"
+if [[ -f "${DRP_SDC_TEMPLATE:-}" ]]; then
+    BASE_SDC="$DRP_SDC_TEMPLATE"
+elif [[ ! -f "$BASE_SDC" && "$platform" == "asap7" && "$design" == "jpeg" ]]; then
+    BASE_SDC="${DESIGN_DIR}/jpeg_encoder15_7nm.sdc"
 fi
 
 # --- Number of tasks: baseline is run_1 (occupies a slot), so always N runs. ---
@@ -147,7 +149,14 @@ fi
 # a propagated clock that conflicts with read_sdc).
 # ============================================================
 case "$design" in
-    aes|jpeg)  clk_port_name="clk" ;;
+    aes)   clk_port_name="clk" ;;
+    jpeg)
+        clk_port_name="clk"
+        if [[ -f "$BASE_SDC" ]]; then
+            clk_port_name=$(awk '$1 == "set" && $2 == "clk_port_name" {print $3; exit}' "$BASE_SDC")
+            clk_port_name=${clk_port_name:-clk}
+        fi
+        ;;
     ibex)      clk_port_name="clk_i" ;;
     swerv_wrapper)  clk_port_name="clk" ;; 
     *)

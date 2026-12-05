@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import shlex
+import sys
 import time
 from pathlib import Path
 
@@ -54,7 +55,8 @@ def main():
     candidate_id, donor = candidate_binding(flow, campaign, iteration, args.slot, args.stage)
     client = KernelClient(settings['kernel_url'], timeout=60)
     executor = PlatformExecution(client, flow, settings['state_root'], settings['profile_path'],
-                                 campaign, settings['threads'], settings['timeout_seconds'],
+                                 campaign, settings['threads'],
+                                 settings.get('stage_timeout_seconds', settings['timeout_seconds']),
                                  resources=settings.get('stage_resources', {}).get(
                                      args.stage, settings.get('resources')))
     evaluation = None
@@ -73,8 +75,11 @@ def main():
                               donor_slot=None if args.stage == 'place' else donor)
     if evaluation is not None:
         remaining = max(1, settings.get('deadline_epoch', time.time() + settings['timeout_seconds']) - time.time())
-        publish_feedback(client, settings['state_root'], settings['data_url'], record,
-                         wait_timeout_seconds=remaining)
+        try:
+            publish_feedback(client, settings['state_root'], settings['data_url'], record,
+                             wait_timeout_seconds=remaining)
+        except Exception as exc:
+            print(f'[platform_feedback] warning: {exc}', file=sys.stderr)
     print(json.dumps({'stage': args.stage, 'run_id': record['run_id'],
                       'candidate_id': candidate_id, 'status': record['status']}))
 

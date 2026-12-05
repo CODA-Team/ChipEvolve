@@ -10,7 +10,7 @@ import platform_leaf
 
 @pytest.mark.parametrize("stage", ["place", "cts", "route_finish", "eval_final"])
 @pytest.mark.parametrize("overrides", [False, True])
-def test_leaf_selects_only_its_explicit_stage_reservation(tmp_path, stage, overrides):
+def test_leaf_stage_settings_and_cp0_outcome(tmp_path, stage, overrides, capsys):
     default = {"memory_bytes": 12 << 30, "processes": 2048}
     placement = {"memory_bytes": 8 << 30, "processes": 2048}
     settings = {
@@ -23,6 +23,7 @@ def test_leaf_selects_only_its_explicit_stage_reservation(tmp_path, stage, overr
         "resources": default,
     }
     if overrides:
+        settings["stage_timeout_seconds"] = 1200
         settings["stage_resources"] = {"place": placement, "cts": placement}
     original = json.loads(json.dumps(settings))
     path = tmp_path / "platform.json"
@@ -54,7 +55,9 @@ def test_leaf_selects_only_its_explicit_stage_reservation(tmp_path, stage, overr
             },
         ),
         patch.object(platform_leaf, "KernelClient"),
-        patch.object(platform_leaf, "publish_feedback"),
+        patch.object(
+            platform_leaf, "publish_feedback", side_effect=OSError("DF unavailable")
+        ) as publish,
         patch.object(platform_leaf, "PlatformExecution") as executor,
     ):
         executor.return_value.execute.return_value = {
@@ -64,9 +67,23 @@ def test_leaf_selects_only_its_explicit_stage_reservation(tmp_path, stage, overr
         platform_leaf.main()
     expected = placement if overrides and stage in {"place", "cts"} else default
     assert executor.call_args.kwargs["resources"] == expected
-    assert executor.call_args.args[4:] == ("original-campaign", 8, 72000)
+    timeout = 1200 if overrides else 72000
+    assert executor.call_args.args[4:] == ("original-campaign", 8, timeout)
     task = executor.return_value.execute.call_args.kwargs
     assert task["iteration"] == 2 and task["slot"] == 3
     assert task["candidate_id"] == "candidate-3" and task["stage"] == stage
     assert task["donor_slot"] == (None if stage == "place" else 7)
     assert json.loads(path.read_text()) == original
+    output = capsys.readouterr()
+    assert json.loads(output.out) == {
+        "stage": stage,
+        "run_id": "run-same",
+        "candidate_id": "candidate-3",
+        "status": "succeeded",
+    }
+    if stage == "eval_final":
+        publish.assert_called_once()
+        assert output.err == "[platform_feedback] warning: DF unavailable\n"
+    else:
+        publish.assert_not_called()
+        assert not output.err

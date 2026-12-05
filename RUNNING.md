@@ -101,9 +101,15 @@ The optional `DRP_EXECUTION_BACKEND=platform` mode sends native physical stages
 and fixed-CP0 evaluations through the public Execution Foundation client. Install
 the published client/contracts wheels with `requirements/requirements-platform.txt`.
 Set `DRP_PLATFORM_CONFIG` to a runtime JSON file containing `kernel_url`,
-`state_root`, `profile_path`, `data_url`, `threads`, and `timeout_seconds`. The profile uses the
-same frozen native flow/tool bindings as the stage adapter; runtime state belongs
-outside the source checkout.
+`state_root`, `profile_path`, `data_url`, `threads`, and `timeout_seconds`.
+`stage_timeout_seconds`, when supplied, sets the EF leaf task timeout. Otherwise
+the leaf uses `timeout_seconds`. Runtime state belongs outside the source checkout.
+The profile uses the same frozen native flow/tool bindings as the stage adapter.
+
+For ASAP7 JPEG, candidate generation and CP0 evaluation use an existing
+`DRP_SDC_TEMPLATE` file first, then the design's `constraint.sdc`, then the
+bundled `jpeg_encoder15_7nm.sdc`. The template supplies the initial candidate
+clock period and the port on which CP0 evaluation creates its fixed clock.
 
 A2 retains its stage barriers, proposals, ranking and DRP clones. Each leaf binds
 the current candidate identity and actual native donor to registered ODB/SDC bytes.
@@ -125,8 +131,11 @@ second paid call or double-count its tokens. A killed call with no durable respo
 retains unknown usage and the native failure/fallback behavior; it is never counted
 as zero tokens. An active controller/publisher blocks duplicate recovery.
 
-Every actual fixed-CP0 evaluation is exported by the existing ORFS metadata adapter
-and imported over DF HTTP, preserving physical/evaluation/metadata provenance.
+The leaf publishes fixed-CP0 feedback through the existing ORFS metadata adapter
+and DF HTTP, preserving physical, evaluation and metadata provenance. If publishing
+fails after EF completes CP0, the leaf writes a warning to stderr and returns the
+successful evaluation. Regression checks cover that boundary and JPEG template
+selection.
 `DRP_ACCEPTANCE_*_GATE` variables are opt-in fault-injection gates for acceptance
 only, after real submission, model response or phase commit. Production commands
 leave them unset. Complete campaign recovery still requires a real interrupted
