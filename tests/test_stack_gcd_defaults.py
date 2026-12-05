@@ -2,13 +2,14 @@
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from admin.release import stack
-from admin.release import gcd_flow
+from admin.release import gcd_flow, stack
 from chip_evolve.core.toolchain import layout_paths
 
 
@@ -31,6 +32,56 @@ def test_stack_passes_the_configured_worker_limit_to_ef(
         config["workers"] = workers
     command = stack.commands(config)["execution"]
     assert command[command.index("--worker-concurrency") + 1] == str(expected)
+
+
+@pytest.mark.parametrize("explicit_lock", [False, True], ids=["default", "explicit"])
+def test_stack_passes_activity_lock_only_when_explicit(
+    tmp_path, monkeypatch, explicit_lock
+):
+    image = tmp_path / "toolchain.sif"
+    image.touch()
+    toolkit_python = tmp_path / "toolkits/.venv/bin/python"
+    toolkit_python.parent.mkdir(parents=True)
+    toolkit_python.touch()
+    config_path = tmp_path / "stack.json"
+    lock = tmp_path / "locks/../shared.lock"
+    argv = [
+        "stack.py",
+        "init",
+        "--config",
+        str(config_path),
+        "--workspace",
+        str(tmp_path),
+        "--image",
+        str(image),
+        "--cpu-cores",
+        "4",
+        "--memory-gib",
+        "8",
+    ]
+    if explicit_lock:
+        argv += ["--activity-lock", str(lock)]
+    monkeypatch.setattr(sys, "argv", argv)
+    stack.main()
+    config = stack.configuration(config_path)
+    if explicit_lock:
+        assert config["activity_lock"] == str(lock.resolve())
+    else:
+        assert "activity_lock" not in config
+
+    configure = Mock()
+    monkeypatch.setattr(stack.subprocess, "run", configure)
+    monkeypatch.setattr(stack.socket, "socket", MagicMock())
+    monkeypatch.setattr(stack, "profile_api", Mock())
+    monkeypatch.setattr(stack, "commands", lambda _: {})
+    monkeypatch.setattr(stack, "status", lambda _: {})
+    assert stack.start(config)["started"]
+    configure.assert_called_once()
+    command = configure.call_args.args[0]
+    if explicit_lock:
+        assert command[command.index("--activity-lock") + 1] == str(lock.resolve())
+    else:
+        assert "--activity-lock" not in command
 
 
 def prepared_stack(tmp_path, monkeypatch):

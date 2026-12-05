@@ -363,7 +363,7 @@ def bind_runtime_profile(workspace: Path, stack_config: dict[str, Any]) -> FileR
             "--image",
             str(image.path),
         ]
-        if "activity_lock" in stack_config:
+        if stack_config.get("activity_lock"):
             configure += ["--activity-lock", stack_config["activity_lock"]]
         subprocess.run(
             configure, check=True, capture_output=True, text=True, cwd="/tmp"

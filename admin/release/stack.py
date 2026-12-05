@@ -99,9 +99,11 @@ def stack_resources(config):
 
 def configuration(path, *, capacity=True):
     value = json.loads(path.read_text())
-    for name in ("workspace", "state_root", "orfs_image", "activity_lock"):
+    for name in ("workspace", "state_root", "orfs_image"):
         if not Path(value[name]).is_absolute():
             raise ValueError(name + " must be absolute")
+    if value.get("activity_lock") and not Path(value["activity_lock"]).is_absolute():
+        raise ValueError("activity_lock must be absolute")
     ports = [value["kernel_port"], value["data_port"]]
     if len(set(ports)) != 2 or any(
         not isinstance(port, int) or not 1024 <= port <= 65535 for port in ports
@@ -304,9 +306,9 @@ def start(config):
         str(state / "plugins"),
         "--image",
         config["orfs_image"],
-        "--activity-lock",
-        config["activity_lock"],
     ]
+    if config.get("activity_lock"):
+        configure += ["--activity-lock", config["activity_lock"]]
     with (state / "configure.log").open("a") as stream:
         subprocess.run(
             configure,
@@ -583,13 +585,10 @@ def main():
             "cpu_cores": args.cpu_cores,
             "memory_gib": args.memory_gib,
             "workers": workers,
-            "activity_lock": str(
-                args.activity_lock.resolve()
-                if args.activity_lock
-                else root / "var/eda-activity.lock"
-            ),
             "toolchain_config": str(toolchain_path),
         }
+        if args.activity_lock is not None:
+            value["activity_lock"] = str(args.activity_lock.resolve())
         args.config.parent.mkdir(parents=True, exist_ok=True)
         write(args.config, value)
         configuration(args.config)

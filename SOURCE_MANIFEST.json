@@ -8,15 +8,15 @@
   "modules": [
     {
       "path": "execution-foundation",
-      "source_commit": "4c16b7b9b5c743f4ec493d5701517db0705aa297",
-      "source_tree": "0212cb70ad5a95fc20f2c4fecc82a9612fd779b4",
+      "source_commit": "ee10c754b50c19240e5cf330343337cf32afcd17",
+      "source_tree": "9cbe2cd5016166c08f0ca14484d1c52b868b5b39",
       "url": "https://github.com/CODA-Team/ChipEvolve.git",
       "branch": "modules/execution-foundation"
     },
     {
       "path": "data-foundation",
-      "source_commit": "d3a5079011ac125d1d4615e014422fbddc3e6098",
-      "source_tree": "5c3b3fb6f3aeedbdf9f435850fe00aff83328a89",
+      "source_commit": "3d6cf301df81db998251490399018254e41f3361",
+      "source_tree": "a1b1ce724433cab697db467ec488d45663949b96",
       "url": "https://github.com/CODA-Team/ChipEvolve.git",
       "branch": "modules/data-foundation"
     },
@@ -36,8 +36,8 @@
     },
     {
       "path": "toolkits",
-      "source_commit": "a92e1c8f901c0669322efb8398a789901961cc77",
-      "source_tree": "7aa8195eb40655b385bce6a307a5501ae7669f49",
+      "source_commit": "a2566a71724850177679d8aef6d56cf2ed262567",
+      "source_tree": "702cbfafea220be0083e3277230b3bb85674c070",
       "url": "https://github.com/CODA-Team/ChipEvolve.git",
       "branch": "modules/toolkits"
     },
