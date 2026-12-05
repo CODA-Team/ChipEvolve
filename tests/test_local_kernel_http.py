@@ -1,5 +1,6 @@
 """Single-machine HTTP surface preserves lifecycle and evidence, without accounts."""
 
+import base64
 import hashlib
 import http.client
 import json
@@ -12,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from openroad_platform_client import KernelClient, KernelError
+from openroad_platform_client import KernelClient, KernelError, LocalFirstKernelClient
 from openroad_platform_gateway import Response, Router, build_router, make_handler
 from openroad_platform_gateway.bootstrap import KernelPaths, build_kernel
 from openroad_platform_gateway.router import LocalHTTPServer
@@ -153,6 +154,46 @@ def test_http_runs_progress_resources_artifacts_and_durable_store(local, tmp_pat
     assert (
         client.runs(design_id="chip", status="succeeded")[0]["run_id"] == run["run_id"]
     )
+
+
+@pytest.mark.parametrize("locator_fails", [True, False], ids=["error", "missing-path"])
+def test_local_first_client_downloads_when_locator_cannot_be_used(
+    tmp_path, monkeypatch, locator_fails
+):
+    client = LocalFirstKernelClient("http://127.0.0.1:19700")
+    body = b"artifact bytes"
+    digest = hashlib.sha256(body).hexdigest()
+    route = "/kernel/runs/run/artifacts/artifact"
+    offsets = []
+
+    def call(method, path, *, query=None):
+        assert method == "GET"
+        if path == route + "/locator":
+            if locator_fails:
+                raise KernelError("locator unavailable", status=404)
+            return {"locator": {"path": str(tmp_path / "missing"),
+                                "size_bytes": len(body), "sha256": digest}}
+        assert path == route + "/chunk"
+        offset = query["offset"]
+        assert query["max_bytes"] == 8
+        offsets.append(offset)
+        return {
+            "data_base64": base64.b64encode(body[offset:offset + 8]).decode(),
+            "sha256": digest,
+            "truncated": offset + 8 < len(body),
+        }
+
+    monkeypatch.setattr(client, "_call", call)
+    destination = tmp_path / "downloaded"
+    result = client.download_artifact_to("run", "artifact", str(destination), chunk_size=8)
+    assert offsets == [0, 8]
+    assert destination.read_bytes() == body
+    assert result == {
+        "path": str(destination),
+        "size_bytes": len(body),
+        "sha256": digest,
+        "source": "download",
+    }
 
 
 @pytest.mark.parametrize("local", [False], indirect=True)

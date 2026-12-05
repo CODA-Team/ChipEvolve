@@ -752,6 +752,24 @@ def test_a_lost_attempt_cannot_be_finished_again(store: RuntimeStore):
         store.finish_attempt(attempt.attempt_id, AttemptStatus.SUCCEEDED)
 
 
+@pytest.mark.parametrize("status", [AttemptStatus.SUCCEEDED, AttemptStatus.FAILED])
+def test_finish_attempt_records_only_successful_attempts(store, tmp_path, status):
+    run = submit(store)
+    stage = store.list_stages(run.run_id)[0]
+    attempt = store.start_attempt(
+        stage.stage_run_id, worker_id="w1", workspace=tmp_path, lease_seconds=30
+    )
+
+    store.finish_attempt(attempt.attempt_id, status)
+
+    row = store._connection.execute(
+        "SELECT successful_attempt_id FROM runtime_stage_runs WHERE stage_run_id = ?",
+        (stage.stage_run_id,),
+    ).fetchone()
+    expected = attempt.attempt_id if status == AttemptStatus.SUCCEEDED else None
+    assert row["successful_attempt_id"] == expected
+
+
 def test_a_retry_gets_a_fresh_attempt_number(store: RuntimeStore):
     run = submit(store)
     stage = store.list_stages(run.run_id)[0]

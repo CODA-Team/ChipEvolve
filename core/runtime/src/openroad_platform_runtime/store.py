@@ -782,9 +782,10 @@ class RuntimeStore:
                         attempt_id,
                     ),
                 )
+                if status == AttemptStatus.SUCCEEDED:
+                    self._connection.execute("UPDATE runtime_stage_runs SET successful_attempt_id = ? WHERE stage_run_id = ?", (attempt_id, row["stage_run_id"]))
                 self._connection.execute(
-                    "DELETE FROM runtime_resource_reservations WHERE attempt_id = ?",
-                    (attempt_id,),
+                    "DELETE FROM runtime_resource_reservations WHERE attempt_id = ?", (attempt_id,),
                 )
                 self._connection.execute("COMMIT")
             except Exception:

@@ -294,8 +294,8 @@ class KernelClient:
             return {"path": destination, "size_bytes": size_bytes,
                     "sha256": digest, "source": "local"}
         return {
-            **self.download_artifact_to(run_id, artifact_id, destination,
-                                        chunk_size=chunk_size),
+            **KernelClient.download_artifact_to(
+                self, run_id, artifact_id, destination, chunk_size=chunk_size),
             "source": "download",
         }
 
