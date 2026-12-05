@@ -140,17 +140,21 @@ class Handler(BaseHTTPRequestHandler):
         except KernelError as exc:
             self._send(exc.status or 502,
                        error_envelope(parsed.path, "unavailable", str(exc)))
+        except Exception as exc:  # noqa: BLE001
+            self._send(500, error_envelope(parsed.path, "unavailable",
+                                           f"{type(exc).__name__}: {exc}"))
 
     def do_POST(self) -> None:  # noqa: N802
+        parsed_path = urllib.parse.urlparse(self.path).path
         try:
-            if self.store.read_only and self.path != '/query':
-                self._send(403, error_envelope(self.path, 'unavailable', 'database is explicitly read-only'))
+            if self.store.read_only and parsed_path != '/query':
+                self._send(403, error_envelope(parsed_path, 'unavailable', 'database is explicitly read-only'))
                 return
-            parts = [urllib.parse.unquote(item) for item in self.path.split('/') if item]
+            parts = [urllib.parse.unquote(item) for item in parsed_path.split('/') if item]
             if len(parts) == 4 and parts[0] == 'snapshots' and parts[2] == 'analyses':
                 with self.request_lock:
                     payload = self._execute_analysis(parts[1], parts[3], self._read_body())
-                self._send(200, envelope(self.path, {}, payload))
+                self._send(200, envelope(parsed_path, {}, payload))
                 return
             if len(parts) == 3 and parts[0] == 'timing-queries' and parts[2] == 'import':
                 if self.execution_client is None:
@@ -162,7 +166,7 @@ class Handler(BaseHTTPRequestHandler):
                     payload = timing_query_status(self.store, self.execution_client, parts[1])
                 self._send(200, _timing_query_outcome(self.store, payload))
                 return
-            if self.path == '/imports/ready':
+            if parsed_path == '/imports/ready':
                 if self.execution_client is None:
                     raise KernelUnavailable('execution service is not configured')
                 body = self._read_body()
@@ -190,14 +194,14 @@ class Handler(BaseHTTPRequestHandler):
                 payload["name_check"] = _name_check(self.store, parts[1], query)
                 self._send(202, payload)
                 return
-            if self.path == "/query":
+            if parsed_path == "/query":
                 body = self._read_body()
                 with (self.read_pool.connection() if self.read_pool is not None
                       else nullcontext(self.store)) as store:
                     result = read_batch(body, lambda path, query: self._get(path, query, store))
                 self._send(200, result)
                 return
-            if self.path == "/snapshots/from-run":
+            if parsed_path == "/snapshots/from-run":
                 payload = self._read_body()
                 run_id = payload.get("run_id")
                 artifact_id = payload.get("artifact_id")
@@ -209,12 +213,14 @@ class Handler(BaseHTTPRequestHandler):
                     result = import_bundle(self.store, self.execution_client, run_id, artifact_id)
                 self._send(201, result)
                 return
-            if self.path != "/snapshots":
-                self._send(404, {"error": "not found"})
+            if parsed_path != "/snapshots":
+                self._send(404, error_envelope(parsed_path, "not_found", "not found"))
                 return
-            self._send(201, self.store.register(self._read_body()))
+            with self.request_lock:
+                result = self.store.register(self._read_body())
+            self._send(201, result)
         except KeyError as exc:
-            self._send(404, error_envelope(self.path, "not_found", str(exc)))
+            self._send(404, error_envelope(parsed_path, "not_found", str(exc)))
         except (ValueError, ContractError) as exc:
             self._send(400, {"error": str(exc)})
         except KernelUnavailable as exc:
@@ -225,7 +231,7 @@ class Handler(BaseHTTPRequestHandler):
             # An unexpected bug used to close the socket with no response at all,
             # which a caller cannot distinguish from a dead service.  Answer with
             # the error instead, and let the log keep the traceback.
-            self._send(500, error_envelope(self.path, "unavailable",
+            self._send(500, error_envelope(parsed_path, "unavailable",
                                            f"{type(exc).__name__}: {exc}"))
 
     def _get(self, path: str, query: dict[str, str],

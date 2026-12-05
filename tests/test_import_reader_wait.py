@@ -1,4 +1,4 @@
-"""A receipt reader survives a real import commit longer than SQLite's default."""
+"""A receipt reader survives an exclusive lock on a rollback-journal store."""
 
 import concurrent.futures
 import sqlite3
@@ -13,6 +13,8 @@ from openroad_app_data_foundation.repository import DataStore
 def test_pooled_receipt_reader_waits_for_writer_without_losing_response(tmp_path, size):
     path = tmp_path / "snapshots.sqlite"
     store = DataStore(path)
+    # Exercise the lock wait required by older stores served in read-only mode.
+    store.connection.execute("PRAGMA journal_mode = DELETE")
     pool = ReadPool(path, size=size)
     try:
         with pool.connection() as reader:

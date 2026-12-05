@@ -3,7 +3,8 @@ from copy import deepcopy
 
 import pytest
 
-from openroad_app_data_foundation.engineering import path_engineering
+from openroad_app_data_foundation.engineering import path_engineering, timing_overview
+from openroad_app_data_foundation.identity import is_query_snapshot
 from openroad_app_data_foundation.repository import DataStore
 from openroad_app_data_foundation.timing_facts import timing_fact_snapshot
 from openroad_app_data_foundation.timing_queries import submit_timing_query
@@ -30,6 +31,41 @@ def test_second_supplemental_query_joins_complete_original_geometry_and_nets(tmp
         assert result['instance_names'] == ['u'] and result['net_names'] == ['signal']
         assert result['association_coverage']['status'] == 'complete'
         assert result['instance_bbox_union_um'] == {'x_min': 0, 'y_min': 0, 'x_max': .005, 'y_max': .01}
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(('physical_digests', 'expected_source', 'coverage'), [
+    pytest.param(['a'], 'opendb-0', 'complete', id='matching-odb'),
+    pytest.param(['b'], 'opensta', 'partial', id='different-odb'),
+    pytest.param(['a', 'a'], 'opensta', 'partial', id='ambiguous-odb'),
+])
+def test_standalone_opensta_resolves_only_unique_flow_facts(tmp_path, physical_digests,
+                                                         expected_source, coverage):
+    physical, timing = query_pair()
+    physical['coverage'] = {'source': 'opendb'}
+    physical['timing_paths'] = physical['timing_points'] = []
+    timing['snapshot'].update(snapshot_id='opensta', stage='timing')
+    timing['coverage'] = {'source': 'opensta'}
+    timing['run_summary'] = {}
+    store = DataStore(tmp_path / 'split.sqlite')
+    try:
+        store.register(timing)
+        opensta = store.snapshot('opensta')
+        assert opensta['record_counts']['entities'] == 0
+        assert not is_query_snapshot(opensta)
+        query = deepcopy(physical)
+        query['snapshot']['snapshot_id'] = 'opendb-query-0123456789ab'
+        store.register(query)
+        for index, digest in enumerate(physical_digests):
+            physical['snapshot']['snapshot_id'] = f'opendb-{index}'
+            physical['snapshot']['source_artifacts'][0]['sha256'] = digest * 64
+            store.register(physical)
+
+        for result in (path_engineering(store, 'opensta', 'p', {}),
+                       timing_overview(store, 'opensta', {})):
+            assert result['object_facts_source']['snapshot']['snapshot_id'] == expected_source
+            assert result['association_coverage']['status'] == coverage
     finally:
         store.close()
 

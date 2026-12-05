@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import threading
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from openroad_platform_contracts import (
     ContractError,
@@ -50,6 +52,11 @@ RECORD_TYPES = (
     "stages", "entities", "observations", "relations", "timing_paths",
     "timing_points", "physical_context",
 )
+
+_SNAPSHOT_CACHE_MAX = 256
+_COUNT_CACHE_MAX = 2048
+_CacheKey = TypeVar('_CacheKey')
+_CacheValue = TypeVar('_CacheValue')
 
 
 class _MaterialisedCursor:
@@ -155,14 +162,13 @@ class DataStore:
             target = Path(path).expanduser().resolve().as_uri() + "?mode=ro"
         else:
             target = str(path)
+        cache_kib = abs(int(os.environ.get('DF_SQLITE_CACHE_KIB') or '65536'))
         connection = sqlite3.connect(target, check_same_thread=False, uri=True)
         if not read_only:
-            # The default is 5 s.  With several read-only services on the same file
-            # under a rollback journal, a writer's COMMIT can wait longer than that
-            # and fail - which is how an import lost its fragment payloads.  Waiting
-            # for the readers is the correct behaviour; the alternative is a
-            # half-written snapshot.
+            # Allow time for writer contention and checkpoint locks on large stores.
             connection.execute("PRAGMA busy_timeout = 600000")
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.execute("PRAGMA journal_mode = WAL")
         self.connection = _LockedConnection(connection, self._lock)
         self.connection.row_factory = sqlite3.Row
         # A large design is tens of gigabytes, and the default page cache is 2 MiB:
@@ -172,17 +178,16 @@ class DataStore:
         # a read-only connection cannot take the write lock it wants, so under
         # concurrent readers it failed with "database is locked" and the service
         # dropped the connection instead of answering.
-        for pragma in ("PRAGMA cache_size = -262144",      # 256 MiB page cache
+        for pragma in (f"PRAGMA cache_size = {-cache_kib}",  # KiB, default 64 MiB
                        "PRAGMA mmap_size = 8589934592",     # let the kernel page it in
                        "PRAGMA temp_store = MEMORY"):
             self.connection.execute(pragma)
         #: A snapshot is immutable once registered, so its catalogue and artifact
-        #: list - the two things a record's evidence resolves against - are read
-        #: once per process instead of once per row.
-        self._snapshot_cache: dict[str, dict[str, Any]] = {}
+        #: list are reused when restoring record evidence.
+        self._snapshot_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
         #: Counts for an immutable snapshot cannot change; paging re-asked for the
         #: same one on every page.
-        self._count_cache: dict[tuple[Any, ...], int] = {}
+        self._count_cache: OrderedDict[tuple[Any, ...], int] = OrderedDict()
         if read_only:
             self._attach_archives()
             return
@@ -337,6 +342,12 @@ class DataStore:
         for reader in self._archive_readers.values():
             reader.close()
         self._archive_readers.clear()
+        if not self.read_only:
+            try:
+                # Checkpoint the writable database only, leaving archives untouched.
+                self.connection.execute("PRAGMA main.wal_checkpoint(TRUNCATE)")
+            except sqlite3.Error:
+                pass
         self.connection.close()
 
     def register(self, pack: Mapping[str, Any], *,
@@ -788,11 +799,27 @@ class DataStore:
             snapshot_id, [net_id, *[item["object_id"] for item in connected]])
         return result
 
+    def _cache_get(self, cache: OrderedDict[_CacheKey, _CacheValue],
+                   key: _CacheKey) -> _CacheValue | None:
+        with self._lock:
+            value = cache.get(key)
+            if value is not None:
+                cache.move_to_end(key)
+            return value
+
+    def _cache_put(self, cache: OrderedDict[_CacheKey, _CacheValue],
+                   key: _CacheKey, value: _CacheValue, max_size: int) -> None:
+        with self._lock:
+            cache[key] = value
+            cache.move_to_end(key)
+            if len(cache) > max_size:
+                cache.popitem(last=False)
+
     def _catalog_snapshot(self, snapshot_id: str) -> dict[str, Any]:
-        cached = self._snapshot_cache.get(snapshot_id)
+        cached = self._cache_get(self._snapshot_cache, snapshot_id)
         if cached is None:
             cached = self.snapshot(snapshot_id)
-            self._snapshot_cache[snapshot_id] = cached
+            self._cache_put(self._snapshot_cache, snapshot_id, cached, _SNAPSHOT_CACHE_MAX)
         return cached
 
     def _decode(self, payload: str, snapshot_id: str) -> dict[str, Any]:
@@ -872,7 +899,7 @@ class DataStore:
         if record_type not in RECORD_TYPES:
             raise KeyError(f"unsupported record type: {record_type}")
         cache_key = (snapshot_id, record_type, where, tuple(params))
-        cached = self._count_cache.get(cache_key)
+        cached = self._cache_get(self._count_cache, cache_key)
         if cached is not None:
             return cached
         query = ("SELECT COUNT(*) AS count FROM records "
@@ -883,7 +910,7 @@ class DataStore:
             values.extend(params)
         row = self.connection_for(snapshot_id).execute(query, values).fetchone()
         result = int(row["count"])
-        self._count_cache[cache_key] = result
+        self._cache_put(self._count_cache, cache_key, result, _COUNT_CACHE_MAX)
         return result
 
     def fetch_all(self, snapshot_id: str, record_type: str) -> list[dict[str, Any]]:

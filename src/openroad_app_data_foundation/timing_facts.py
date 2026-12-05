@@ -1,5 +1,5 @@
-"""Associate supplemental STA paths with the exact database they analysed."""
-from .identity import snapshot_identity
+"""Associate STA paths with facts from the exact database they analysed."""
+from .identity import is_query_snapshot, snapshot_identity
 
 
 def timing_fact_snapshot(store, snapshot):
@@ -20,6 +20,19 @@ def timing_fact_snapshot(store, snapshot):
         if len(digests) != 1 or digests != database_digests(parent):
             raise ValueError('timing query and parent must cite the same original database digest')
         snapshot = parent
+    if (snapshot.get('record_counts') or {}).get('entities', 0) == 0:
+        digests = database_digests(snapshot)
+        if len(digests) == 1:
+            matches = [cand for cand in store.snapshots()
+                       if cand['snapshot_id'] != snapshot['snapshot_id']
+                       and not is_query_snapshot(cand)
+                       and cand.get('design_id') == snapshot.get('design_id')
+                       and cand.get('revision_id') == snapshot.get('revision_id')
+                       and cand.get('run_id') == snapshot.get('run_id')
+                       and (cand.get('record_counts') or {}).get('entities', 0) > 0
+                       and database_digests(cand) == digests]
+            if len(matches) == 1:
+                return matches[0]
     return snapshot
 
 
