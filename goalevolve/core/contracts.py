@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass
 from typing import Any, Mapping
 
@@ -79,11 +80,7 @@ class GoalContract:
         missing: list[str] = []
         weighted = 0.0
         for spec in self.metrics:
-            raw = metrics.get(spec.name)
-            try:
-                value = None if raw is None else float(raw)
-            except (TypeError, ValueError):
-                value = None
+            value = _number(metrics.get(spec.name), spec.name)
             residual = spec.residual(value)
             residuals[spec.name] = residual
             if residual is None:
@@ -99,7 +96,7 @@ class GoalContract:
         for spec in self.metrics:
             if not spec.hard:
                 continue
-            residual = spec.residual(_number(metrics.get(spec.name)))
+            residual = spec.residual(_number(metrics.get(spec.name), spec.name))
             if residual is None:
                 violations.append(f"missing_hard_metric:{spec.name}")
             elif residual > 0:
@@ -128,11 +125,14 @@ class GoalContract:
         )
 
 
-def _number(value: Any) -> float | None:
+def _number(value: Any, name: str) -> float | None:
     try:
-        return None if value is None else float(value)
+        number = None if value is None else float(value)
     except (TypeError, ValueError):
         return None
+    if number is not None and not math.isfinite(number):
+        raise ValueError(f"Non-finite Goal metric: {name}")
+    return number
 
 
 def build_contract(

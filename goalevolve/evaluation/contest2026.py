@@ -4,6 +4,7 @@ import csv
 import difflib
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -366,6 +367,16 @@ def _read_metrics(path: Path) -> dict[str, float]:
     row = (named_rows or nonempty_rows or [None])[-1]
     if not row:
         raise ValueError(f"official metrics parser produced no row: {path}")
+
+    def number(name: str) -> float | None:
+        raw = row.get(name)
+        if raw in (None, ""):
+            return None
+        value = float(raw)
+        if not math.isfinite(value):
+            raise ValueError(f"Non-finite official metric {name}: {path}")
+        return value
+
     aliases = {
         "tns_abs_ns": "tns",
         "leakage_power_pw": "leakage_power",
@@ -373,29 +384,34 @@ def _read_metrics(path: Path) -> dict[str, float]:
     }
     metrics: dict[str, float] = {}
     for target, source in aliases.items():
-        raw = row.get(source)
-        if raw not in (None, ""):
-            metrics[target] = abs(float(raw)) if target == "tns_abs_ns" else float(raw)
+        value = number(source)
+        if value is not None:
+            metrics[target] = abs(value) if target == "tns_abs_ns" else value
     # The official parser preserves the Liberty banner unit (ASAP7 pW,
     # Nangate45 nW). Normalize both fields to the declared native pW metric.
     power_unit = (row.get("power_unit") or "pw").strip().lower()
     power_to_pw = {
         "w": 1e12, "mw": 1e9, "uw": 1e6, "nw": 1e3, "pw": 1.0, "fw": 1e-3
     }[power_unit]
-    if "leakage_power_pw" in metrics:
-        metrics["leakage_power_pw"] *= power_to_pw
     # QoR-gap power terms deliberately exclude wall-clock runtime.
-    total_power = row.get("total_power")
-    leakage_power = row.get("leakage_power")
-    if total_power not in (None, "") and leakage_power not in (None, ""):
-        metrics["dynamic_power_pw"] = (float(total_power) - float(leakage_power)) * power_to_pw
+    total_power = number("total_power")
+    if "leakage_power_pw" in metrics:
+        leakage_power = metrics["leakage_power_pw"]
+        metrics["leakage_power_pw"] = leakage_power * power_to_pw
+        if total_power is not None:
+            metrics["dynamic_power_pw"] = (total_power - leakage_power) * power_to_pw
     # The official parser reports a tool-only runtime when OpenROAD exposes
     # one; a valid completed flow may instead provide only flow_runtime.
     # Treat the latter as the same campaign metric rather than asking a
     # Student to edit C++ for a controller-side CSV omission.
-    runtime = row.get("tool_runtime") or row.get("flow_runtime")
-    if runtime not in (None, ""):
-        metrics["runtime_s"] = float(runtime)
+    runtime = number("tool_runtime")
+    if runtime is None:
+        runtime = number("flow_runtime")
+    if runtime is not None:
+        metrics["runtime_s"] = runtime
+    for name, value in metrics.items():
+        if not math.isfinite(value):
+            raise ValueError(f"Non-finite normalized metric {name}: {path}")
     return metrics
 
 
