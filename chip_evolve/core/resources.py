@@ -139,6 +139,29 @@ def resolve_budget(
     )
 
 
+def measurement_budget(design: Mapping[str, Any]) -> TaskBudget:
+    settings = design.get("measurement", {})
+    threads = settings.get("threads")
+    return resolve_budget(
+        "physical-facts",
+        cpu=threads,
+        threads=threads,
+        memory_gib=design.get("fact_execution", {}).get("memory_gib"),
+        seconds=settings.get("timeout_seconds"),
+    )
+
+
+def goal_prepare_budget(design: Mapping[str, Any]) -> TaskBudget:
+    settings = design.get("goal_prepare", {})
+    threads = settings.get("threads")
+    return resolve_budget(
+        "specialist-input",
+        cpu=threads,
+        threads=threads,
+        seconds=settings.get("timeout_seconds"),
+    )
+
+
 def require_capacity(budget: TaskBudget, capacity: CapacitySnapshot) -> None:
     positive(capacity.budget_cpu_cores, "capacity.cpu_cores")
     positive(capacity.budget_memory_bytes, "capacity.memory_bytes")
@@ -470,7 +493,9 @@ def specialist_budgets(
     design = deployment.design(request.design)
     facts = design.get("fact_execution", {})
     common = (
-        resolve_budget("specialist-input"),
+        goal_prepare_budget(design)
+        if request.capability == "goal"
+        else resolve_budget("specialist-input"),
         resolve_budget(
             "design-export",
             memory_gib=facts.get("memory_gib", preset("design-export")["memory_gib"]),

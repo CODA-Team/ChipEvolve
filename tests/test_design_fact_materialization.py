@@ -85,7 +85,9 @@ def publication(tmp_path, monkeypatch):
         imported.append((producer, artifact, snapshot, subject))
         return {"snapshot": {"snapshot_id": snapshot, "run_id": subject}}
 
-    monkeypatch.setattr("chip_evolve.facts.design_facts.import_snapshot", import_snapshot)
+    monkeypatch.setattr(
+        "chip_evolve.facts.design_facts.import_snapshot", import_snapshot
+    )
     batch = d.experiment("gcd", "batch")
     jobs = Jobs(d, "gcd", batch)
     return d, source, frame, jobs, kernel, imported
@@ -251,7 +253,8 @@ def test_validation_requires_selected_object_scope_without_changing_result(
 def test_flow_delivers_every_finished_candidate_and_original_constraints(
     tmp_path, monkeypatch, terminal_evidence
 ):
-    from chip_evolve.workflow import flow, flow_delivery as professional
+    from chip_evolve.workflow import flow
+    from chip_evolve.workflow import flow_delivery as professional
 
     d, source, _ = inputs(tmp_path)
     d.value["designs"]["gcd"].update(
@@ -337,6 +340,7 @@ def test_flow_delivers_every_finished_candidate_and_original_constraints(
 
     def publish(jobs, measured, **kwargs):
         modes.append(kwargs["modes"])
+        write(kwargs["result_path"], measured)
         return measured
 
     monkeypatch.setattr(Jobs, "materialize", materialize)

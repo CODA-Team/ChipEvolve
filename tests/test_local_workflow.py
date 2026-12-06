@@ -131,7 +131,8 @@ def test_recovery_collects_a_finished_goal_search(tmp_path, monkeypatch, promote
     write(operation / "execution.json", {"run": {"run_id": "native-producer"}})
     seen = []
 
-    def qualify(jobs, odb, producer, goal, model):
+    def qualify(jobs, odb, producer, goal, model, *, write_result):
+        assert not write_result
         seen.append((odb, producer, goal, model))
         return {"design_id": "gcd", "run_id": "measured"}
 
@@ -175,7 +176,8 @@ def test_recovery_keeps_native_verdict_and_failure_history(tmp_path, monkeypatch
     )
     seen = []
 
-    def qualify(jobs, selected, producer, goal, model):
+    def qualify(jobs, selected, producer, goal, model, *, write_result):
+        assert not write_result
         seen.append((selected.read_bytes(), producer))
         return {"run_id": "same-measurement", "design_id": "aes"}
 

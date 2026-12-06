@@ -54,9 +54,11 @@ from chip_evolve.core.contracts import (
     measurement_observations,
     verify_observed_conditions,
 )
+from chip_evolve.core.metrics import LOWER_BOUNDS, UPPER_BOUNDS
 from chip_evolve.core.selection import result_violations
 
 COLLECTION_SCHEMA = "chip-evolve.candidate-delivery.v1"
+_SUPPORTED_CONSTRAINT_KEYS = frozenset((*LOWER_BOUNDS, *UPPER_BOUNDS, "route_drc"))
 
 
 def freeze(value: object, path: str = "$") -> JSONValue:
@@ -233,6 +235,13 @@ def parse_metrics(value: JSONValue, path: str = "$.metrics") -> FinalMetrics:
 
 def parse_constraints(value: JSONValue) -> FinalConstraints:
     limits = object_at(value, "$.constraints")
+    unsupported = sorted(limits.keys() - _SUPPORTED_CONSTRAINT_KEYS)
+    if unsupported:
+        raise BusinessInputError(
+            "unsupported_constraint",
+            f"$.constraints.{unsupported[0]}",
+            "unsupported hard constraint",
+        )
 
     def numeric(key: str) -> float:
         return number(required(limits, key, "$.constraints"), "$.constraints." + key)
@@ -387,6 +396,8 @@ def parse_conditions(value: JSONValue) -> MeasurementConditions:
             "invalid_metric", "$.conditions.clock_period_ns", "positive clock required"
         )
     units = object_at(row["units"], "$.conditions.units") if "units" in row else None
+    model_path = "$.conditions.rcx_model"
+    rcx_model = object_at(row["rcx_model"], model_path) if "rcx_model" in row else None
     return MeasurementConditions(
         string("corner"),
         clock,
@@ -413,6 +424,14 @@ def parse_conditions(value: JSONValue) -> MeasurementConditions:
             }
         )
         if units is not None
+        else None,
+        MappingProxyType(
+            {
+                key: sha256(required(rcx_model, key, model_path), f"{model_path}.{key}")
+                for key in ("set_rc_sha256", "rcx_rules_sha256")
+            }
+        )
+        if rcx_model is not None
         else None,
     )
 

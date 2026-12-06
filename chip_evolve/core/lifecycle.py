@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from http.client import HTTPException
 from pathlib import Path
 from typing import Any
 
 from openroad_platform_client import KernelClient, KernelError, KernelUnavailable
 
-from chip_evolve.core.config import write
+from chip_evolve.core.config import business_lock, read, write
 
 TERMINAL = {"succeeded", "failed", "cancelled", "timed_out", "lost"}
 
@@ -20,6 +22,38 @@ class WorkPending(RuntimeError):
     def __init__(self, receipt: dict[str, Any]):
         self.receipt = receipt
         super().__init__(receipt["reason"])
+
+
+def record_pending_status(experiment: Path, error: WorkPending) -> None:
+    """Record a pending handoff while holding the experiment's business lock."""
+    status = experiment / "status.json"
+    if not error.receipt.get("evidence_only") and (
+        not status.exists() or read(status).get("status") != "succeeded"
+    ):
+        write(status, error.receipt)
+
+
+@contextmanager
+def experiment_transaction(experiment: Path) -> Iterator[None]:
+    """Own the status of a newly created experiment through dispatch."""
+    with business_lock(experiment):
+        try:
+            yield
+        except WorkPending as error:
+            record_pending_status(experiment, error)
+            raise
+        except Exception as error:
+            write(
+                experiment / "status.json",
+                {
+                    "status": "failed",
+                    "error_type": type(error).__name__,
+                    "detail": str(error),
+                },
+            )
+            raise
+        else:
+            write(experiment / "status.json", {"status": "succeeded"})
 
 
 def pending(path: Path, **value: Any) -> WorkPending:

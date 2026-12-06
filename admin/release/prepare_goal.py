@@ -1,6 +1,7 @@
-"""Prepare GoalEvolve's GCD source and deployment from the pinned public inputs."""
+"""Prepare GoalEvolve's source and PDK for a deployed design."""
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -8,9 +9,14 @@ import re
 import subprocess
 from pathlib import Path
 
-from native_toolchain import checkout, openroad_build_args
-from profile_bridge import invoke
-from stack import configuration, write
+if __package__:
+    from .native_toolchain import checkout, openroad_build_args
+    from .profile_bridge import invoke
+    from .stack import configuration, write
+else:
+    from native_toolchain import checkout, openroad_build_args
+    from profile_bridge import invoke
+    from stack import configuration, write
 
 
 def digest(path):
@@ -54,8 +60,7 @@ def prepare_source(module, destination, metadata):
     )
 
 
-def prepare_pdk(deployment, directory, *, layout):
-    library = Path(deployment["designs"]["gcd"]["libraries"][0]["path"])
+def prepare_pdk(deployment, design, directory, *, layout):
     (directory / "lib").mkdir(parents=True)
     runtime = deployment["runtime"]
     command = [
@@ -64,32 +69,59 @@ def prepare_pdk(deployment, directory, *, layout):
         "--cleanenv",
         "--no-home",
         runtime["image"],
-        "cat",
     ]
-    for name in (
-        "setRC.tcl",
-        "rcx_patterns.rules",
-        "LICENSE",
-        "README.md",
-        "lef/NangateOpenCellLibrary.tech.lef",
-        "lef/NangateOpenCellLibrary.macro.mod.lef",
-    ):
+    platform = design["platform"]
+    source = f"{layout['platforms_root']}/{platform}"
+    files = ["setRC.tcl", "rcx_patterns.rules"]
+    if platform == "nangate45":
+        files += [
+            "LICENSE",
+            "README.md",
+            "lef/NangateOpenCellLibrary.tech.lef",
+            "lef/NangateOpenCellLibrary.macro.mod.lef",
+        ]
+    else:
+        lefs = subprocess.check_output(
+            [
+                *command,
+                "find",
+                f"{source}/lef",
+                "-maxdepth",
+                "1",
+                "-type",
+                "f",
+                "-name",
+                "*.lef",
+                "-printf",
+                "lef/%f\n",
+            ],
+            text=True,
+        ).splitlines()
+        if not lefs:
+            raise ValueError(f"The {platform} platform has no LEF files")
+        files += sorted(lefs)
+    for name in files:
         target = directory / name
         target.parent.mkdir(exist_ok=True)
         with target.open("wb") as stream:
             subprocess.run(
-                [*command, layout["platforms_root"] + "/nangate45/" + name],
+                [*command, "cat", f"{source}/{name}"],
                 stdout=stream,
                 check=True,
             )
-    cells = sorted(
-        set(
-            re.findall(r"(?m)^\s*cell\s*\(\s*([A-Za-z0-9_]+)\s*\)", library.read_text())
-        )
-    )
+    cell = re.compile(r"^\s*cell\s*\(\s*([A-Za-z0-9_]+)\s*\)")
+    cells = set()
+    for row in design["libraries"]:
+        path = Path(row["path"])
+        with gzip.open(path, "rt") if path.suffix == ".gz" else path.open() as library:
+            for line in library:
+                if match := cell.match(line):
+                    cells.add(match[1])
     if not cells:
-        raise ValueError("The Nangate45 Liberty does not declare any cell masters")
-    (directory / "equivalent_cells.csv").write_text("\n".join(cells) + "\n")
+        raise ValueError(
+            f"The {platform} Liberty files do not declare any cell masters"
+        )
+    (directory / "equivalent_cells.csv").write_text("\n".join(sorted(cells)) + "\n")
 
 
 def main():
@@ -97,12 +129,18 @@ def main():
     parser.add_argument(
         "--config", type=Path, required=True, help="stack configuration from init"
     )
+    parser.add_argument("--design", default="gcd", help="design ID in the deployment")
     parser.add_argument("--build-memory-gib", type=int)
     args = parser.parse_args()
     stack = configuration(args.config)
     root = Path(stack["workspace"])
-    layout = invoke(root, "layout")
     state = Path(stack["state_root"])
+    deployment = json.loads((state / "local.json").read_text())
+    if args.design not in deployment["designs"]:
+        parser.error(f"Unknown deployment design {args.design!r}")
+    design = deployment["designs"][args.design]
+    platform = design["platform"]
+    layout = invoke(root, "layout")
     build_budget = invoke(
         root,
         "admit-build",
@@ -112,8 +150,11 @@ def main():
     args.build_memory_gib = build_budget["memory_bytes"] >> 30
     build_defaults = invoke(root, "preset", kind="code-build")
     analysis_defaults = invoke(root, "preset", kind="code-analysis")
-    physical_defaults = invoke(root, "preset", kind="gcd-code-physical")
-    deployment = json.loads((state / "local.json").read_text())
+    physical_defaults = invoke(
+        root,
+        "preset",
+        kind="gcd-code-physical" if args.design == "gcd" else "code-physical",
+    )
     module = root / "agent/goalevolve"
     python = module / ".venv/bin/python"
     if not python.is_file():
@@ -123,8 +164,8 @@ def main():
     output.mkdir(exist_ok=False)
     seed = output / "openroad"
     prepare_source(module, seed, metadata)
-    pdk = output / "nangate45"
-    prepare_pdk(deployment, pdk, layout=layout)
+    pdk = output / platform
+    prepare_pdk(deployment, design, pdk, layout=layout)
     cpu = build_budget["cpu_cores"]
     profile = {
         "source_seed": str(seed),
@@ -181,9 +222,9 @@ def main():
         "official_checker": str(module / "third_party/official_checker"),
         "physical_memory_gib": physical_defaults["memory_gib"],
     }
-    deployment["designs"]["gcd"].update(
-        signal_layers="metal2-metal10", clock_layers="metal4-metal10"
-    )
+    if platform == "nangate45":
+        design.setdefault("signal_layers", "metal2-metal10")
+        design.setdefault("clock_layers", "metal4-metal10")
     write(state / "local.json", deployment)
     print(profile_path)
 

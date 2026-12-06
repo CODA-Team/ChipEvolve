@@ -117,11 +117,9 @@ def finish(deployment: Deployment, experiment: Path) -> dict[str, Any]:
             raise ValueError("Delivery input changed: " + name)
     jobs = Jobs(deployment, saved["design_id"], experiment)
     odb, objective = Path(saved["odb"]), Path(saved["objective"])
-    modes: dict[str, Any] = (
-        {"fact_modes": ("orfs", "opensta")}
-        if saved["native_method"].get("kind") == "native-candidate"
-        else {}
-    )
+    options: dict[str, Any] = {"write_result": False}
+    if saved["native_method"].get("kind") == "native-candidate":
+        options["fact_modes"] = ("orfs", "opensta")
     if saved["kind"] == "layout":
         result = physical.resume_layout(
             jobs,
@@ -129,20 +127,20 @@ def finish(deployment: Deployment, experiment: Path) -> dict[str, Any]:
             layout_source(deployment, experiment, Path(saved["source"])),
             objective,
             saved["producer"],
-            **modes,
+            **options,
         )
     else:
         native = saved["native_method"]
         if native.get("physical_stage") == "global_route":
-            modes["preserve_global_route"] = True
+            options["preserve_global_route"] = True
         if (
             native.get("physical_stage") == "detailed_route"
             and native.get("route_drc") == 0
         ):
-            modes["preserve_routing"] = True
-            modes["native_route_drc"] = saved["native_method"].get("route_drc")
+            options["preserve_routing"] = True
+            options["native_route_drc"] = native["route_drc"]
         result = physical.qualify(
-            jobs, odb, saved["producer"], objective, Path(saved["pdk"]), **modes
+            jobs, odb, saved["producer"], objective, Path(saved["pdk"]), **options
         )
     result["native_method"] = saved["native_method"]
     if not completed_legacy_result:

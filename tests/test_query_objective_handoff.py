@@ -7,11 +7,11 @@ from types import SimpleNamespace
 import pytest
 from eda_toolkits.objectives import condition_id, objective_id
 
-from tests.test_adoption_consistency import frame_at
-from tests.test_local_business import deployment
 from chip_evolve.core.config import read, write
 from chip_evolve.core.contracts import BusinessInputError
 from chip_evolve.workflow.diagnosis import diagnose
+from tests.test_adoption_consistency import frame_at
+from tests.test_local_business import deployment
 
 
 def inputs(tmp_path):
@@ -200,7 +200,13 @@ def test_mismatched_goal_binding_is_rejected_before_model(tmp_path, monkeypatch,
     assert not questions
 
 
-def test_query_failure_includes_native_reason_and_trace(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "returncode,valid_json,expect_reason",
+    [(1, True, True), (2, True, True), (1, False, False), (3, True, False)],
+)
+def test_query_failure_includes_native_reason_and_trace(
+    tmp_path, monkeypatch, returncode, valid_json, expect_reason
+):
     d, source, _ = inputs(tmp_path)
     monkeypatch.setattr(
         "chip_evolve.workflow.diagnosis.require_codex", lambda: "/test/codex"
@@ -215,18 +221,26 @@ def test_query_failure_includes_native_reason_and_trace(tmp_path, monkeypatch):
         "Selected model is at capacity; exit_code=1; trace=/runtime/host-traces/abc"
     )
     state = {
+        "status": "stopped",
         "scopes": [{"design_id": "gcd", "run_id": "reference"}],
         "answer": None,
         "evidence": [],
         "stop_reason": reason,
     }
+    stdout = json.dumps(state) if valid_json else "Query could not start"
     monkeypatch.setattr(
         "chip_evolve.workflow.diagnosis.subprocess.run",
         lambda *a, **k: SimpleNamespace(
-            returncode=2, stdout=json.dumps(state), stderr=""
+            returncode=returncode, stdout=stdout, stderr=""
         ),
     )
-    with pytest.raises(RuntimeError, match="Selected model is at capacity") as caught:
+    expected = (
+        "Selected model is at capacity"
+        if expect_reason
+        else "Query investigation failed"
+    )
+    with pytest.raises(RuntimeError, match=expected) as caught:
         diagnose(d, source, "Explain this design", 60, 4)
-    assert reason in str(caught.value)
-    assert "inspect" in str(caught.value)
+    assert (reason in str(caught.value)) is expect_reason
+    assert "inspect" in str(caught.value).lower()
+    assert (source.parent / "query/driver.stdout").read_text() == stdout

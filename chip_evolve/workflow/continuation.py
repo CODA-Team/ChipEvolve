@@ -9,8 +9,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from chip_evolve.core.config import Deployment, business_lock, read, write
+from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.core.jobs import digest
+from chip_evolve.core.lifecycle import experiment_transaction
 from chip_evolve.core.native_process import invoke
 from chip_evolve.core.result_io import load_context_ref, physical_view, read_document
 from chip_evolve.facts.source_snapshot import environment, freeze, inventory
@@ -111,11 +112,18 @@ def checkpoint_method(
 
 
 def run(
-    deployment: Deployment, previous: Path, context: Path, key: str, seconds: int
+    deployment: Deployment,
+    previous: Path,
+    context: Path,
+    key: str,
+    seconds: int,
+    *,
+    repository_graph: str | None = None,
 ) -> dict[str, Any]:
     previous = previous.resolve()
     origin, frame = read_document(previous / "result.json")
-    bind_context(physical_view(origin, frame), load_context_ref(context))
+    source_result = physical_view(origin, frame)
+    bind_context(source_result, load_context_ref(context))
     parent = read(previous / "campaign/parent.json")
     pinned_image = deployment.value.get("toolchain", {}).get("image_sha256")
     if deployment.value.get("runtime") and pinned_image:
@@ -123,12 +131,20 @@ def run(
             raise ValueError("Continuation image differs from the original campaign")
         verify_runtime_image(deployment)
     original = read(previous / "evolve-config.json")
+    if repository_graph is None:
+        plugins = previous / "campaign/plugins.json"
+        settings = read(plugins) if plugins.is_file() else original
+        graph_enabled = settings.get(
+            "repository_graph_enabled",
+            settings.get("planning_mode", "ast_graph") == "ast_graph",
+        )
+        repository_graph = "on" if graph_enabled else "off"
     parent_root = previous / "campaign/parents" / parent["source_hash"]
     checkpoint = parent_root / "design_checkpoint.odb"
     if digest(checkpoint) != frame["qualification"]["input_odb_sha256"]:
         raise ValueError("Imported parent checkpoint differs from its qualified result")
     experiment = deployment.experiment(frame["design_id"], key)
-    with business_lock(experiment):
+    with experiment_transaction(experiment):
         controller = experiment / "controller"
         freeze(
             Path(deployment.value["professional"]["goal"]["source"]),
@@ -169,6 +185,12 @@ def run(
             ],
             write_roots=[str(experiment)],
             controller_files=inventory(controller),
+            data_context={
+                "data_url": deployment.value["data_url"],
+                "snapshot_id": source_result.snapshot_ids["opendb"],
+                "metrics_snapshot_id": source_result.snapshot_ids["orfs"],
+                "parent_run_id": source_result.run_id,
+            },
         )
         write(profile_path, profile)
         config = continuation_contract(
@@ -211,6 +233,7 @@ def run(
                 "source": str(previous / "result.json"),
                 "seconds": seconds,
                 "image_sha256": pinned_image,
+                "repository_graph": repository_graph,
             },
         )
         env = environment(Path(frame["objective"]), context.resolve())
@@ -228,7 +251,7 @@ def run(
                 "--rounds",
                 "1",
                 "--repository-graph",
-                deployment.value["professional"]["goal"].get("repository_graph", "on"),
+                repository_graph,
             ],
             controller,
             env,
@@ -270,9 +293,7 @@ def run(
             / deployment.design(frame["design_id"])["platform"],
             native_method=method,
         )
-        result = finish(deployment, experiment)
-        write(experiment / "status.json", {"status": "succeeded"})
-        return result
+        return finish(deployment, experiment)
 
 
 def main() -> None:
@@ -282,12 +303,17 @@ def main() -> None:
     parser.add_argument("--context", type=Path, required=True)
     parser.add_argument("--key", required=True)
     parser.add_argument("--seconds", type=int, default=21600)
+    parser.add_argument("--repository-graph", choices=["on", "off"])
     args = parser.parse_args()
     from chip_evolve.core.command_requests import ContinueGoalCommand, positive
     from chip_evolve.core.contracts import BusinessInputError
 
     command = ContinueGoalCommand(
-        args.previous / "result.json", args.context, args.key, args.seconds
+        args.previous / "result.json",
+        args.context,
+        args.key,
+        args.seconds,
+        args.repository_graph,
     )
     try:
         positive(command.seconds, "seconds")
@@ -297,6 +323,7 @@ def main() -> None:
             command.context,
             command.key,
             command.seconds,
+            repository_graph=command.repository_graph,
         )
     except BusinessInputError as error:
         parser.error(str(error))

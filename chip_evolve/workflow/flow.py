@@ -228,6 +228,7 @@ def _run_flow_transport(
         + env["PATH"]
     )
     env.update(
+        CHIP_EVOLVE_DESIGN_ID=args.design,
         DRP_EXECUTION_BACKEND="platform",
         DRP_PLATFORM_CONFIG=str(settings),
         DRP_LLM_TRANSPORT="codex",
@@ -246,40 +247,49 @@ def _run_flow_transport(
         design["platform"],
         "-d",
         design["nickname"],
-        "-o",
-        str(flow_objective),
         "-i",
         str(args.rounds),
         "-r",
         str(args.candidates),
-        "-s",
-        str(selection),
-        "--seed",
-        str(seed),
         "--cpus",
         str(threads),
         "--timeout",
         str(stage_seconds) + "s",
     ]
-    if "num_kill" in binding:
-        command.extend(["-k", str(binding["num_kill"])])
-    if "max_concurrent_runs" in binding:
-        command.extend(["--max-concurrent-runs", str(binding["max_concurrent_runs"])])
-    if "weight_wl" in binding:
-        command.extend(["--weight-wl", str(binding["weight_wl"])])
-    if "weight_ecp" in binding:
-        command.extend(["--weight-ecp", str(binding["weight_ecp"])])
-    command.extend(
-        flag
-        for enabled, flag in (
-            (agentic, "-A"),
-            (no_llm, "-N"),
-            (predictor, "-P"),
-            (fresh, "-F"),
+    strategy_flags: list[str] = []
+    for key, flag, value in (
+        ("objective", "-o", flow_objective),
+        ("selection", "-s", selection),
+        ("seed", "--seed", seed),
+        ("num_kill", "-k", binding.get("num_kill")),
+        (
+            "max_concurrent_runs",
+            "--max-concurrent-runs",
+            binding.get("max_concurrent_runs"),
+        ),
+        ("weight_wl", "--weight-wl", binding.get("weight_wl")),
+        ("weight_ecp", "--weight-ecp", binding.get("weight_ecp")),
+    ):
+        if value is not None:
+            target = strategy_flags if key in overrides else command
+            target.extend([flag, str(value)])
+    disabled = set()
+    for key, enabled, short, long in (
+        ("agentic", agentic, "-A", "--agentic"),
+        ("no_llm", no_llm, "-N", "--no-llm"),
+        ("predictor", predictor, "-P", "--predictor"),
+        ("fresh", fresh, "-F", "--fresh"),
+    ):
+        overridden = key in overrides or (
+            key == "predictor" and "objective" in overrides
         )
-        if enabled
-    )
-    command.extend(extra_args)
+        if enabled:
+            (strategy_flags if overridden else command).append(short)
+        elif overridden:
+            # The native parser only has enable switches.
+            disabled.update((short, long))
+    command.extend(arg for arg in extra_args if arg not in disabled)
+    command.extend(strategy_flags)
     invoke(command, source, env, experiment, args.seconds)
     return collect_flow(deployment, args.design, experiment, objective)
 

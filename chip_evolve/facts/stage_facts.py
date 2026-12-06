@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import zipfile
 from pathlib import Path
 from typing import Any
 
+from chip_evolve.core.artifact_inputs import (
+    archive_member_sha256,
+    extract_archive_member,
+    read_archive_json,
+)
 from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.core.jobs import Jobs, digest
 from chip_evolve.core.resources import preset
@@ -29,7 +33,7 @@ def bundle(jobs: Jobs, run_id: str, folder: Path) -> tuple[Path, dict[str, Any]]
     if digest(path) != artifact["sha256"]:
         raise ValueError("Native evidence differs from its registered artifact")
     with zipfile.ZipFile(path) as archive:
-        manifest = json.loads(archive.read("manifest.json"))
+        manifest = read_archive_json(archive, "manifest.json")
     return path, {"run_id": run_id, "artifact_id": artifact["artifact_id"], **manifest}
 
 
@@ -38,13 +42,11 @@ def extract(path: Path, receipt: dict[str, Any], name: str, output: Path) -> Pat
     with zipfile.ZipFile(path) as archive:
         candidates = [n for n in archive.namelist() if Path(n).name == name]
         matches = [
-            archive.read(n)
-            for n in candidates
-            if hashlib.sha256(archive.read(n)).hexdigest() == expected
+            n for n in candidates if archive_member_sha256(archive, n) == expected
         ]
-    if len(matches) != 1:
-        raise ValueError("Native file lacks unique hash-matched evidence: " + name)
-    output.write_bytes(matches[0])
+        if len(matches) != 1:
+            raise ValueError("Native file lacks unique hash-matched evidence: " + name)
+        extract_archive_member(archive, matches[0], output)
     return output
 
 

@@ -7,21 +7,15 @@ import json
 from pathlib import Path
 
 from chip_evolve.core.command_requests import QUERY_ANALYSES, QUERY_STEPS
-from chip_evolve.core.config import Deployment, write
+from chip_evolve.core.config import Deployment
+from chip_evolve.core.lifecycle import WorkPending
 
 
 def main() -> int:
     try:
         return _main()
-    except Exception as error:
-        from chip_evolve.core.lifecycle import WorkPending
-
-        if not isinstance(error, WorkPending):
-            raise
-        receipt = error.receipt
-        if receipt.get("experiment") and not receipt.get("evidence_only"):
-            write(Path(receipt["experiment"]) / "status.json", receipt)
-        print(json.dumps(receipt, ensure_ascii=False))
+    except WorkPending as error:
+        print(json.dumps(error.receipt, ensure_ascii=False))
         return 3
 
 
@@ -95,6 +89,7 @@ def _main() -> int:
     continuation.add_argument("--context", type=Path, required=True)
     continuation.add_argument("--key", required=True)
     continuation.add_argument("--seconds", type=int, default=21600)
+    continuation.add_argument("--repository-graph", choices=["on", "off"])
     validation = commands.add_parser("validate")
     validation.add_argument("--result", type=Path, required=True)
     validation.add_argument("--against", type=Path, required=True)
@@ -163,7 +158,13 @@ def _main() -> int:
         if args.command == "continue-goal":
             return handlers.continue_goal(
                 deployment,
-                ContinueGoalCommand(args.result, args.context, args.key, args.seconds),
+                ContinueGoalCommand(
+                    args.result,
+                    args.context,
+                    args.key,
+                    args.seconds,
+                    args.repository_graph,
+                ),
             )
         if args.command == "validate":
             return handlers.validate(

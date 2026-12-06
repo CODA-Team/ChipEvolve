@@ -1,22 +1,86 @@
 """The public business adapter passes the actual PDK to the native controller."""
 
-from tests.contract_fixtures import specialist_request
-
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from chip_evolve.workflow import goal as native
 from chip_evolve.core.config import Deployment, read, write
+from chip_evolve.core.contracts import SearchBudget, SpecialistRequest
 from chip_evolve.core.result_io import load_physical_result
+from chip_evolve.workflow import goal as native
 from tests.test_business_contracts import context_file, result_file
+
+_GOAL_MODULE = Path(__file__).resolve().parents[1] / "agent/goalevolve"
+
+
+@pytest.fixture(scope="module")
+def installed_goal_python(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("installed-goal")
+    source = folder / "source"
+    shutil.copytree(
+        _GOAL_MODULE / "goalevolve",
+        source / "goalevolve",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    shutil.copyfile(_GOAL_MODULE / "pyproject.toml", source / "pyproject.toml")
+    pip = [sys.executable, "-I", "-m", "pip", "--disable-pip-version-check"]
+    subprocess.run(
+        [
+            *pip,
+            "wheel",
+            "--no-index",
+            "--no-deps",
+            "--no-build-isolation",
+            "--wheel-dir",
+            str(folder),
+            str(source),
+        ],
+        check=True,
+    )
+    venv = folder / "venv"
+    subprocess.run(
+        [sys.executable, "-I", "-m", "venv", "--without-pip", str(venv)], check=True
+    )
+    python = venv / "bin/python"
+    subprocess.run(
+        [
+            *pip,
+            "--python",
+            str(python),
+            "install",
+            "--no-index",
+            "--no-deps",
+            str(next(folder.glob("goalevolve-*.whl"))),
+        ],
+        check=True,
+    )
+    return python
 
 
 @pytest.mark.parametrize("platform", ["asap7", "nangate45"])
 @pytest.mark.parametrize("explicit_donor", [False, True])
-@pytest.mark.parametrize("operation", ["evolve", "replay"])
+@pytest.mark.parametrize(
+    "operation,promotion_policy,plugin",
+    [
+        ("evolve", "strict_evidence", "strict_evidence"),
+        ("evolve", "power_first", "power_first_promotion"),
+        ("replay", "power_first", "power_first_promotion"),
+    ],
+)
 def test_goal_profile_and_inputs_use_the_bound_pdk(
-    tmp_path, monkeypatch, platform, explicit_donor, operation
+    tmp_path,
+    monkeypatch,
+    installed_goal_python,
+    platform,
+    explicit_donor,
+    operation,
+    promotion_policy,
+    plugin,
 ):
     from tests.contract_fixtures import unit_native_admission
 
@@ -31,10 +95,13 @@ def test_goal_profile_and_inputs_use_the_bound_pdk(
     library = tmp_path / "standard.lib"
     library.write_text("library (standard) {}\n")
     profile = tmp_path / "profile-template.json"
+    (tmp_path / "seed").mkdir()
     write(
         profile,
         {
             "source_seed": str(tmp_path / "seed"),
+            "cmake_args": [],
+            "codex": {"config_path": str(_GOAL_MODULE / "config/codex.json")},
             "resources": {
                 "build": {"cpu_cores": 8, "memory_bytes": 64 << 30, "processes": 2048},
                 "physical": {"cpu_cores": 4},
@@ -67,7 +134,7 @@ def test_goal_profile_and_inputs_use_the_bound_pdk(
             "data_url": "http://localhost:2",
             "tools": {"openroad": "/openroad"},
             "client_python": "/client/python",
-            "goal_python": "/goal/python",
+            "goal_python": str(installed_goal_python),
             "designs": {
                 "gcd": {
                     "top": "gcd",
@@ -84,7 +151,6 @@ def test_goal_profile_and_inputs_use_the_bound_pdk(
                     "campaign_template": str(campaign),
                     "repository_graph": "off",
                     "target_metrics": {"leakage_power_pw": 3},
-                    "promotion_policy": "power_first",
                 }
             },
         },
@@ -126,11 +192,29 @@ def test_goal_profile_and_inputs_use_the_bound_pdk(
         ),
     )
 
-    def before_native(command, *_args):
+    def before_native(command, _source, env, *_args):
         if "run" in command:
-            campaign = read(experiment / "evolve-config.json")
+            campaign_path = Path(command[command.index("--config") + 1])
+            campaign = read(campaign_path)
             assert campaign["students"] == students[:2]
-            assert campaign["promotion"] == "power_first"
+            resolved = subprocess.check_output(
+                [
+                    command[0],
+                    "-I",
+                    "-c",
+                    "from pathlib import Path\n"
+                    "from sys import argv\n"
+                    "from goalevolve.config import build_runtime, load_config\n"
+                    "config = load_config(Path(argv[1]))\n"
+                    "_, registry = build_runtime(config)\n"
+                    "print(registry.promotion(config.promotion).name)\n",
+                    str(campaign_path),
+                ],
+                cwd=experiment,
+                env={**os.environ, **env},
+                text=True,
+            )
+            assert resolved.strip() == plugin
             assert campaign["target_metrics"] == {
                 "dynamic_power_pw": 0,
                 "leakage_power_pw": 3,
@@ -168,14 +252,14 @@ def test_goal_profile_and_inputs_use_the_bound_pdk(
         write(experiment / "baseline/baseline.json", {"ok": True, "metrics": metrics})
 
     monkeypatch.setattr(native, "invoke", before_native)
-    args = specialist_request(
-        "goal",
-        seconds=60,
-        code_source=tmp_path / "candidate.json" if operation == "replay" else None,
-        operation=operation,
+    args = SpecialistRequest(
         design="gcd",
-        rounds=1,
-        candidates=2,
+        key="bound-pdk",
+        capability="goal",
+        operation=operation,
+        budget=SearchBudget(60, 1, 2),
+        code_source=tmp_path / "candidate.json" if operation == "replay" else None,
+        strategy=(("promotion_policy", promotion_policy),),
     )
     with pytest.raises(RuntimeError, match="checked-before-native-launch"):
         native._run_goal_transport(
@@ -192,8 +276,8 @@ def test_goal_profile_and_inputs_use_the_bound_pdk(
 def test_goal_continuation_preserves_the_original_build_donor_mount(
     tmp_path, monkeypatch, explicit_donor
 ):
-    from chip_evolve.workflow import continuation
     from chip_evolve.core.jobs import digest
+    from chip_evolve.workflow import continuation
 
     previous = tmp_path / "previous"
     checkpoint = previous / "campaign/parents/selected/design_checkpoint.odb"
@@ -202,7 +286,7 @@ def test_goal_continuation_preserves_the_original_build_donor_mount(
     result = result_file(tmp_path, "previous")
     frame = read(result)
     frame.update(
-        snapshot_ids={"opendb": "snapshot-db"},
+        snapshot_ids={"opendb": "snapshot-db", "orfs": "snapshot-metrics"},
         qualification={"input_odb_sha256": digest(checkpoint)},
     )
     write(result, frame)
@@ -222,6 +306,7 @@ def test_goal_continuation_preserves_the_original_build_donor_mount(
         experiment=lambda *_args: experiment,
         value={
             "professional": {"goal": {"source": str(tmp_path / "module")}},
+            "data_url": "http://facts",
             "kernel_url": "http://localhost:1",
             "client_python": "/client/python",
             "goal_python": "/goal/python",

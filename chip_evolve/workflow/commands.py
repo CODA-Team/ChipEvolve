@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypeAlias
+from typing import Any, TypeAlias
 
 from chip_evolve.core.command_requests import (
     CandidateFactsCommand,
@@ -35,7 +35,11 @@ from chip_evolve.core.contracts import (
     ObjectiveRef,
     PhysicalResult,
 )
-from chip_evolve.core.lifecycle import WorkPending
+from chip_evolve.core.lifecycle import (
+    WorkPending,
+    experiment_transaction,
+    record_pending_status,
+)
 from chip_evolve.core.resources import (
     bind_execution_plan,
     orfs_budget,
@@ -66,36 +70,22 @@ def candidates(deployment: Deployment, args: CandidateFactsCommand) -> int:
 
     design_id = load_single_result(args.reference).design_id
     experiment = deployment.experiment(design_id, args.key)
-    write(
-        experiment / "request.json",
-        {
-            "design": design_id,
-            "capability": "candidate-facts",
-            "reference": str(args.reference.resolve()),
-            "results": [str(p.resolve()) for p in args.result],
-        },
-    )
-    with business_lock(experiment):
-        try:
-            brief = build_candidate_facts(
-                deployment,
-                args.reference.resolve(),
-                [p.resolve() for p in args.result],
-                experiment,
-            )
-        except WorkPending:
-            raise
-        except Exception as error:
-            write(
-                experiment / "status.json",
-                {
-                    "status": "failed",
-                    "error_type": type(error).__name__,
-                    "detail": str(error),
-                },
-            )
-            raise
-        write(experiment / "status.json", {"status": "succeeded"})
+    with experiment_transaction(experiment):
+        write(
+            experiment / "request.json",
+            {
+                "design": design_id,
+                "capability": "candidate-facts",
+                "reference": str(args.reference.resolve()),
+                "results": [str(p.resolve()) for p in args.result],
+            },
+        )
+        brief = build_candidate_facts(
+            deployment,
+            args.reference.resolve(),
+            [p.resolve() for p in args.result],
+            experiment,
+        )
     print(
         json.dumps(
             {"brief": str(brief), "receipt": str(experiment / "facts-receipt.json")}
@@ -109,7 +99,11 @@ def resume(deployment: Deployment, args: ResumeCommand) -> int:
 
     experiment = deployment.state / "experiments" / args.design / args.key
     with business_lock(experiment):
-        result = recover(deployment, args.design, args.key)
+        try:
+            result = recover(deployment, args.design, args.key)
+        except WorkPending as error:
+            record_pending_status(experiment, error)
+            raise
     print(
         json.dumps(
             {
@@ -126,29 +120,15 @@ def resume(deployment: Deployment, args: ResumeCommand) -> int:
 def continue_goal(deployment: Deployment, args: ContinueGoalCommand) -> int:
     from chip_evolve.workflow.continuation import run as continue_goal
 
-    design_id = load_physical_result(args.result).design_id
-    experiment = deployment.state / "experiments" / design_id / args.key
-    try:
-        result = continue_goal(
-            deployment,
-            args.result.resolve().parent,
-            args.context.resolve(),
-            args.key,
-            args.seconds,
-        )
-    except WorkPending:
-        raise
-    except Exception as error:
-        if experiment.exists():
-            write(
-                experiment / "status.json",
-                {
-                    "status": "failed",
-                    "error_type": type(error).__name__,
-                    "detail": str(error),
-                },
-            )
-        raise
+    result = continue_goal(
+        deployment,
+        args.result.resolve().parent,
+        args.context.resolve(),
+        args.key,
+        args.seconds,
+        repository_graph=args.repository_graph,
+    )
+    experiment = deployment.state / "experiments" / result["design_id"] / args.key
     print(
         json.dumps(
             {
@@ -212,13 +192,27 @@ def collect_flow(deployment: Deployment, args: CollectFlowCommand) -> int:
     return 0
 
 
+def _owns_run(deployment: Deployment, design_id: str, run: dict[str, Any]) -> bool:
+    if run["design_id"] == design_id:
+        return True
+    if run.get("project_id") != "a2-flow" or run["design_id"] != deployment.design(
+        design_id
+    ).get("nickname"):
+        return False
+    key = run.get("experiment_id")
+    if not isinstance(key, str) or Path(key).name != key or key in {"", ".", ".."}:
+        return False
+    experiment = deployment.state.resolve() / "experiments" / design_id / key
+    return experiment.is_dir() and experiment.resolve() == experiment
+
+
 def watch(deployment: Deployment, args: WatchCommand) -> int:
     from chip_evolve.core.jobs import Jobs
     from chip_evolve.core.lifecycle import observe
 
     client = Jobs(deployment, args.design, deployment.state).client
     run = client.run(args.run_id)
-    if run["design_id"] != args.design:
+    if not _owns_run(deployment, args.design, run):
         raise ValueError("Run belongs to another design")
     print(json.dumps(observe(client, run, worker_stale=120), ensure_ascii=False))
     return 0
@@ -276,21 +270,29 @@ def status(deployment: Deployment, args: DesignCommand) -> int:
         progress = flow_progress(client, path.parent)
         if progress is not None:
             rows[-1]["native_progress"] = progress
-    active = [
-        {
-            "run_id": row["run_id"],
-            "task_id": row["task_id"],
-            "status": row["status"],
-        }
-        for phase in ("queued", "running")
-        for row in client.runs(design_id=args.design, status=phase)
-    ]
+    scopes = [{"design_id": args.design}]
+    nickname = deployment.design(args.design).get("nickname")
+    if nickname and nickname != args.design:
+        scopes.append({"design_id": nickname, "project_id": "a2-flow"})
+    active = {}
+    for phase in ("queued", "running"):
+        for scope in scopes:
+            offset = 0
+            while batch := client.runs(**scope, status=phase, limit=100, offset=offset):
+                for row in batch:
+                    if _owns_run(deployment, args.design, row):
+                        active[row["run_id"]] = {
+                            key: row[key] for key in ("run_id", "task_id", "status")
+                        }
+                if len(batch) < 100:
+                    break
+                offset += len(batch)
     print(
         json.dumps(
             {
                 "design_id": args.design,
                 "experiments": rows,
-                "active_eda_jobs": active,
+                "active_eda_jobs": list(active.values()),
             },
             ensure_ascii=False,
         )
@@ -450,49 +452,35 @@ def _execute_run(
     deployment: Deployment, prepared: PreparedRun, experiment: Path
 ) -> RunNotice:
     command = prepared.command
-    with business_lock(experiment):
-        try:
-            if isinstance(prepared, _BaselineRun):
-                from chip_evolve.execution.physical import baseline
+    with experiment_transaction(experiment):
+        if isinstance(prepared, _BaselineRun):
+            from chip_evolve.execution.physical import baseline
 
-                result = baseline(
-                    deployment,
-                    command.design,
-                    experiment,
-                    command.seconds,
-                    objective=prepared.objective.path if prepared.objective else None,
-                )
-            elif isinstance(prepared, _ReplayRun):
-                from chip_evolve.execution.native_physical import repair
-
-                result = repair(
-                    deployment,
-                    command.design,
-                    experiment,
-                    prepared.source.origin.path,
-                    command.seconds,
-                    objective=prepared.objective.path if prepared.objective else None,
-                )
-            else:
-                inputs = professional.prepare_inputs(
-                    deployment, prepared.inputs, experiment
-                )
-                reply = professional.dispatch_prepared(deployment, inputs, experiment)
-                result = wire_object(reply.output.wire)
-            notice = _notice(result, prepared, experiment)
-            write(experiment / "status.json", {"status": "succeeded"})
-        except WorkPending:
-            raise
-        except Exception as error:
-            write(
-                experiment / "status.json",
-                {
-                    "status": "failed",
-                    "error_type": type(error).__name__,
-                    "detail": str(error),
-                },
+            result = baseline(
+                deployment,
+                command.design,
+                experiment,
+                command.seconds,
+                objective=prepared.objective.path if prepared.objective else None,
             )
-            raise
+        elif isinstance(prepared, _ReplayRun):
+            from chip_evolve.execution.native_physical import repair
+
+            result = repair(
+                deployment,
+                command.design,
+                experiment,
+                prepared.source.origin.path,
+                command.seconds,
+                objective=prepared.objective.path if prepared.objective else None,
+            )
+        else:
+            inputs = professional.prepare_inputs(
+                deployment, prepared.inputs, experiment
+            )
+            reply = professional.dispatch_prepared(deployment, inputs, experiment)
+            result = wire_object(reply.output.wire)
+        notice = _notice(result, prepared, experiment)
     return notice
 
 

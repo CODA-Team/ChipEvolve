@@ -2,12 +2,12 @@
 
 import pytest
 
-from tests.test_local_business import deployment
-from chip_evolve.execution import physical
 from chip_evolve.core.config import write
-from chip_evolve.execution.delivery import checkpoint, finish
 from chip_evolve.core.jobs import Jobs, digest
+from chip_evolve.execution import physical
+from chip_evolve.execution.delivery import checkpoint, finish
 from chip_evolve.workflow.goal import _goal_targets
+from tests.test_local_business import deployment
 
 
 @pytest.mark.parametrize("baseline_tns", [0.0061528841, 2.000549078])
@@ -111,25 +111,29 @@ def test_delivery_routes_only_when_the_checkpoint_requires_it(
         assert ("check_drc -output_file" in script) is preserve
         assert ("Routed delivery requires existing signal wires" in script) is preserve
         assert "extract_parasitics" in script
-        write(
-            experiment / "qualification/native-metrics.json",
-            {"route__drc_errors": 99 if preserve else 0},
-        )
+        metrics = {"route__drc_errors": 99 if preserve else 0}
+        if preserve:
+            metrics["platform__unrouted_signal_net_count"] = 0
+        write(experiment / "qualification/native-metrics.json", metrics)
         requests.append(options)
         return {"run": {"run_id": "extraction"}}
 
     monkeypatch.setattr(Jobs, "command", command)
-    monkeypatch.setattr(physical, "measure", lambda *a: {"run_id": "measured"})
+    monkeypatch.setattr(physical, "measure", lambda *a, **kw: {"run_id": "measured"})
     monkeypatch.setattr(physical, "publish", lambda _jobs, frame, **kw: frame)
     monkeypatch.setattr("chip_evolve.execution.delivery.maybe_collect", lambda *a: None)
     frame = finish(d, experiment)
     assert len(requests) == 1
     assert frame["route_drc"] == 0
     assert frame["native_method"] == native
+    qualification = frame["qualification"]
     if preserve:
-        assert frame["qualification"]["standalone_drc_markers"] == 99
+        assert qualification["standalone_drc_markers"] == 99
+        assert qualification["drc_method"] == "native_detailed_route_receipt"
+        assert qualification["drc_disagreement"] is True
+    else:
+        assert qualification["drc_method"] == "independent_detailed_route"
     assert odb.read_bytes() == b"actual native geometry"
     assert (
-        frame["qualification"].get("routing_action")
-        == "preserved_native_detailed_route"
+        qualification.get("routing_action") == "preserved_native_detailed_route"
     ) is preserve

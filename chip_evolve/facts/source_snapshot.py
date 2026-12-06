@@ -17,13 +17,21 @@ def freeze(
     *,
     paths: list[str] | None = None,
     git_metadata: bool = False,
+    git_ref: str | None = None,
 ) -> None:
+    revision = "HEAD"
+    if git_ref is not None:
+        revision = subprocess.check_output(
+            ["git", "rev-parse", "--verify", "--end-of-options", git_ref + "^{commit}"],
+            cwd=source,
+            text=True,
+        ).strip()
     destination.mkdir(parents=True)
     archive = destination.parent / (destination.name + "-source.tar")
     archived_paths = []
     if paths:
         tracked = subprocess.check_output(
-            ["git", "ls-tree", "-r", "-z", "--name-only", "HEAD"], cwd=source
+            ["git", "ls-tree", "-r", "-z", "--name-only", revision], cwd=source
         ).split(b"\0")
         archived_paths = [
             name
@@ -36,7 +44,7 @@ def freeze(
     if not paths or archived_paths:
         with archive.open("wb") as output:
             subprocess.run(
-                ["git", "archive", "HEAD", "--", *archived_paths],
+                ["git", "archive", revision, "--", *archived_paths],
                 cwd=source,
                 stdout=output,
                 check=True,
@@ -45,20 +53,15 @@ def freeze(
         with tarfile.open(archive) as bundle:
             bundle.extractall(destination, filter="data")
     # Own authorized edits are frozen with their real hashes for this run.
-    names = (
-        subprocess.check_output(
-            ["git", "diff", "--no-renames", "--name-only", "-z", "HEAD"], cwd=source
-        )
-        .decode()
-        .split("\0")
-    )
-    names += (
-        subprocess.check_output(
-            ["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=source
-        )
-        .decode()
-        .split("\0")
-    )
+    names = []
+    if git_ref is None:
+        for command in (
+            ["git", "diff", "--no-renames", "--name-only", "-z", "HEAD"],
+            ["git", "ls-files", "--others", "--exclude-standard", "-z"],
+        ):
+            names.extend(
+                subprocess.check_output(command, cwd=source).decode().split("\0")
+            )
     selected = [
         name
         for name in dict.fromkeys(filter(None, names))

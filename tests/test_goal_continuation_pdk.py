@@ -4,18 +4,19 @@ from types import SimpleNamespace
 
 import pytest
 
-from chip_evolve.workflow import continuation
-from chip_evolve.execution import delivery
 from chip_evolve.core.config import read, write
 from chip_evolve.core.jobs import digest
 from chip_evolve.core.result_io import load_physical_result
+from chip_evolve.execution import delivery
+from chip_evolve.workflow import continuation
 from tests.test_business_contracts import context_file, result_file
 
 
 @pytest.mark.parametrize("platform", ["asap7", "nangate45"])
 @pytest.mark.parametrize("explicit_pdk", [False, True])
+@pytest.mark.parametrize("repository_graph", [None, "on"])
 def test_continuation_delivers_the_original_technology(
-    tmp_path, monkeypatch, platform, explicit_pdk
+    tmp_path, monkeypatch, platform, explicit_pdk, repository_graph
 ):
     previous = tmp_path / "previous"
     original_parent = {
@@ -31,7 +32,7 @@ def test_continuation_delivers_the_original_technology(
     result = result_file(tmp_path, "previous")
     frame = read(result)
     frame.update(
-        snapshot_ids={"opendb": "snapshot-db"},
+        snapshot_ids={"opendb": "snapshot-db", "orfs": "snapshot-metrics"},
         qualification={"input_odb_sha256": digest(original_checkpoint)},
     )
     write(result, frame)
@@ -45,9 +46,16 @@ def test_continuation_delivers_the_original_technology(
         previous / "profile.json",
         {
             "source_seed": str(tmp_path / "seed"),
+            "data_context": {
+                "data_url": "http://stale",
+                "snapshot_id": "stale-db",
+                "metrics_snapshot_id": "stale-metrics",
+                "parent_run_id": "stale-run",
+            },
             **({"pdk_root": str(pdk)} if explicit_pdk else {}),
         },
     )
+    write(previous / "campaign/plugins.json", {"repository_graph_enabled": False})
     write(
         previous / "evolve-config.json",
         {
@@ -66,7 +74,10 @@ def test_continuation_delivers_the_original_technology(
         experiment=lambda *_args: experiment,
         design=lambda _design: {"platform": platform},
         value={
-            "professional": {"goal": {"source": str(tmp_path / "module")}},
+            "professional": {
+                "goal": {"source": str(tmp_path / "module"), "repository_graph": "on"}
+            },
+            "data_url": "http://facts",
             "kernel_url": "http://localhost:1",
             "client_python": "/client/python",
             "goal_python": "/goal/python",
@@ -78,7 +89,16 @@ def test_continuation_delivers_the_original_technology(
     monkeypatch.setattr(continuation, "inventory", lambda _path: {})
     monkeypatch.setattr(continuation, "environment", lambda *_args: {})
 
-    def native_round(*_args):
+    def native_round(command, *_args):
+        assert command[command.index("--repository-graph") + 1] == (
+            repository_graph or "off"
+        )
+        assert read(experiment / "profile.json")["data_context"] == {
+            "data_url": "http://facts",
+            "snapshot_id": "snapshot-db",
+            "metrics_snapshot_id": "snapshot-metrics",
+            "parent_run_id": frame["run_id"],
+        }
         assert read(experiment / "evolve-config.json")["target_metrics"] == {
             "dynamic_power_pw": 10,
             "leakage_power_pw": 10,
@@ -97,11 +117,21 @@ def test_continuation_delivers_the_original_technology(
         delivery, "checkpoint", lambda _experiment, **fields: captured.update(fields)
     )
     monkeypatch.setattr(delivery, "finish", lambda *_args: {"run_id": "delivered"})
-    result = continuation.run(deployment, previous, context, "continued", 60)
+    result = continuation.run(
+        deployment,
+        previous,
+        context,
+        "continued",
+        60,
+        repository_graph=repository_graph,
+    )
     assert result == {"run_id": "delivered"}
     assert captured["pdk"] == pdk
     assert (captured["pdk"] / "setRC.tcl").read_text() == "frozen " + platform + " RC\n"
     assert captured["producer"] == "producer"
+    assert read(experiment / "request.json")["repository_graph"] == (
+        repository_graph or "off"
+    )
 
 
 def test_continuation_rejects_context_from_another_snapshot_of_the_same_run(tmp_path):

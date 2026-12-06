@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 import zipfile
 from pathlib import Path
@@ -16,14 +15,17 @@ from eda_toolkits.objectives import (
 )
 
 from chip_evolve.core.artifact_inputs import (
+    extract_archive_member,
     flatten_archive,
     placement_archive,
+    read_archive_json,
     registered_archive,
     verify_stage_archive,
 )
 from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.core.jobs import Jobs, digest
-from chip_evolve.core.resources import preset
+from chip_evolve.core.resources import TaskBudget, measurement_budget, preset
+from chip_evolve.core.result_io import count, parse_constraints, parse_metrics
 from chip_evolve.core.runtime import container
 from chip_evolve.core.toolchain import layout_paths
 from chip_evolve.facts.design_facts import publish
@@ -81,6 +83,7 @@ def qualify(
     preserve_routing: bool = False,
     native_route_drc: int | None = None,
     preserve_global_route: bool = False,
+    write_result: bool = True,
 ) -> dict[str, Any]:
     """Complete GRT checkpoints, or extract facts from an already routed state."""
     design = jobs.deployment.design(jobs.design_id)
@@ -88,6 +91,12 @@ def qualify(
     threads = resources.get("cpu_cores", preset("orfs")["cpu_cores"])
     verify_measurement_conditions(
         jobs.deployment, jobs.design_id, objective, Path(design["sdc"])
+    )
+    set_rc, rcx_rules = pdk / "setRC.tcl", pdk / "rcx_patterns.rules"
+    rcx_model = (
+        {"set_rc_sha256": digest(set_rc), "rcx_rules_sha256": digest(rcx_rules)}
+        if set_rc.is_file() and rcx_rules.is_file()
+        else None
     )
     output = jobs.experiment / "qualification"
     output.mkdir(exist_ok=True)
@@ -98,12 +107,23 @@ def qualify(
                 *[f"read_liberty {{{row['path']}}}" for row in design["libraries"]],
                 f"read_db {{{odb}}}",
                 f"read_sdc {{{design['sdc']}}}",
-                f"source {{{pdk / 'setRC.tcl'}}}",
+                f"source {{{set_rc}}}",
                 *(
                     [
-                        "set signal_wire_count 0; foreach net [[ord::get_db_block] getNets] { if {[$net getSigType] ni {POWER GROUND} && [$net getWire] ne {NULL}} { incr signal_wire_count } }",
-                        'if {$signal_wire_count == 0} { error "Routed delivery requires existing signal wires" }',
+                        "set signal_wire_count 0",
+                        "set unrouted_signal_net_count 0",
+                        "foreach net [[ord::get_db_block] getNets] {",
+                        "    if {[$net getSigType] in {POWER GROUND}} { continue }",
+                        "    if {[$net getWire] ne {NULL}} {",
+                        "        incr signal_wire_count",
+                        "    } elseif {[llength [$net getITerms]] + [llength [$net getBTerms]] > 1} {",
+                        "        incr unrouted_signal_net_count",
+                        "    }",
+                        "}",
                         "utl::metric_integer platform__signal_wire_count $signal_wire_count",
+                        "utl::metric_integer platform__unrouted_signal_net_count $unrouted_signal_net_count",
+                        'if {$signal_wire_count == 0} { error "Routed delivery requires existing signal wires" }',
+                        'if {$unrouted_signal_net_count > 0} { error "Routed delivery has unrouted multi-pin signal nets" }',
                         f"drt::check_drc -output_file {{{output / 'drc.rpt'}}}",
                         "utl::metric_integer route__drc_errors [[[ord::get_db_block] findMarkerCategory DRC] getMarkerCount]",
                     ]
@@ -129,7 +149,7 @@ def qualify(
                     ]
                 ),
                 "define_process_corner -ext_model_index 0 X",
-                f"extract_parasitics -ext_model_file {{{pdk / 'rcx_patterns.rules'}}}",
+                f"extract_parasitics -ext_model_file {{{rcx_rules}}}",
                 f"write_spef {{{output / 'final.spef'}}}",
                 f"write_db {{{output / 'final.odb'}}}",
                 "exit",
@@ -167,6 +187,13 @@ def qualify(
         kind="orfs",
     )
     metrics = read(output / "native-metrics.json")
+    if preserve_routing:
+        unrouted = count(
+            metrics.get("platform__unrouted_signal_net_count"),
+            "$.qualification.platform__unrouted_signal_net_count",
+        )
+        if unrouted:
+            raise ValueError("Routed delivery has unrouted multi-pin signal nets")
     measured = measure(
         jobs,
         "common",
@@ -175,6 +202,7 @@ def qualify(
         Path(design["sdc"]),
         record["run"]["run_id"],
         objective,
+        rcx_model=rcx_model,
     )
     measured.update(
         route_drc=native_route_drc
@@ -184,19 +212,22 @@ def qualify(
             "input_odb_sha256": digest(odb),
             "producer_run_id": parent,
             "full_drt_rcx": True,
+            "drc_method": "native_detailed_route_receipt"
+            if preserve_routing
+            else "independent_detailed_route",
         },
     )
     if preserve_routing:
-        measured["qualification"]["routing_action"] = "preserved_native_detailed_route"
-        measured["qualification"]["standalone_drc_markers"] = metrics[
-            "route__drc_errors"
-        ]
-        measured["qualification"]["route_drc_method"] = (
-            "original native detailed-route counter"
+        standalone_drc_markers = metrics["route__drc_errors"]
+        measured["qualification"].update(
+            routing_action="preserved_native_detailed_route",
+            standalone_drc_markers=standalone_drc_markers,
+            route_drc_method="original native detailed-route counter",
+            drc_disagreement=standalone_drc_markers != native_route_drc,
         )
     elif preserve_global_route:
         measured["qualification"]["routing_action"] = "consumed_native_global_route"
-    return publish(jobs, measured, modes=fact_modes)
+    return publish(jobs, measured, modes=fact_modes, write_result=write_result)
 
 
 def baseline(
@@ -287,8 +318,10 @@ def baseline(
         route_name = next(
             name for name in bundle.namelist() if name.endswith("/5_2_route.json")
         )
-        route = json.loads(bundle.read(route_name))
+        route = read_archive_json(bundle, route_name)
     measured["route_drc"] = route["detailedroute__route__drc_errors"]
+    parse_metrics(measured["metrics"])
+    count(measured["route_drc"], "$.route_drc")
     goal = objective or freeze_goal(deployment, design_id, experiment, measured)
     measured["objective"] = str(goal)
     # This is the same measured fact, now bound to the baseline-derived limits.
@@ -331,6 +364,7 @@ def freeze_goal(
         },
     }
     goal["constraints"].update(design.get("goal_limits", {}))
+    parse_constraints(goal["constraints"])
     goal["objective_id"] = objective_id(goal)
     path = experiment / "objective.json"
     write(path, goal)
@@ -357,6 +391,17 @@ def annotate(measured: dict[str, Any], goal: dict[str, Any]) -> None:
     )
 
 
+def measurement_key(key: str, budget: TaskBudget) -> str:
+    """Keep legacy task names and give changed reservations their own tasks."""
+    if budget.limits.memory_bytes != 8 << 30:
+        key += "-m" + str(budget.limits.memory_bytes >> 30)
+    if budget.timeout_seconds != 300:
+        key += "-t" + str(budget.timeout_seconds)
+    if budget.native_threads != 2:
+        key += "-j" + str(budget.native_threads)
+    return key
+
+
 def measure(
     jobs: Jobs,
     key: str,
@@ -365,15 +410,13 @@ def measure(
     sdc: Path,
     parent: str,
     objective: Path | None = None,
+    *,
+    rcx_model: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     deployment = jobs.deployment
     design = deployment.design(jobs.design_id)
-    memory_gib = design.get("fact_execution", {}).get(
-        "memory_gib", preset("physical-facts")["memory_gib"]
-    )
-    # Frozen historical task-key thresholds, not new resource defaults.
-    if memory_gib != 8:
-        key += "-m" + str(memory_gib)
+    budget = measurement_budget(design)
+    key = measurement_key(key, budget)
     if objective:
         verify_measurement_conditions(deployment, jobs.design_id, objective, sdc)
     folder = jobs.experiment / key
@@ -448,7 +491,7 @@ def measure(
             [
                 deployment.value["tools"]["openroad"],
                 "-threads",
-                "2",
+                str(budget.native_threads),
                 "-metrics",
                 str(folder / "native-metrics.json"),
                 "-exit",
@@ -467,9 +510,9 @@ def measure(
             folder / "native-metrics.json",
         ],
         parent=parent,
-        cpu=preset("physical-facts")["cpu_cores"],
-        memory_gib=memory_gib,
-        seconds=preset("physical-facts")["seconds"],
+        cpu=budget.limits.cpu_cores,
+        memory_gib=budget.limits.memory_bytes >> 30,
+        seconds=budget.timeout_seconds,
         objective=objective,
         analysis_parent=(
             read(jobs.experiment / "jobs" / key / "task.json")
@@ -515,6 +558,7 @@ def measure(
             "propagated_clock": True,
             "parasitics": "full-route SPEF of this candidate",
             "units": {"time": "ns", "power": "W", "area": "um^2"},
+            **({"rcx_model": rcx_model} if rcx_model is not None else {}),
         },
     }
     if objective:
@@ -532,6 +576,7 @@ def resume_layout(
     producer: str,
     *,
     fact_modes: tuple[str, ...] = ("opendb", "orfs", "opensta"),
+    write_result: bool = True,
 ) -> dict[str, Any]:
     deployment = jobs.deployment
     design = deployment.design(jobs.design_id)
@@ -565,7 +610,7 @@ def resume_layout(
         # and change the units consumed by modern physical scripts.
         stage_sdc = jobs.experiment / "placement-source.sdc"
         with zipfile.ZipFile(flat) as bundle:
-            stage_sdc.write_bytes(bundle.read("flow/results/3_place.sdc"))
+            extract_archive_member(bundle, "flow/results/3_place.sdc", stage_sdc)
     checkpoint = jobs.experiment / "placement.zip"
     if not checkpoint.exists():
         placement_archive(flat, placement, checkpoint, stage_sdc)
@@ -632,7 +677,7 @@ def resume_layout(
         objective,
     )
     with zipfile.ZipFile(checkpoint) as bundle:
-        route = json.loads(bundle.read("flow/logs/5_2_route.json"))
+        route = read_archive_json(bundle, "flow/logs/5_2_route.json")
     measured.update(
         route_drc=route["detailedroute__route__drc_errors"],
         flow_archive=str(checkpoint),
@@ -644,4 +689,4 @@ def resume_layout(
             native_flow_dir=str(source / "flow"),
             placement_source_sdc_sha256=digest(stage_sdc),
         )
-    return publish(jobs, measured, modes=fact_modes)
+    return publish(jobs, measured, modes=fact_modes, write_result=write_result)

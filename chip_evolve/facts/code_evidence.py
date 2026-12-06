@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import subprocess
 import zipfile
@@ -14,6 +12,7 @@ from typing import Literal
 
 from openroad_platform_client import KernelClient
 
+from chip_evolve.core.artifact_inputs import archive_member_sha256, read_archive_json
 from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.core.contracts import (
     BusinessInputError,
@@ -366,7 +365,7 @@ def verify_candidate_producer(
                 )
             with zipfile.ZipFile(archive) as bundle:
                 actual = object_at(
-                    freeze(json.loads(bundle.read("manifest.json"))),
+                    freeze(read_archive_json(bundle, "manifest.json")),
                     "$.snapshot.manifest",
                 )
                 if actual.get("receipt") != leaf:
@@ -376,7 +375,7 @@ def verify_candidate_producer(
                         "Native leaf differs from its registered EF receipt",
                     )
                 if not any(
-                    hashlib.sha256(bundle.read(name)).hexdigest() == checkpoint.sha256
+                    archive_member_sha256(bundle, name) == checkpoint.sha256
                     for name in bundle.namelist()
                     if Path(name).name == checkpoint.path.name
                 ):

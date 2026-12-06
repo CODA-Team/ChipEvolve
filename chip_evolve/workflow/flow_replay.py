@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
-import json
 import zipfile
 from pathlib import Path
 from typing import Any
 
+from chip_evolve.core.artifact_inputs import (
+    extract_archive_member,
+    flatten_archive,
+    read_archive_json,
+)
 from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.core.jobs import Jobs, digest
 from chip_evolve.core.resources import preset
@@ -18,7 +22,6 @@ from chip_evolve.facts.flow_recipe import tool_profile
 def replay(
     deployment: Deployment, result_path: Path, experiment: Path
 ) -> dict[str, Any]:
-    from chip_evolve.core.artifact_inputs import flatten_archive
     from chip_evolve.execution.delivery import checkpoint, finish
 
     frame = read(result_path)
@@ -39,7 +42,7 @@ def replay(
     placement = inputs / "placement.odb"
     if not placement.exists():
         with zipfile.ZipFile(archive) as bundle:
-            placement.write_bytes(bundle.read("flow/results/3_place.odb"))
+            extract_archive_member(bundle, "flow/results/3_place.odb", placement)
     checkpoint(
         experiment,
         design_id=frame["design_id"],
@@ -127,7 +130,7 @@ def qualify_prepared_recipe(
     )
     assert checkpoint is not None
     with zipfile.ZipFile(checkpoint) as archive:
-        route = json.loads(archive.read("flow/logs/5_2_route.json"))
+        route = read_archive_json(archive, "flow/logs/5_2_route.json")
     measured.update(
         route_drc=route["detailedroute__route__drc_errors"],
         flow_archive=str(checkpoint),
@@ -140,6 +143,4 @@ def qualify_prepared_recipe(
             "native_search_executed": False,
         },
     )
-    result = publish(jobs, measured)
-    write(experiment / "result.json", result)
-    return result
+    return publish(jobs, measured)

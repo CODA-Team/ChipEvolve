@@ -335,14 +335,14 @@ def test_root_finish_collects_once_and_child_uses_deferred_facts(tmp_path, monke
     )
     result = real_finish(d, experiment)
     assert result["native_candidate_evidence"] == {"verified": True}
-    assert modes == [{}] and calls == [experiment]
+    assert modes == [{"write_result": False}] and calls == [experiment]
     saved = read(experiment / "delivery-checkpoint.json")
     child = experiment / "child"
     child.mkdir()
     saved["native_method"] = {"kind": "native-candidate"}
     write(child / "delivery-checkpoint.json", saved)
     result = real_finish(d, child)
-    assert modes[-1] == {"fact_modes": ("orfs", "opensta")}
+    assert modes[-1] == {"fact_modes": ("orfs", "opensta"), "write_result": False}
     assert calls == [experiment]
 
 

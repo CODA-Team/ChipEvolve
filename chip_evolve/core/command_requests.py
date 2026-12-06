@@ -122,6 +122,26 @@ class RunCommand:
         if candidates is not None:
             positive(candidates, "candidates")
         strategy = validate_strategy(self.capability, self.strategy)
+        overrides = dict(strategy)
+        if self.capability == "flow" and self.candidates is not None:
+            minimum = 3 if rounds >= 2 and overrides.get("agentic") is not False else 2
+            if self.candidates < minimum:
+                raise BusinessInputError(
+                    "invalid_budget",
+                    "$.candidates",
+                    f"Flow requires at least {minimum} candidates",
+                )
+        if (
+            self.capability == "eco"
+            and overrides.get("drt_every_iter") is False
+            and self.rounds is not None
+            and rounds % 8
+        ):
+            raise BusinessInputError(
+                "invalid_budget",
+                "$.rounds",
+                "ECO rounds must be a multiple of 8 when drt_every_iter=false",
+            )
         environment = self.environment or default_environment
         return NormalizedRunCommand(
             config=self.config,
@@ -264,3 +284,4 @@ class ContinueGoalCommand(ResultCommand):
     context: Path
     key: str
     seconds: int = 21600
+    repository_graph: str | None = None

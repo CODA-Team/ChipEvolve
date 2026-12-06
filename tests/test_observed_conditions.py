@@ -129,6 +129,40 @@ def test_equivalent_library_multiset_and_historical_missing_observations(
     assert candidate.read_bytes() == raw
 
 
+def test_different_rcx_models_make_results_incomparable(measured_pair, tmp_path):
+    reference, candidate = measured_pair
+    left, right = [json.loads(path.read_bytes()) for path in (reference, candidate)]
+    left["conditions"]["rcx_model"] = {
+        "set_rc_sha256": "1" * 64,
+        "rcx_rules_sha256": "2" * 64,
+    }
+    right["conditions"]["rcx_model"] = {
+        **left["conditions"]["rcx_model"],
+        "rcx_rules_sha256": "3" * 64,
+    }
+    reference.write_text(json.dumps(left))
+    candidate.write_text(json.dumps(right))
+
+    assert left["condition_id"] == right["condition_id"]
+    assert (
+        load_physical_result(reference).conditions.rcx_model
+        == left["conditions"]["rcx_model"]
+    )
+    for action in (
+        lambda: compare(left, right),
+        lambda: commands.compare(
+            deployment(tmp_path), CompareCommand(candidate, reference)
+        ),
+    ):
+        with pytest.raises(BusinessInputError) as failure:
+            action()
+        assert failure.value.code == "identity_mismatch"
+        assert failure.value.path == "$.conditions.rcx_model"
+
+    del right["conditions"]["rcx_model"]
+    assert compare(left, right)["condition_id"] == left["condition_id"]
+
+
 def test_explicit_pair_conflict_with_older_objective_without_units(tmp_path):
     root = tmp_path / "sources"
     reference, candidate = result_file(root, "a"), result_file(root, "b")

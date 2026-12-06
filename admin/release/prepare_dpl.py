@@ -1,4 +1,4 @@
-"""Prepare and build DPLEvolve's common OpenROAD core for the GCD demo."""
+"""Prepare and build DPLEvolve's common OpenROAD core for a deployed design."""
 
 import argparse
 import hashlib
@@ -8,10 +8,16 @@ import subprocess
 import time
 from pathlib import Path
 
-from gcd_flow import orfs_stage_profile
-from native_toolchain import checkout, openroad_build_args
-from profile_bridge import invoke
-from stack import configuration, get, write
+if __package__:
+    from .gcd_flow import orfs_stage_profile
+    from .native_toolchain import checkout, openroad_build_args
+    from .profile_bridge import invoke
+    from .stack import configuration, get, write
+else:
+    from gcd_flow import orfs_stage_profile
+    from native_toolchain import checkout, openroad_build_args
+    from profile_bridge import invoke
+    from stack import configuration, get, write
 
 
 def git_head(path):
@@ -22,13 +28,19 @@ def git_head(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, required=True, help="running GCD stack")
+    parser.add_argument("--config", type=Path, required=True, help="running stack")
+    parser.add_argument("--design", default="gcd", help="design ID in the deployment")
     parser.add_argument("--build-memory-gib", type=int)
     args = parser.parse_args()
     stack = configuration(args.config)
     root = Path(stack["workspace"])
-    layout = invoke(root, "layout")
     state = Path(stack["state_root"])
+    deployment = json.loads((state / "local.json").read_text())
+    if args.design not in deployment["designs"]:
+        parser.error(f"Unknown deployment design {args.design!r}")
+    design = deployment["designs"][args.design]
+    platform = design["platform"]
+    layout = invoke(root, "layout")
     build_budget = invoke(
         root,
         "admit-build",
@@ -37,8 +49,11 @@ def main():
     )
     args.build_memory_gib = build_budget["memory_bytes"] >> 30
     build_defaults = invoke(root, "preset", kind="code-build")
-    physical_defaults = invoke(root, "preset", kind="gcd-code-physical")
-    deployment = json.loads((state / "local.json").read_text())
+    physical_defaults = invoke(
+        root,
+        "preset",
+        kind="gcd-code-physical" if args.design == "gcd" else "code-physical",
+    )
     get(deployment["kernel_url"] + "/kernel/health")
     module = root / "agent/dplevolve"
     python = module / ".venv/bin/python"
@@ -122,7 +137,7 @@ def main():
         "container_python": layout["python"],
         "kernel_url": deployment["kernel_url"],
         "image": deployment["runtime"]["image"],
-        "design": "gcd",
+        "design": args.design,
         "toolchain": {
             **deployment["toolchain"],
             **pins,
@@ -201,11 +216,10 @@ def main():
         "profile_template": str(profile_path),
         "physical_memory_gib": physical_defaults["memory_gib"],
     }
-    deployment["designs"]["gcd"].update(
-        dpl_case="gcd_nangate45",
-        signal_layers="metal2-metal10",
-        clock_layers="metal4-metal10",
-    )
+    design.setdefault("dpl_case", f"{args.design}_{platform}")
+    if platform == "nangate45":
+        design.setdefault("signal_layers", "metal2-metal10")
+        design.setdefault("clock_layers", "metal4-metal10")
     write(state / "local.json", deployment)
     print(profile_path)
 

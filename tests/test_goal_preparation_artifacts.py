@@ -1,15 +1,14 @@
 """Goal-generated validation inputs must be captured before they exist."""
 
-from tests.contract_fixtures import specialist_request
-
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
 
-from chip_evolve.workflow import goal as native
 from chip_evolve.core.config import Deployment, write
 from chip_evolve.core.contracts import BusinessInputError
+from chip_evolve.workflow import goal as native
+from tests.contract_fixtures import specialist_request
 
 
 @pytest.mark.parametrize("top", ["gcd", "ariane_tile"])
@@ -50,6 +49,11 @@ def test_prepare_declares_generated_csvs_before_running_eda(tmp_path: Path, top:
         "platform": "unit-pdk",
         "libraries": [{"path": str(library)}],
     }
+    if top != "gcd":
+        deployment.design.return_value["goal_prepare"] = {
+            "threads": 6,
+            "timeout_seconds": 1800,
+        }
     jobs = Mock()
     observed = []
 
@@ -57,6 +61,12 @@ def test_prepare_declares_generated_csvs_before_running_eda(tmp_path: Path, top:
         pass
 
     def execute_prepare(key, command, **kwargs):
+        if top == "gcd":
+            assert command[1] == "-exit"
+            assert (kwargs["cpu"], kwargs["seconds"]) == (2, 300)
+        else:
+            assert command[1:3] == ["-threads", "6"]
+            assert (kwargs["cpu"], kwargs["seconds"]) == (6, 1800)
         bench = experiment / "inputs/benchmarks" / top
         assert not (bench / "node.csv").exists()
         assert not (bench / "nets.csv").exists()

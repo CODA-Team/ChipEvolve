@@ -9,9 +9,10 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from chip_evolve.core.artifact_inputs import flatten_archive
+from chip_evolve.core.artifact_inputs import extract_archive_member, flatten_archive
 from chip_evolve.core.config import Deployment, read, write
 from chip_evolve.core.contracts import (
+    BusinessInputError,
     DiagnosisContextRef,
     ObjectiveRef,
     PhysicalResult,
@@ -27,10 +28,46 @@ from chip_evolve.core.resources import (
 )
 from chip_evolve.core.result_io import (
     check_specialist_call,
+    object_at,
+    path_value,
+    read_document,
+    required,
     specialist_reply,
+    text,
     wire_object,
 )
 from chip_evolve.facts.source_snapshot import environment, freeze, inventory
+
+
+def _replay_source(code_source: Path) -> tuple[Path, str | None]:
+    source = code_source.resolve()
+    if not source.is_file() or source.suffix.lower() != ".json":
+        return source, None
+    _, frame = read_document(source)
+    method = object_at(frame.get("native_method"), "$.native_method")
+    choice_path = "$.native_method.choice"
+    choice = object_at(method.get("choice"), choice_path)
+    if method.get("kind") != "native-search" or choice.get("accepted") is not True:
+        raise BusinessInputError(
+            "invalid_source",
+            "$.code_source",
+            "DPL result must record an accepted native promotion",
+        )
+    repository = path_value(
+        required(choice, "source_repo", choice_path),
+        source.parent,
+        choice_path + ".source_repo",
+    )
+    revision = text(
+        required(choice, "source_ref", choice_path), choice_path + ".source_ref"
+    )
+    if not repository.is_dir():
+        raise BusinessInputError(
+            "missing_file",
+            "$.code_source",
+            f"Promoted DPL source repository is unavailable: {repository}",
+        )
+    return repository, revision
 
 
 def materialize_dpl_replay(installation: Path, state: Path, experiment: Path) -> Path:
@@ -136,6 +173,19 @@ def _run_dpl_transport(
     deadline = time.time() + args.seconds
     design = deployment.design(args.design)
     binding = {**deployment.value["professional"]["dpl"], **args.strategy_overrides}
+    replay_source = None
+    installation = None
+    if args.operation == "replay":
+        if args.code_source:
+            replay_source = _replay_source(args.code_source)
+        elif candidate_source := binding.get("candidate_source"):
+            installation = Path(candidate_source) / "install/OpenROAD"
+        else:
+            raise BusinessInputError(
+                "missing_field",
+                "$.code_source",
+                "DPL replay requires --code-source or professional.dpl.candidate_source",
+            )
     python = binding.get("python") or str(Path(binding["source"]) / ".venv/bin/python")
     if not Path(python).is_absolute() or not Path(python).is_file():
         raise ValueError(
@@ -190,7 +240,7 @@ def _run_dpl_transport(
     with zipfile.ZipFile(flat) as archive:
         for name in archive.namelist():
             if name.startswith("flow/results/"):
-                (input_root / Path(name).name).write_bytes(archive.read(name))
+                extract_archive_member(archive, name, input_root / Path(name).name)
     profile_path = experiment / "profile.json"
     profile = {
         **template,
@@ -284,38 +334,36 @@ def _run_dpl_transport(
             "evolve_default",
         )
     ]
-    if args.operation == "replay":
-        if args.code_source:
-            variant = Path(profile["state_root"]) / "replayed-code"
-            freeze(
-                args.code_source.resolve(), variant / "dpl_evolve", git_metadata=True
-            )
-            folder = experiment / "code-build"
-            folder.mkdir()
-            invoke(
-                [
-                    python,
-                    str(source / "scripts/workspace/build_openroad_variant_relink.py"),
-                    "--variant-root",
-                    str(variant),
-                    "--dpl-src",
-                    str(variant / "dpl_evolve"),
-                    "--core-root",
-                    profile["core_root"],
-                    "--threads",
-                    str(variant_threads),
-                ],
-                source,
-                env,
-                folder,
-                args.seconds,
-            )
-            candidate = variant / "install/OpenROAD/bin/openroad"
-        else:
-            installation = Path(binding["candidate_source"]) / "install/OpenROAD"
-            candidate = materialize_dpl_replay(
-                installation, Path(profile["state_root"]), experiment
-            )
+    if replay_source is not None:
+        repository, revision = replay_source
+        variant = Path(profile["state_root"]) / "replayed-code"
+        freeze(repository, variant / "dpl_evolve", git_metadata=True, git_ref=revision)
+        folder = experiment / "code-build"
+        folder.mkdir()
+        invoke(
+            [
+                python,
+                str(source / "scripts/workspace/build_openroad_variant_relink.py"),
+                "--variant-root",
+                str(variant),
+                "--dpl-src",
+                str(variant / "dpl_evolve"),
+                "--core-root",
+                profile["core_root"],
+                "--threads",
+                str(variant_threads),
+            ],
+            source,
+            env,
+            folder,
+            args.seconds,
+        )
+        candidate = variant / "install/OpenROAD/bin/openroad"
+        baseline_tags.append(("evolve_default", "source-replay", str(candidate)))
+    elif installation is not None:
+        candidate = materialize_dpl_replay(
+            installation, Path(profile["state_root"]), experiment
+        )
         baseline_tags.append(("evolve_default", "source-replay", str(candidate)))
     results = {}
     for method, tag, binary in baseline_tags:

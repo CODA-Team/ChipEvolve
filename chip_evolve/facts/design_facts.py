@@ -242,7 +242,9 @@ def publish(
     *,
     result_path: Path | None = None,
     modes: tuple[str, ...] = ("opendb", "orfs", "opensta"),
+    write_result: bool = True,
 ) -> dict[str, Any]:
+    """Publish facts and return the frame for the owner of final delivery."""
     snapshot_ids = dict(measured.get("snapshot_ids", {}))
     exports = dict(measured.get("exports", {}))
     deployment = jobs.deployment
@@ -384,7 +386,6 @@ def publish(
     else:
         frame.pop("deferred_facts", None)
     destination = result_path or jobs.experiment / "result.json"
-    write(destination, frame)
     write(destination.parent / "queried-facts.json", facts)
     lifecycle = jobs.experiment / "published-facts-lifecycle.json"
     if lifecycle.exists():
@@ -397,6 +398,8 @@ def publish(
                 "snapshot_ids": snapshot_ids,
             },
         )
+    if write_result:
+        write(destination, frame)
     return frame
 
 

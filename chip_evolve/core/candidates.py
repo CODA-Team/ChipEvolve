@@ -36,23 +36,36 @@ def deliver_candidates(
     *,
     native_campaign: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    rows = []
-    for path in paths:
-        frame = result_frame(path)
-        failed = violations(frame)
-        rows.append(
-            {
-                "result": str(path.resolve()),
-                "sha256": digest(path),
-                "run_id": frame["run_id"],
-                "design_id": frame["design_id"],
-                "objective_id": frame["objective_id"],
-                "condition_id": frame["condition_id"],
-                "metrics": frame["metrics"],
-                "constraint_violations": failed,
-                "final_feasible": not failed,
-            }
-        )
+    return write_candidate_delivery(
+        experiment,
+        [candidate_row(path) for path in paths],
+        native_campaign=native_campaign,
+    )
+
+
+def candidate_row(path: Path) -> dict[str, Any]:
+    frame = result_frame(path)
+    failed = violations(frame)
+    return {
+        "result": str(path.resolve()),
+        "sha256": digest(path),
+        "run_id": frame["run_id"],
+        "design_id": frame["design_id"],
+        "objective_id": frame["objective_id"],
+        "condition_id": frame["condition_id"],
+        "metrics": frame["metrics"],
+        "constraint_violations": failed,
+        "final_feasible": not failed,
+    }
+
+
+def write_candidate_delivery(
+    experiment: Path,
+    rows: list[dict[str, Any]],
+    *,
+    native_campaign: dict[str, Any] | None = None,
+    branch_outcomes: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     if (
         not rows
         or len({(r["design_id"], r["objective_id"], r["condition_id"]) for r in rows})
@@ -81,5 +94,7 @@ def deliver_candidates(
             native_search_completed=False,
             evidence_only=True,
         )
+    if branch_outcomes is not None:
+        delivery["branch_outcomes"] = branch_outcomes
     write(experiment / "result.json", delivery)
     return delivery

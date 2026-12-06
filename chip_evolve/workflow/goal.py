@@ -23,6 +23,7 @@ from chip_evolve.core.native_process import invoke
 from chip_evolve.core.resources import (
     admit_native_profile,
     ensure_specialist_plan,
+    goal_prepare_budget,
     preset,
 )
 from chip_evolve.core.result_io import (
@@ -32,6 +33,11 @@ from chip_evolve.core.result_io import (
 )
 from chip_evolve.core.runtime import container
 from chip_evolve.facts.source_snapshot import environment, freeze, inventory
+
+_GOAL_PROMOTION_POLICIES = {
+    "strict_evidence": "strict_evidence",
+    "power_first": "power_first_promotion",
+}
 
 
 def _goal_targets(targets: dict[str, float], objective: Path) -> dict[str, float]:
@@ -151,7 +157,7 @@ def _run_goal_transport(
             )
         config["students"] = students[: args.candidates]
     if "promotion_policy" in binding:
-        config["promotion"] = binding["promotion_policy"]
+        config["promotion"] = _GOAL_PROMOTION_POLICIES[binding["promotion_policy"]]
     source = experiment / "controller"
     freeze(
         Path(binding["source"]),
@@ -213,11 +219,14 @@ def _run_goal_transport(
         )
         + "\n"
     )
+    prepare_budget = goal_prepare_budget(design)
+    prepare_command = [deployment.value["tools"]["openroad"]]
+    if design.get("goal_prepare", {}).get("threads") is not None:
+        prepare_command.extend(("-threads", str(prepare_budget.native_threads)))
+    prepare_command.extend(("-exit", str(script)))
     jobs.command(
         "prepare",
-        container(
-            deployment, [deployment.value["tools"]["openroad"], "-exit", str(script)]
-        ),
+        container(deployment, prepare_command),
         # The CSVs are produced by this command, so a pre-run glob omits them.
         capture=[
             script,
@@ -229,9 +238,9 @@ def _run_goal_transport(
             bench / "nets.csv",
         ],
         parent=frame["run_id"],
-        seconds=preset("specialist-input")["seconds"],
-        memory_gib=preset("specialist-input")["memory_gib"],
-        cpu=preset("specialist-input")["cpu_cores"],
+        seconds=prepare_budget.timeout_seconds,
+        memory_gib=prepare_budget.limits.memory_bytes >> 30,
+        cpu=prepare_budget.limits.cpu_cores,
         objective=objective,
         kind="specialist-input",
     )

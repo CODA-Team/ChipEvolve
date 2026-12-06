@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import shutil
 import zipfile
 from pathlib import Path
 from typing import Any
 
+from chip_evolve.core.artifact_inputs import (
+    archive_member_sha256,
+    extract_archive_member,
+    read_archive_json,
+)
+from chip_evolve.core.candidates import candidate_row, write_candidate_delivery
 from chip_evolve.core.config import Deployment, business_lock, read, write
 from chip_evolve.core.contracts import (
     BusinessInputError,
@@ -17,6 +21,7 @@ from chip_evolve.core.contracts import (
 )
 from chip_evolve.core.jobs import Jobs, digest
 from chip_evolve.core.lifecycle import WorkPending
+from chip_evolve.core.resources import measurement_budget
 from chip_evolve.core.result_io import (
     count,
     file_ref,
@@ -27,7 +32,7 @@ from chip_evolve.core.result_io import (
     required,
     text,
 )
-from chip_evolve.execution.physical import measure
+from chip_evolve.execution.physical import measure, measurement_key
 from chip_evolve.facts.design_facts import publish
 
 
@@ -98,7 +103,7 @@ def collect_completed(
             )
         campaign_id, _ = _matching_campaign(experiment, summary)
         _deliver_candidates(
-            deployment, design_id, experiment, objective.path, campaign_id=campaign_id
+            deployment, design_id, experiment, objective, campaign_id=campaign_id
         )
         return _collection(experiment / "result.json")
 
@@ -119,7 +124,7 @@ def collect_failed_evidence(
                     deployment,
                     design_id,
                     experiment,
-                    objective.path,
+                    objective,
                     campaign_id=native["campaign_id"],
                     output=output,
                     native_campaign=native,
@@ -207,7 +212,7 @@ def _deliver_candidates(
     deployment: Deployment,
     design_id: str,
     experiment: Path,
-    objective: Path,
+    objective: ObjectiveRef,
     *,
     campaign_id: str,
     output: Path | None = None,
@@ -215,97 +220,138 @@ def _deliver_candidates(
 ) -> dict[str, Any]:
     """Deliver actual finished physical branches; the caller checks campaign state."""
     design = deployment.design(design_id)
-    source = experiment / "source"
+    flow = experiment / "source/flow"
+    state = experiment / "platform-state"
     output = output or experiment
-    routes = []
-    for path in sorted(
-        (experiment / "platform-state").glob("iteration-*/slot-*-route_finish.json")
-    ):
-        native = read(path)
-        if native["status"] != "succeeded":
-            continue
-        terminal = native["terminal_run"]
-        if (
-            native.get("campaign_id") != campaign_id
-            or terminal.get("experiment_id") != campaign_id
-            or terminal.get("run_id") != native["run_id"]
-            or terminal.get("status") != "succeeded"
-        ):
-            raise ValueError(
-                f"Flow route receipt does not belong to campaign {campaign_id}: {path}"
-            )
-        routes.append((path, native))
-    if not routes:
-        raise RuntimeError("No completed native Flow candidate")
     output.mkdir(exist_ok=True)
     jobs = Jobs(deployment, design_id, experiment)
+    budget = measurement_budget(design)
     candidates = []
-    for path, native in routes:
-        record = {"run": native["terminal_run"], "artifacts": native["artifacts"]}
-        folder = output / (path.parent.name + "-" + str(native["candidate_slot"]))
-        folder.mkdir(exist_ok=True)
-        files = {}
-        for suffix, kind in {
-            "odb": "raw_design_database",
-            "spef": "raw_parasitics",
-        }.items():
-            file = folder / ("6_final." + suffix)
-            jobs.materialize(record, kind, file, suffix="/6_final." + suffix)
-            files[suffix] = file
-        archive = folder / "flow.zip"
-        jobs.materialize(record, "flow_archive", archive)
-        measurement = experiment / (folder.name + "-common") / "measurement.json"
-        measured = (
-            read(measurement)
-            if measurement.exists()
-            else measure(
-                jobs,
-                folder.name + "-common",
-                files["odb"],
-                files["spef"],
-                Path(design["sdc"]),
-                native["run_id"],
-                objective,
-            )
-        )
-        if measured["physical_run_id"] != native["run_id"]:
-            raise ValueError("Saved measurement belongs to another physical run")
-        config = folder / "config.mk"
-        recover_config(source / "flow", experiment / "platform-state", native, config)
-        with zipfile.ZipFile(archive) as bundle:
-            route = json.loads(bundle.read("flow/logs/5_2_route.json"))
-        measured.update(
-            route_drc=route["detailedroute__route__drc_errors"],
-            flow_archive=str(archive),
-            candidate_id=native["candidate_id"],
-            native_config=str(config),
-            native_flow_dir=str(source / "flow"),
-            native_score="Retained in original Flow reports/CP0 feedback",
-        )
-        if (experiment / "recipe.json").is_file():
-            measured["flow_recipe"] = str(experiment / "recipe.json")
-        if native_campaign is not None:
-            measured["native_campaign"] = native_campaign
-            measured["native_method"] = {
-                "kind": "completed-physical-evidence-of-failed-flow-search",
-                "native_campaign": native_campaign,
-                "native_search_completed": False,
-            }
-        candidate_frame = publish(
-            jobs,
-            measured,
-            result_path=folder / "result.json",
-            modes=("orfs", "opensta"),
-        )
-        write(folder / "result.json", candidate_frame)
-        candidates.append(candidate_frame)
-    write(output / "candidates.json", candidates)
-    from chip_evolve.core.candidates import deliver_candidates
+    rows = []
+    outcomes = []
+    runs = set()
+    pending: WorkPending | None = None
+    for path in sorted(state.glob("iteration-*/slot-*-route_finish.json")):
+        outcome = {"receipt": str(path)}
+        outcomes.append(outcome)
+        try:
+            native = read(path)
+            status = text(native["status"], "$.flow.route.status")
+            outcome["native_status"] = status
+            if status != "succeeded":
+                raise ValueError(f"Native Flow route ended with status {status}")
+            run_id = identifier(native["run_id"], "$.flow.route.run_id")
+            terminal = native["terminal_run"]
+            if (
+                native.get("campaign_id") != campaign_id
+                or terminal.get("experiment_id") != campaign_id
+                or terminal.get("run_id") != run_id
+                or terminal.get("status") != "succeeded"
+            ):
+                raise ValueError(
+                    f"Flow route receipt does not belong to campaign {campaign_id}"
+                )
+            slot = count(native["candidate_slot"], "$.flow.route.candidate_slot")
+            if path.name != f"slot-{slot}-route_finish.json":
+                raise ValueError("Flow route receipt belongs to another slot")
+            candidate_id = text(native["candidate_id"], "$.flow.route.candidate_id")
+            outcome.update(candidate_id=candidate_id, run_id=run_id)
 
-    return deliver_candidates(
+            record = {"run": terminal, "artifacts": native["artifacts"]}
+            folder = output / f"{path.parent.name}-{slot}"
+            folder.mkdir(exist_ok=True)
+            config = folder / "config.mk"
+            recover_config(flow, state, native, config)
+            archive = folder / "flow.zip"
+            jobs.materialize(record, "flow_archive", archive)
+            with zipfile.ZipFile(archive) as bundle:
+                route = read_archive_json(bundle, "flow/logs/5_2_route.json")
+            drc = count(route["detailedroute__route__drc_errors"], "$.route_drc")
+            files = {}
+            for suffix, kind in (
+                ("odb", "raw_design_database"),
+                ("spef", "raw_parasitics"),
+            ):
+                file = folder / ("6_final." + suffix)
+                jobs.materialize(record, kind, file, suffix="/6_final." + suffix)
+                files[suffix] = file
+            key = folder.name + "-common"
+            measurement = experiment / measurement_key(key, budget) / "measurement.json"
+            measured = (
+                read(measurement)
+                if measurement.exists()
+                else measure(
+                    jobs,
+                    key,
+                    files["odb"],
+                    files["spef"],
+                    Path(design["sdc"]),
+                    run_id,
+                    objective.path,
+                )
+            )
+            if measured["physical_run_id"] != run_id:
+                raise ValueError("Saved measurement belongs to another physical run")
+            measured.update(
+                route_drc=drc,
+                flow_archive=str(archive),
+                candidate_id=candidate_id,
+                native_config=str(config),
+                native_flow_dir=str(flow),
+                native_score="Retained in original Flow reports/CP0 feedback",
+            )
+            if (experiment / "recipe.json").is_file():
+                measured["flow_recipe"] = str(experiment / "recipe.json")
+            if native_campaign is not None:
+                measured["native_campaign"] = native_campaign
+                measured["native_method"] = {
+                    "kind": "completed-physical-evidence-of-failed-flow-search",
+                    "native_campaign": native_campaign,
+                    "native_search_completed": False,
+                }
+            result_path = folder / "result.json"
+            frame = publish(
+                jobs, measured, result_path=result_path, modes=("orfs", "opensta")
+            )
+            row = candidate_row(result_path)
+            if (row["design_id"], row["objective_id"], row["condition_id"]) != (
+                design_id,
+                objective.objective_id,
+                objective.condition_id,
+            ):
+                raise ValueError(
+                    "Flow candidate measurement differs from the campaign objective"
+                )
+            if row["run_id"] in runs:
+                raise ValueError(
+                    "Flow candidate duplicates a delivered measurement run"
+                )
+        except WorkPending as error:
+            outcome.update(status="pending", pending=error.receipt)
+            pending = pending or error
+        except Exception as error:
+            # Branch-local failures must leave completed sibling evidence available.
+            outcome.update(
+                status="rejected", error_type=type(error).__name__, detail=str(error)
+            )
+        else:
+            candidates.append(frame)
+            rows.append(row)
+            runs.add(row["run_id"])
+            outcome.update(status="delivered", result=row["result"])
+    write(output / "branch-outcomes.json", outcomes)
+    write(output / "candidates.json", candidates)
+    if pending is not None:
+        raise pending
+    if not rows:
+        raise RuntimeError(
+            "No valid completed native Flow candidate; see branch-outcomes.json"
+        )
+    return write_candidate_delivery(
         output,
-        [Path(row["native_config"]).parent / "result.json" for row in candidates],
+        rows,
         native_campaign=native_campaign,
+        branch_outcomes=outcomes,
     )
 
 
@@ -322,9 +368,10 @@ def recover_config(
     for path in (state / "checkpoints").glob("iteration-*/native-state.zip"):
         with zipfile.ZipFile(path) as bundle:
             for member in bundle.namelist():
-                if Path(member).name == name:
-                    content = bundle.read(member)
-                    if hashlib.sha256(content).hexdigest() == wanted:
-                        destination.write_bytes(content)
-                        return
+                if (
+                    Path(member).name == name
+                    and archive_member_sha256(bundle, member) == wanted
+                ):
+                    extract_archive_member(bundle, member, destination)
+                    return
     raise ValueError("Cannot recover the actual native candidate configuration")

@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import hashlib
+import io
+import json
 import re
+import shutil
 import zipfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from chip_evolve.core.config import read
+from chip_evolve.core.config import atomic_output, read
 from chip_evolve.core.contracts import (
     FlowRecipe,
     Handoff,
@@ -143,13 +146,53 @@ def input_contract(
     }
 
 
+def archive_member_sha256(bundle: zipfile.ZipFile, member: str) -> str:
+    with bundle.open(member) as src:
+        return hashlib.file_digest(src, "sha256").hexdigest()
+
+
+def extract_archive_member(
+    bundle: zipfile.ZipFile, member: str, destination: Path
+) -> None:
+    with (
+        bundle.open(member) as src,
+        atomic_output(destination) as temporary,
+        temporary.open("wb") as dst,
+    ):
+        shutil.copyfileobj(src, dst, length=1024 * 1024)
+
+
+def read_archive_json(bundle: zipfile.ZipFile, member: str) -> Any:
+    """Read bounded JSON metadata separately from streamed checkpoint data."""
+    info = bundle.getinfo(member)
+    if info.file_size > 64 * 1024 * 1024:
+        raise ValueError("Archive JSON metadata exceeds 64 MiB: " + member)
+    with bundle.open(info) as src:
+        return json.load(src)
+
+
+def _copy_member(
+    original: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    output: zipfile.ZipFile,
+    name: str,
+) -> None:
+    destination = zipfile.ZipInfo(name)
+    destination.compress_type = output.compression
+    destination.file_size = info.file_size
+    with original.open(info) as src, output.open(destination, "w") as dst:
+        shutil.copyfileobj(src, dst, length=1024 * 1024)
+
+
 def placement_archive(source: Path, odb: Path, destination: Path, sdc: Path) -> None:
     """Keep native predecessors, replace placement, and omit stale successors."""
     with (
+        atomic_output(destination) as temporary,
         zipfile.ZipFile(source) as original,
-        zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as output,
+        zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED) as output,
     ):
-        for name in original.namelist():
+        for info in original.infolist():
+            name = info.filename
             parts = Path(name).parts
             if len(parts) < 3 or parts[:2] not in {
                 ("flow", "results"),
@@ -166,7 +209,7 @@ def placement_archive(source: Path, odb: Path, destination: Path, sdc: Path) -> 
                 "flow/results/3_place.sdc",
             }:
                 continue
-            output.writestr(name, original.read(name))
+            _copy_member(original, info, output, name)
         for name in ("3_5_place_dp.odb", "3_place.odb"):
             output.write(odb, "flow/results/" + name)
         output.write(sdc, "flow/results/3_place.sdc")
@@ -175,20 +218,24 @@ def placement_archive(source: Path, odb: Path, destination: Path, sdc: Path) -> 
 def verify_stage_archive(path: Path, expected_sha256: str, phase: str) -> list[str]:
     with zipfile.ZipFile(path) as bundle:
         for name in ("3_5_place_dp.odb", "3_place.odb"):
-            if (
-                hashlib.sha256(bundle.read("flow/results/" + name)).hexdigest()
-                != expected_sha256
-            ):
+            if archive_member_sha256(bundle, "flow/results/" + name) != expected_sha256:
                 raise ValueError("Predecessor placement was overwritten: " + name)
-        log = bundle.read("flow/combined.log").decode()
-    # CTS can run its own legal placement; it may not regenerate its predecessor.
-    if (
-        "Running detail_place.tcl, stage 3_5_place_dp" in log
-        or "synth_canonicalize.tcl" in log
-    ):
-        raise ValueError("The stage restarted upstream synthesis/placement")
-    predecessor = "3_place" if phase == "cts" else "4_cts"
-    consumed = re.findall(r"[^\n]*read_db[^\n]*/" + predecessor + r"\.odb[^\n]*", log)
+        predecessor = "3_place" if phase == "cts" else "4_cts"
+        read_db = re.compile(r"read_db[^\n]*/" + predecessor + r"\.odb")
+        consumed = []
+        with (
+            bundle.open("flow/combined.log") as src,
+            io.TextIOWrapper(src, encoding="utf-8", newline="\n") as log,
+        ):
+            for line in log:
+                # CTS may legalize placement without regenerating its predecessor.
+                if (
+                    "Running detail_place.tcl, stage 3_5_place_dp" in line
+                    or "synth_canonicalize.tcl" in line
+                ):
+                    raise ValueError("The stage restarted upstream synthesis/placement")
+                if read_db.search(line):
+                    consumed.append(line.removesuffix("\n"))
     if not consumed:
         raise ValueError("No evidence that the stage read its intended predecessor")
     return consumed
@@ -197,11 +244,13 @@ def verify_stage_archive(path: Path, expected_sha256: str, phase: str) -> list[s
 def flatten_archive(original: Path, destination: Path) -> None:
     """Normalize the stock nested ORFS tree and A2's already-flat tree alike."""
     with (
+        atomic_output(destination) as temporary,
         zipfile.ZipFile(original) as source,
-        zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as result,
+        zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as result,
     ):
         names = set()
-        for name in source.namelist():
+        for info in source.infolist():
+            name = info.filename
             parts = Path(name).parts
             if (
                 len(parts) < 3
@@ -212,7 +261,7 @@ def flatten_archive(original: Path, destination: Path) -> None:
                     ("flow", "reports"),
                     ("flow", "objects"),
                 }
-                or name.endswith("/")
+                or info.is_dir()
             ):
                 continue
             target = "flow/" + parts[1] + "/" + parts[-1]
@@ -221,7 +270,7 @@ def flatten_archive(original: Path, destination: Path) -> None:
                     "Choose one design/revision checkpoint, not a mixed archive"
                 )
             names.add(target)
-            result.writestr(target, source.read(name))
+            _copy_member(source, info, result, target)
 
 
 def build_handoff(

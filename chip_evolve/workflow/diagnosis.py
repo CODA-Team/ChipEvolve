@@ -287,15 +287,29 @@ def diagnose(
     )
     (folder / "driver.stdout").write_text(process.stdout)
     (folder / "driver.stderr").write_text(process.stderr)
-    if process.returncode not in {0, 2} or not process.stdout.strip():
-        raise RuntimeError("Query investigation failed; original trace retained")
-    state = json.loads(process.stdout)
+    failure = (
+        f"Query investigation failed (exit {process.returncode}). Inspect {folder}"
+    )
+    if process.returncode not in {0, 1, 2}:
+        raise RuntimeError(failure)
+    try:
+        state = json.loads(process.stdout)
+    except json.JSONDecodeError as error:
+        raise RuntimeError(failure) from error
+    if not isinstance(state, dict) or not isinstance(state.get("scopes"), list):
+        raise RuntimeError(failure)
     if not any(
-        scope["design_id"] == frame["design_id"] and scope["run_id"] == frame["run_id"]
+        isinstance(scope, dict)
+        and scope.get("design_id") == frame["design_id"]
+        and scope.get("run_id") == frame["run_id"]
         for scope in state["scopes"]
     ):
         raise ValueError("Diagnosis belongs to another design")
-    if state["answer"] is None or not state["evidence"]:
+    if (
+        process.returncode == 1
+        or state.get("answer") is None
+        or not state.get("evidence")
+    ):
         raise RuntimeError(
             "Query has no supported final diagnosis: "
             + (state.get("stop_reason") or "no final answer with evidence")

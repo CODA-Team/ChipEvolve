@@ -42,7 +42,7 @@ Run `python3 chip-evolve.py --config CONFIG COMMAND`. Each command accepts
 | `validate` | `--result`, `--against`, `--key` | Independently verify a saved result against the reference. |
 | `select` | `--result`, `--reason`, `--validation` | Record adoption using a passing validation receipt for the selected result. |
 | `resume` | `--design`, `--key` | Recover an existing experiment's execution or delivery from saved state. |
-| `continue-goal` | `--result`, `--context`, `--key`, `--seconds` | Run one round from a qualified Goal source parent with completed power targets. The diagnosis snapshot must belong to the source result. The default budget is 21,600 seconds. |
+| `continue-goal` | `--result`, `--context`, `--key`, `--seconds`, `--repository-graph` | Run one round from a qualified Goal source parent with completed power targets. The diagnosis snapshot must belong to the source result. The default budget is 21,600 seconds. |
 | `status` | `--design` | Inspect experiments, active jobs, and recorded native progress. |
 | `watch` | `--design`, `--run-id` | Observe an Execution Foundation run for the design. |
 | `show` | `--result` | Display a saved result. |

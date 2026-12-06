@@ -6,11 +6,11 @@ from pathlib import Path
 import pytest
 from eda_toolkits.objectives import objective_id
 
-from chip_evolve.workflow import commands, professional
-from chip_evolve.execution import physical
 from chip_evolve.core.command_requests import RunCommand
 from chip_evolve.core.config import read, write
 from chip_evolve.core.jobs import digest
+from chip_evolve.execution import physical
+from chip_evolve.workflow import commands, professional
 from tests.test_final_fanout_facts import run_measurement
 
 
@@ -151,6 +151,38 @@ def test_native_qualification_reserves_the_configured_threads(tmp_path):
     jobs.command = capture
     with pytest.raises(ReachedExecution):
         physical.qualify(jobs, odb, "native-source", objective, tmp_path)
+
+
+def test_qualification_records_rcx_model_in_measurement_and_fact_metadata(
+    tmp_path, monkeypatch
+):
+    jobs, odb, _spef, _sdc, objective, _goal = bound_measurement(tmp_path)
+    set_rc = tmp_path / "setRC.tcl"
+    rules = tmp_path / "rcx_patterns.rules"
+    set_rc.write_text("routing RC")
+    rules.write_text("extraction rules")
+    measure_command = jobs.command
+
+    def command(key, argv, **options):
+        if key != "qualification":
+            return measure_command(key, argv, **options)
+        output = jobs.experiment / "qualification"
+        (output / "final.odb").write_bytes(b"routed layout")
+        (output / "final.spef").write_bytes(b"extracted parasitics")
+        write(output / "native-metrics.json", {"route__drc_errors": 0})
+        return {"run": {"run_id": "extraction"}}
+
+    jobs.command = command
+    monkeypatch.setattr(physical, "publish", lambda _jobs, frame, **_kwargs: frame)
+    measured = physical.qualify(jobs, odb, "native-source", objective, tmp_path)
+    model = {"set_rc_sha256": digest(set_rc), "rcx_rules_sha256": digest(rules)}
+    assert measured["conditions"]["rcx_model"] == model
+    assert (
+        read(jobs.experiment / "common/measurement.json")["conditions"]["rcx_model"]
+        == model
+    )
+    metrics = read(measured["files"]["metrics"])
+    assert metrics["metric_context"]["evaluation_conditions"]["rcx_model"] == model
 
 
 @pytest.mark.parametrize("entry", ["baseline", "qualify"])

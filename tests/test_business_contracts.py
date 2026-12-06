@@ -8,8 +8,17 @@ from pathlib import Path
 import pytest
 from eda_toolkits.objectives import condition_id, objective_id
 
-from chip_evolve.core.contracts import BusinessInputError, CandidateCollection, PhysicalResult
-from chip_evolve.core.result_io import load_physical_result, load_result, wire_object
+from chip_evolve.core.contracts import (
+    BusinessInputError,
+    CandidateCollection,
+    PhysicalResult,
+)
+from chip_evolve.core.result_io import (
+    load_objective_ref,
+    load_physical_result,
+    load_result,
+    wire_object,
+)
 
 
 def result_file(root: Path, name: str = "baseline", power: float = 1.0) -> Path:
@@ -172,6 +181,19 @@ def test_objective_shape_checked_before_downstream_consumption(tmp_path, field):
         load_result(path)
 
 
+def test_loading_objective_rejects_unsupported_hard_constraint(tmp_path):
+    result_file(tmp_path)
+    objective = tmp_path / "objective.json"
+    goal = json.loads(objective.read_text())
+    goal["constraints"]["setup_wns_ns_min"] = 0
+    goal["objective_id"] = objective_id(goal)
+    objective.write_text(json.dumps(goal))
+
+    with pytest.raises(BusinessInputError, match="unsupported_constraint") as caught:
+        load_objective_ref(objective)
+    assert caught.value.path == "$.constraints.setup_wns_ns_min"
+
+
 def test_unknown_schema_and_wrong_goal_identity_fail_closed(tmp_path):
     path = result_file(tmp_path)
     frame = json.loads(path.read_text())
@@ -227,7 +249,12 @@ def test_typed_handoff_preserves_legacy_wire_and_roles(tmp_path):
     from types import SimpleNamespace
 
     from chip_evolve.core.artifact_inputs import build_handoff, input_contract
-    from chip_evolve.core.contracts import DplInputs, EcoInputs, FlowSourceInputs, GoalInputs
+    from chip_evolve.core.contracts import (
+        DplInputs,
+        EcoInputs,
+        FlowSourceInputs,
+        GoalInputs,
+    )
     from tests.test_professional_handoff_contract import registered_source
 
     path = result_file(tmp_path)

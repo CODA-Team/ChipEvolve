@@ -4,9 +4,9 @@ from copy import deepcopy
 
 import pytest
 
-from tests.test_design_fact_materialization import publication
 from chip_evolve.core.jobs import digest
 from chip_evolve.facts.design_facts import publish
+from tests.test_design_fact_materialization import publication
 
 
 @pytest.mark.parametrize("seconds", [300, 1800])
@@ -91,8 +91,8 @@ def test_explicit_fact_memory_keeps_full_views_and_reuses_its_own_tasks(
 
 
 def test_measurement_memory_changes_only_reservation_and_explicit_task_key(tmp_path):
-    from tests.test_final_fanout_facts import run_measurement
     from chip_evolve.execution.physical import measure
+    from tests.test_final_fanout_facts import run_measurement
 
     jobs, (odb, spef, sdc), _ = run_measurement(tmp_path, 0)
     jobs.deployment.value["designs"]["example"]["fact_execution"] = {"memory_gib": 4}
@@ -115,3 +115,36 @@ def test_measurement_memory_changes_only_reservation_and_explicit_task_key(tmp_p
     assert task["cpu"] == 2 and task["seconds"] == 300
     assert all(p in task["capture"] for p in (odb, spef, sdc))
     assert str(tmp_path / "common-m4/measure.tcl") in argv
+
+
+@pytest.mark.parametrize(
+    ("settings", "key", "threads", "seconds"),
+    [
+        ({}, "common", 2, 300),
+        ({"threads": 6}, "common-j6", 6, 300),
+        ({"timeout_seconds": 1800}, "common-t1800", 2, 1800),
+        ({"threads": 6, "timeout_seconds": 1800}, "common-t1800-j6", 6, 1800),
+    ],
+)
+def test_measurement_budget_controls_native_threads_and_ef_reservation(
+    tmp_path, settings, key, threads, seconds
+):
+    from tests.test_final_fanout_facts import run_measurement
+
+    jobs, _, run = run_measurement(tmp_path, 0)
+    if settings:
+        jobs.deployment.value["designs"]["example"]["measurement"] = settings
+
+    class Submitted(Exception):
+        pass
+
+    def capture(task_key, argv, **budget):
+        assert task_key == key
+        assert argv[argv.index("-threads") + 1] == str(threads)
+        assert budget["cpu"] == threads
+        assert budget["seconds"] == seconds
+        raise Submitted
+
+    jobs.command = capture
+    with pytest.raises(Submitted):
+        run()

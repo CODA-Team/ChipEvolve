@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -166,6 +167,7 @@ class MeasurementConditions:
     propagated_clock: bool | None
     parasitics: str | None
     units: Mapping[str, str] | None
+    rcx_model: Mapping[str, str] | None = None
 
 
 def _condition_fields(row: JSONValue) -> dict[str, JSONValue]:
@@ -181,6 +183,7 @@ def _condition_fields(row: JSONValue) -> dict[str, JSONValue]:
             "clock_period_ns",
             "propagated_clock",
             "sdc_sha256",
+            "rcx_model",
         )
         if key in row
     }
@@ -542,7 +545,7 @@ _STRATEGY_SPECS: dict[SpecialistKind, dict[str, tuple[str, tuple[str, ...] | Non
         "repository_graph": ("choice", ("on", "off")),
     },
     "eco": {
-        "path_group": ("nonempty_str", None),
+        "path_group": ("path_group", None),
         "drt_every_iter": ("bool", None),
     },
 }
@@ -600,10 +603,7 @@ def _coerce_strategy_value(
             )
             raise BusinessInputError("invalid_strategy", path, detail)
         return value
-    stripped = raw.strip()
-    if not stripped:
-        raise BusinessInputError("invalid_strategy", path, "non-empty value required")
-    return stripped
+    return raw
 
 
 def parse_strategy_items(capability: Capability, items: Sequence[str]) -> StrategyPairs:
@@ -702,9 +702,12 @@ def validate_strategy(capability: Capability, strategy: StrategyPairs) -> Strate
                     if kind == "pos_float"
                     else "nonnegative finite number required",
                 )
-        elif not isinstance(value, str) or not value.strip():
+        elif kind == "path_group" and (
+            not isinstance(value, str)
+            or re.fullmatch(r"[A-Za-z0-9_./:-]+", value) is None
+        ):
             raise BusinessInputError(
-                "invalid_strategy", path, "non-empty value required"
+                "invalid_strategy", path, "path group must match [A-Za-z0-9_./:-]+"
             )
         values[key] = value
     if capability == "flow":

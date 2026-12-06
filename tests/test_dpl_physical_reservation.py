@@ -1,23 +1,28 @@
 """DPL experiments carry deployment CPU and memory limits into native commands."""
 
-from tests.contract_fixtures import specialist_request
-
 import zipfile
 from types import SimpleNamespace
 from typing import cast
 
 import pytest
 
-from chip_evolve.workflow import dpl as professional
 from chip_evolve.core.config import Deployment, write
+from chip_evolve.core.contracts import BusinessInputError
+from chip_evolve.workflow import dpl as professional
+from tests.contract_fixtures import specialist_request
 
 
 @pytest.mark.parametrize(
-    ("memory_gib", "explicit_python", "physical_cpu"),
-    [(None, False, None), (8, True, 4)],
+    ("memory_gib", "explicit_python", "physical_cpu", "source_kind"),
+    [
+        (None, False, None, None),
+        (8, True, 4, None),
+        (8, True, 4, "result"),
+        (8, True, 4, "directory"),
+    ],
 )
 def test_dpl_reservation_reaches_frozen_profile(
-    tmp_path, monkeypatch, memory_gib, explicit_python, physical_cpu
+    tmp_path, monkeypatch, memory_gib, explicit_python, physical_cpu, source_kind
 ):
     from tests.contract_fixtures import unit_native_admission
 
@@ -36,6 +41,7 @@ def test_dpl_reservation_reaches_frozen_profile(
             "orfs_root": str(tmp_path / "original-orfs"),
             "state_root": str(tmp_path / "original-state"),
             "core_binary": str(tmp_path / "core/openroad"),
+            "core_root": str(tmp_path / "core"),
             "resources": resources,
             "container_environment": {},
         },
@@ -62,7 +68,32 @@ def test_dpl_reservation_reaches_frozen_profile(
     )
     experiment = tmp_path / "experiment"
     experiment.mkdir()
-    monkeypatch.setattr(professional, "freeze", lambda *a, **kw: None)
+    candidate_repo = tmp_path / "promoted-source"
+    candidate_repo.mkdir()
+    code_source = None
+    revision = None
+    if source_kind == "result":
+        code_source = tmp_path / "result.json"
+        revision = "9" * 40
+        write(
+            code_source,
+            {
+                "native_method": {
+                    "kind": "native-search",
+                    "choice": {
+                        "accepted": True,
+                        "source_repo": candidate_repo.name,
+                        "source_ref": revision,
+                    },
+                }
+            },
+        )
+    elif source_kind == "directory":
+        code_source = candidate_repo
+    frozen = []
+    monkeypatch.setattr(
+        professional, "freeze", lambda *args, **kwargs: frozen.append((args, kwargs))
+    )
     monkeypatch.setattr(
         "chip_evolve.facts.dpl_case.prepare_case", lambda *a: "gcd_asap7"
     )
@@ -85,6 +116,11 @@ def test_dpl_reservation_reaches_frozen_profile(
         profiles.append(value)
 
     def run_baseline(command, _source, env, _folder, _seconds):
+        if _folder.name == "code-build":
+            assert command[command.index("--dpl-src") + 1] == str(
+                experiment / "native-state/replayed-code/dpl_evolve"
+            )
+            return
         assert command[1].endswith("/baseline/run_baseline.sh")
         assert command[command.index("--threads") + 1] == str(physical_cpu or 8)
         assert env["DPL_EVOLVE_PYTHON"] == str(dpl_python)
@@ -100,7 +136,13 @@ def test_dpl_reservation_reaches_frozen_profile(
     with pytest.raises(BaselineReached):
         professional._run_dpl_transport(
             cast(Deployment, deployment),
-            specialist_request("dpl", design="gcd-qualified", seconds=600),
+            specialist_request(
+                "dpl",
+                design="gcd-qualified",
+                seconds=600,
+                operation="replay" if code_source else "evolve",
+                code_source=code_source,
+            ),
             experiment,
             frame,
             tmp_path / "objective.json",
@@ -123,3 +165,29 @@ def test_dpl_reservation_reaches_frozen_profile(
         "physical_timeout_seconds"
     )
     assert profile.get("build_timeout_seconds") == binding.get("build_timeout_seconds")
+    if code_source is not None:
+        assert frozen[1] == (
+            (candidate_repo, experiment / "native-state/replayed-code/dpl_evolve"),
+            {"git_metadata": True, "git_ref": revision},
+        )
+
+
+def test_dpl_replay_requires_an_explicit_or_configured_candidate_source(tmp_path):
+    deployment = SimpleNamespace(
+        design=lambda _: {},
+        value={"professional": {"dpl": {}}},
+    )
+    with pytest.raises(
+        BusinessInputError, match="--code-source or professional.dpl.candidate_source"
+    ) as error:
+        professional._run_dpl_transport(
+            cast(Deployment, deployment),
+            specialist_request("dpl", operation="replay"),
+            tmp_path / "experiment",
+            {},
+            tmp_path / "objective.json",
+            tmp_path / "context.json",
+            tmp_path / "result.json",
+        )
+    assert error.value.path == "$.code_source"
+    assert not (tmp_path / "experiment").exists()

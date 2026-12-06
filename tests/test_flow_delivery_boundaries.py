@@ -1,19 +1,22 @@
 """Flow terminal admission and locking belong to the delivery owner."""
 
-import os
 import json
+import os
 import sys
+import zipfile
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from openroad_platform_client import KernelClient
 
-from chip_evolve.workflow import flow, flow_delivery
 from chip_evolve.core.candidates import deliver_candidates
 from chip_evolve.core.config import business_lock, read, write
 from chip_evolve.core.contracts import BusinessInputError
+from chip_evolve.core.jobs import digest
 from chip_evolve.core.result_io import load_physical_result, wire_object
+from chip_evolve.workflow import flow, flow_delivery
 from tests.test_business_contracts import result_file
 from tests.test_local_business import deployment
 
@@ -94,46 +97,120 @@ def test_success_api_rejects_non_success_terminal_before_delivery(
     assert calls == [] and not (exp / "result.json").exists()
 
 
-@pytest.mark.parametrize("failed", [False, True])
-@pytest.mark.parametrize("wrong", ["receipt-campaign", "ef-campaign", "ef-run"])
-def test_mixed_route_receipts_fail_before_delivering_any_candidate(
-    tmp_path, monkeypatch, failed, wrong
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "receipt-campaign",
+        "ef-campaign",
+        "ef-run",
+        "failed",
+        "missing-spef",
+        "bad-metrics",
+    ],
+)
+def test_flow_records_a_broken_branch_and_delivers_its_sibling(
+    tmp_path, monkeypatch, broken
 ):
     deliver = flow_delivery._deliver_candidates
-    d, exp, goal, summary, _ = prepare(tmp_path, monkeypatch)
+    d, exp, goal, _, _ = prepare(tmp_path, monkeypatch)
     monkeypatch.setattr(flow_delivery, "_deliver_candidates", deliver)
-    monkeypatch.setattr(
-        flow_delivery, "Jobs", lambda *a: pytest.fail("mixed receipt reached EF")
-    )
-    valid = {
-        "status": "succeeded",
-        "campaign_id": "campaign",
-        "run_id": "route-1",
-        "terminal_run": {
-            "status": "succeeded",
-            "run_id": "route-1",
-            "experiment_id": "campaign",
-        },
-    }
+    measured = read(tmp_path / "measured/baseline/result.json")
+    d.value["designs"]["gcd"]["sdc"] = measured["files"]["sdc"]
     state = exp / "platform-state/iteration-1"
-    write(state / "slot-1-route_finish.json", valid)
-    invalid = read(state / "slot-1-route_finish.json")
-    invalid["run_id"] = invalid["terminal_run"]["run_id"] = "route-2"
-    if wrong == "receipt-campaign":
-        invalid["campaign_id"] = "foreign"
-    elif wrong == "ef-campaign":
-        invalid["terminal_run"]["experiment_id"] = "foreign"
-    else:
-        invalid["terminal_run"]["run_id"] = "another-run"
-    write(state / "slot-2-route_finish.json", invalid)
-    collector = flow_delivery.collect_completed
-    if failed:
-        write(summary, {**read(summary), "status": "failed", "exit_code": 1})
-        collector = flow_delivery.collect_failed_evidence
-    with pytest.raises(ValueError, match="does not belong to campaign"):
-        collector(d, "gcd", exp, goal)
-    assert not (exp / "iteration-1-1").exists()
-    assert not (exp / "completed-evidence").exists()
+    for slot in (1, 2):
+        config = exp / "source/flow" / f"config_{slot}.mk"
+        config.write_text(f"config {slot}")
+        run_id = f"route-{slot}"
+        receipt = {
+            "status": "succeeded",
+            "campaign_id": "campaign",
+            "run_id": run_id,
+            "candidate_slot": slot,
+            "candidate_id": f"candidate-{slot}",
+            "input_hashes": {"config": digest(config)},
+            "terminal_run": {
+                "status": "succeeded",
+                "run_id": run_id,
+                "experiment_id": "campaign",
+            },
+            "artifacts": [],
+        }
+        if slot == 1:
+            if broken == "receipt-campaign":
+                receipt["campaign_id"] = "foreign"
+            elif broken == "ef-campaign":
+                receipt["terminal_run"]["experiment_id"] = "foreign"
+            elif broken == "ef-run":
+                receipt["terminal_run"]["run_id"] = "another-run"
+            elif broken == "failed":
+                receipt["status"] = "failed"
+        write(state / f"slot-{slot}-route_finish.json", receipt)
+
+    def materialize(record, kind, target, **kwargs):
+        run_id = record["run"]["run_id"]
+        if run_id == "route-1" and broken in {
+            "receipt-campaign",
+            "ef-campaign",
+            "ef-run",
+            "failed",
+        }:
+            pytest.fail("Rejected native receipt reached artifact materialization")
+        if (
+            run_id == "route-1"
+            and broken == "missing-spef"
+            and kind == "raw_parasitics"
+        ):
+            raise FileNotFoundError("Missing SPEF")
+        if kind == "flow_archive":
+            with zipfile.ZipFile(target, "w") as archive:
+                archive.writestr(
+                    "flow/logs/5_2_route.json",
+                    '{"detailedroute__route__drc_errors": 0}',
+                )
+        else:
+            target.write_bytes(b"physical artifact")
+
+    def measure(_jobs, key, odb, spef, sdc, run_id, objective):
+        metrics = dict(measured["metrics"])
+        if run_id == "route-1" and broken == "bad-metrics":
+            metrics.pop("finish__power__total")
+        return {
+            **measured,
+            "physical_run_id": run_id,
+            "run_id": key,
+            "metrics": metrics,
+        }
+
+    def publish(_jobs, frame, *, result_path, modes):
+        write(result_path, frame)
+        return frame
+
+    monkeypatch.setattr(
+        flow_delivery, "Jobs", lambda *a: SimpleNamespace(materialize=materialize)
+    )
+    monkeypatch.setattr(flow_delivery, "measure", measure)
+    monkeypatch.setattr(flow_delivery, "publish", publish)
+    result = flow_delivery.collect_completed(d, "gcd", exp, goal)
+    assert [row.result.wire["candidate_id"] for row in result.candidates] == [
+        "candidate-2"
+    ]
+    outcomes = read(exp / "branch-outcomes.json")
+    assert [row["status"] for row in outcomes] == ["rejected", "delivered"]
+    assert outcomes[0]["detail"]
+    assert wire_object(result.wire)["branch_outcomes"] == outcomes
+
+
+def test_flow_with_no_valid_branches_records_the_failure(tmp_path, monkeypatch):
+    deliver = flow_delivery._deliver_candidates
+    d, exp, goal, _, _ = prepare(tmp_path, monkeypatch)
+    monkeypatch.setattr(flow_delivery, "_deliver_candidates", deliver)
+    path = exp / "platform-state/iteration-1/slot-1-route_finish.json"
+    write(path, {"status": "failed"})
+    with pytest.raises(RuntimeError, match="No valid completed native Flow candidate"):
+        flow_delivery.collect_completed(d, "gcd", exp, goal)
+    assert not (exp / "result.json").exists()
+    [outcome] = read(exp / "branch-outcomes.json")
+    assert outcome["status"] == "rejected" and outcome["native_status"] == "failed"
 
 
 def test_failed_search_keeps_evidence_only_and_lock_order(tmp_path, monkeypatch):

@@ -16,17 +16,23 @@ def read(path: str | Path) -> dict[str, Any]:
     return json.loads(Path(path).read_text())
 
 
+@contextmanager
+def atomic_output(path: Path) -> Iterator[Path]:
+    """Publish a finished file by replacing its destination on the same filesystem."""
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
+        temporary = Path(file.name)
+    try:
+        yield temporary
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def write(path: Path, value: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     content = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as file:
-        temporary = Path(file.name)
-        try:
-            file.write(content)
-            file.flush()
-            os.replace(temporary, path)
-        finally:
-            temporary.unlink(missing_ok=True)
+    with atomic_output(path) as temporary:
+        temporary.write_text(content)
 
 
 @contextmanager

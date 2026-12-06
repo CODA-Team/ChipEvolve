@@ -5,11 +5,11 @@ from unittest.mock import patch
 
 import pytest
 
-from chip_evolve.workflow import cli
-from chip_evolve.execution import native_physical, physical
 from chip_evolve.core.config import read, write
-from chip_evolve.execution.delivery import checkpoint, finish
 from chip_evolve.core.jobs import Jobs, digest
+from chip_evolve.execution import native_physical, physical
+from chip_evolve.execution.delivery import checkpoint, finish
+from chip_evolve.workflow import cli
 from tests.test_local_business import deployment
 
 
@@ -147,7 +147,7 @@ def test_explicit_global_route_delivery_keeps_native_guides(tmp_path, monkeypatc
         return {"run": {"run_id": "DRT"}}
 
     monkeypatch.setattr(Jobs, "command", command)
-    monkeypatch.setattr(physical, "measure", lambda *a: {"run_id": "measured"})
+    monkeypatch.setattr(physical, "measure", lambda *a, **kw: {"run_id": "measured"})
     monkeypatch.setattr(physical, "publish", lambda _jobs, frame, **kw: frame)
     monkeypatch.setattr("chip_evolve.execution.delivery.maybe_collect", lambda *a: None)
     frame = finish(d, e)
