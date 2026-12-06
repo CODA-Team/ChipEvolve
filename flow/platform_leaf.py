@@ -51,6 +51,12 @@ def main():
     args = parser.parse_args()
     flow = Path(__file__).resolve().parent
     settings = json.loads(Path(os.environ['DRP_PLATFORM_CONFIG']).read_text())
+    campaign_deadline = None
+    if (deadline_epoch := settings.get('deadline_epoch')) is not None:
+        remaining = deadline_epoch - time.time()
+        if remaining < 1:
+            raise TimeoutError(f'Flow campaign deadline exhausted before {args.stage} submission.')
+        campaign_deadline = time.monotonic() + remaining
     iteration = int(os.environ['DRP_ITER'])
     campaign = os.environ['DRP_CAMPAIGN_ID']
     candidate_id, donor = candidate_binding(flow, campaign, iteration, args.slot, args.stage)
@@ -59,7 +65,8 @@ def main():
                                  campaign, settings['threads'],
                                  settings.get('stage_timeout_seconds', settings['timeout_seconds']),
                                  resources=settings.get('stage_resources', {}).get(
-                                     args.stage, settings.get('resources')))
+                                     args.stage, settings.get('resources')),
+                                 campaign_deadline=campaign_deadline)
     evaluation = None
     sdc = None
     if args.stage.startswith('eval_'):
@@ -75,8 +82,11 @@ def main():
                               config=args.config, sdc=sdc, evaluation=evaluation,
                               donor_slot=None if args.stage == 'place' else donor)
     if evaluation is not None:
-        remaining = max(1, settings.get('deadline_epoch', time.time() + settings['timeout_seconds']) - time.time())
+        remaining = (settings['timeout_seconds'] if campaign_deadline is None
+                     else campaign_deadline - time.monotonic())
         try:
+            if remaining <= 0:
+                raise TimeoutError('Flow campaign deadline exhausted before feedback publication.')
             publish_feedback(client, settings['state_root'], settings['data_url'], record,
                              wait_timeout_seconds=remaining)
         except Exception as exc:
@@ -86,4 +96,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except TimeoutError as exc:
+        sys.exit(str(exc))

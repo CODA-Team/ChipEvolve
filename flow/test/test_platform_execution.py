@@ -1,10 +1,15 @@
 """Boundary tests; these simulated tasks do not claim physical-flow acceptance."""
 import hashlib
 import io
+import json
+import os
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
+
+from eda_toolkits.objectives import objective_id
 
 from platform_execution import (
     PlatformExecution,
@@ -66,6 +71,43 @@ class FakeClient:
 
 
 class PlatformBoundaryTests(unittest.TestCase):
+    def test_business_design_binds_objective_and_context_with_orfs_nickname(self):
+        objective = self.root / "objective.json"
+        goal = {
+            "schema_version": "chip-evolve.objective.v1",
+            "design_id": "ibex-prod",
+            "conditions": {
+                "libraries": [{"path": "cells.lib", "sha256": "1" * 64}],
+                "sdc": {"path": "base.sdc", "sha256": "2" * 64},
+            },
+        }
+        goal["objective_id"] = objective_id(goal)
+        objective.write_text(json.dumps(goal))
+        context_path = self.root / "context.json"
+        context = {
+            "schema_version": "chip-evolve.design-context.v1",
+            "scope": {"design_id": "ibex-prod", "snapshot_id": "input-snapshot"},
+        }
+        context["context_id"] = hashlib.sha256(
+            json.dumps(context, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        context_path.write_text(json.dumps(context))
+        with patch.dict(
+            os.environ,
+            CHIP_EVOLVE_DESIGN_ID="ibex-prod",
+            EDA_PLATFORM_OBJECTIVE=str(objective),
+            EDA_PLATFORM_CONTEXT=str(context_path),
+        ):
+            record = self.executor.execute(**{**self.arguments, "design": "ibex"})
+        task = record["task"]
+        self.assertEqual(task["design_id"], "ibex-prod")
+        self.assertEqual(task["labels"]["objective_id"], goal["objective_id"])
+        self.assertEqual(task["labels"]["design_context_id"], context["context_id"])
+        self.assertEqual(record["design"], "ibex")
+        self.assertTrue(
+            (self.flow / "results/nangate45/ibex/run_1/3_place.odb").is_file()
+        )
+
     def test_explicit_large_task_resources_persist_and_cannot_change_on_resume(self):
         resources = {'memory_bytes': 24 << 30, 'processes': 2048}
         executor = PlatformExecution(self.client, self.flow, self.state,
@@ -108,11 +150,44 @@ class PlatformBoundaryTests(unittest.TestCase):
         self.assertEqual(len(self.client.runs), 1)
         record = self.executor.execute(**self.arguments)
         self.assertEqual(record['run_id'], 'run-1')
+        self.assertEqual(record['task']['design_id'], 'aes')
         self.assertEqual(len(self.client.runs), 1)
         self.assertEqual(len(self.client.uploads), 3)
         self.assertEqual(self.client.submissions[0], self.client.submissions[1])
         self.assertEqual((self.flow / 'logs/nangate45_aes_run1.log').read_bytes(),
                          b'upstream\nplacement\n')
+
+    def test_campaign_limit_clamps_submission_and_preserves_request_on_retry(self):
+        self.executor.campaign_deadline = 105.5
+        self.client.lose_reply = True
+        with patch('platform_execution.time.monotonic', return_value=100):
+            with self.assertRaises(ConnectionError):
+                self.executor.execute(**self.arguments)
+        with patch('platform_execution.time.monotonic', return_value=103):
+            self.executor.execute(**self.arguments)
+        self.assertEqual(self.client.submissions[0], self.client.submissions[1])
+        self.assertEqual(self.client.submissions[0][0]['timeout_seconds'], 5)
+
+    def test_expiry_while_staging_refuses_submission(self):
+        self.executor.campaign_deadline = 105
+        with patch('platform_execution.time.monotonic', return_value=106):
+            with self.assertRaisesRegex(TimeoutError, 'campaign deadline exhausted'):
+                self.executor.execute(**self.arguments)
+        self.assertFalse(self.client.submissions)
+
+    def test_terminal_timeout_reports_the_budget_that_limited_the_request(self):
+        self.client.runs['campaign-a:1:1:candidate-a:place'] = {
+            'run_id': 'run-1', 'status': 'timed_out',
+        }
+        with self.assertRaisesRegex(TimeoutError, 'per-stage timeout expired'):
+            self.executor.execute(**self.arguments)
+        self.client.runs['campaign-a:2:1:candidate-a:place'] = {
+            'run_id': 'run-2', 'status': 'timed_out',
+        }
+        self.executor.campaign_deadline = 105.5
+        with patch('platform_execution.time.monotonic', return_value=100):
+            with self.assertRaisesRegex(TimeoutError, 'campaign deadline exhausted'):
+                self.executor.execute(**(self.arguments | {'iteration': 2}))
 
     def test_completed_task_reprojects_without_submission_or_duplicate_logs(self):
         first = self.executor.execute(**self.arguments)

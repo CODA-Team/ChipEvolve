@@ -398,6 +398,9 @@ platform_commit() {
 }
 
 platform_finalize_stage() {
+    if [[ "$2" -eq 124 ]]; then
+        echo "Flow per-stage timeout expired at the $1 barrier (budget $TIMEOUT)." >&2
+    fi
     if [[ "${DRP_EXECUTION_BACKEND:-native}" == "platform" ]]; then
         python3 "$SCRIPT_DIR/platform_stage_finalize.py" \
             "$PLATFORM" "$DESIGN" "$iter" "$1" "$2" \

@@ -99,7 +99,7 @@ def project_archive(archive_path, flow, platform, design, slot):
 
 class PlatformExecution:
     def __init__(self, client, flow, state, profile, campaign, threads, timeout_seconds,
-                 resources=None):
+                 resources=None, *, campaign_deadline=None):
         self.client = client
         self.flow = Path(flow).resolve()
         self.state = Path(state).resolve()
@@ -107,12 +107,22 @@ class PlatformExecution:
         self.campaign = campaign
         self.threads = threads
         self.timeout = timeout_seconds
+        self.campaign_deadline = campaign_deadline  # Monotonic deadline owned by the campaign.
         self.resources = resources
         self.request_resources = ResourceRequest(cpu_cores=threads, **(
             resources if resources is not None else {'memory_bytes': 6 << 30, 'processes': 256}))
 
+    def submission_timeout(self, stage):
+        if self.campaign_deadline is None:
+            return self.timeout
+        remaining = int(self.campaign_deadline - time.monotonic())
+        if remaining <= 0:
+            raise TimeoutError(f'Flow campaign deadline exhausted before {stage} submission.')
+        return min(self.timeout, remaining)
+
     def execute(self, *, iteration, slot, candidate_id, platform, design, stage,
                 config=None, sdc=None, evaluation=None, donor_slot=None):
+        design_id = os.environ.get("CHIP_EVOLVE_DESIGN_ID") or design
         path = self.state / f'iteration-{iteration}/slot-{slot}-{stage}.json'
         hashes = {'profile': digest(self.profile)}
         if os.environ.get('EDA_PLATFORM_OBJECTIVE'):
@@ -131,8 +141,12 @@ class PlatformExecution:
             identity['resources'] = self.request_resources.to_dict()
         if path.exists():
             record = json.loads(path.read_text())
-            if any(record[key] != value for key, value in identity.items()):
-                raise ValueError('Saved native task inputs or candidate identity changed.')
+            if record["task"]["design_id"] != design_id or any(
+                record[key] != value for key, value in identity.items()
+            ):
+                raise ValueError(
+                    "Saved native task inputs or candidate identity changed."
+                )
         else:
             inputs = {'adapter': 'a2_stage', 'stage': stage, 'threads': self.threads,
                       'profile_path': 'inputs/profile.json'}
@@ -160,11 +174,18 @@ class PlatformExecution:
             else:
                 inputs.update(config_path='inputs/candidate.mk', sdc_path='inputs/candidate.sdc')
             key = f'{self.campaign}:{iteration}:{slot}:{candidate_id}:{stage}'
-            task = TaskSpec(task_id=f'a2-{iteration}-{slot}-{stage}', project_id='a2-flow',
-                            design_id=design, experiment_id=self.campaign, plugin_id='openroad-data',
-                            inputs=inputs, staged_inputs=tuple(staged), labels=labels,
-                            timeout_seconds=self.timeout,
-                            resources=self.request_resources)
+            task = TaskSpec(
+                task_id=f"a2-{iteration}-{slot}-{stage}",
+                project_id="a2-flow",
+                design_id=design_id,
+                experiment_id=self.campaign,
+                plugin_id="openroad-data",
+                inputs=inputs,
+                staged_inputs=tuple(staged),
+                labels=labels,
+                timeout_seconds=self.submission_timeout(stage),
+                resources=self.request_resources,
+            )
             spec = task.to_dict()
             if os.environ.get('EDA_PLATFORM_OBJECTIVE'):
                 from eda_toolkits.objectives import bind_task_objective
@@ -179,8 +200,11 @@ class PlatformExecution:
                       'status': 'prepared'}
             write_record(path, record)
         # The exact persisted request is reused if interruption lost the submit reply.
-        run = (self.client.run(record['run_id']) if 'run_id' in record else
-               self.client.submit(record['task'], idempotency_key=record['idempotency_key'])['run'])
+        if 'run_id' in record:
+            run = self.client.run(record['run_id'])
+        else:
+            self.submission_timeout(stage)  # Staging or preparing the request can exhaust the campaign.
+            run = self.client.submit(record['task'], idempotency_key=record['idempotency_key'])['run']
         gate = os.environ.get('DRP_ACCEPTANCE_SUBMIT_GATE')
         if ('run_id' not in record and gate == f'{iteration}:{slot}:{stage}'):
             write_record(self.state / 'submit-acceptance-gate.json', {
@@ -190,16 +214,26 @@ class PlatformExecution:
                 time.sleep(.2)
         record.update(run_id=run['run_id'], status=run['status'])
         write_record(path, record)
-        deadline = time.monotonic() + self.timeout
+        task_timeout = record['task']['timeout_seconds']
+        deadline = time.monotonic() + task_timeout
+        task_timeout_reason = ('Flow campaign deadline exhausted' if task_timeout < self.timeout
+                               else 'Flow per-stage timeout expired')
+        wait_timeout_reason = task_timeout_reason
+        if self.campaign_deadline is not None and self.campaign_deadline <= deadline:
+            deadline = self.campaign_deadline
+            wait_timeout_reason = 'Flow campaign deadline exhausted'
         while run['status'] not in TERMINAL:
-            if time.monotonic() >= deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 self.client.cancel(run['run_id'])
-                raise TimeoutError('Native task exceeded its queue-and-execution budget.')
-            time.sleep(.5)
+                raise TimeoutError(f'{wait_timeout_reason} while waiting for {stage} task {run["run_id"]}.')
+            time.sleep(min(.5, remaining))
             run = self.client.run(run['run_id'])
         record.update(status=run['status'], terminal_run=run,
                       artifacts=self.client.artifacts(run['run_id']))
         write_record(path, record)
+        if run['status'] == 'timed_out':
+            raise TimeoutError(f'{task_timeout_reason} for {stage} task {run["run_id"]}.')
         if run['status'] != 'succeeded':
             raise RuntimeError(f'Native {stage} task {run["run_id"]} ended {run["status"]}.')
         if stage.startswith('eval_'):

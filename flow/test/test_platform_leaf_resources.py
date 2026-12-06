@@ -87,3 +87,18 @@ def test_leaf_stage_settings_and_cp0_outcome(tmp_path, stage, overrides, capsys)
     else:
         publish.assert_not_called()
         assert not output.err
+
+
+@pytest.mark.parametrize("remaining", [0, -2, 0.5])
+def test_leaf_refuses_submission_when_no_whole_second_remains(tmp_path, remaining):
+    path = tmp_path / "platform.json"
+    path.write_text(json.dumps({"deadline_epoch": 100 + remaining}))
+    with (
+        patch.dict("os.environ", DRP_PLATFORM_CONFIG=str(path)),
+        patch("sys.argv", ["platform_leaf.py", "candidate.mk", "3", "asap7", "jpeg", "place"]),
+        patch.object(platform_leaf.time, "time", return_value=100),
+        patch.object(platform_leaf, "KernelClient") as client,
+        pytest.raises(TimeoutError, match="campaign deadline exhausted before place"),
+    ):
+        platform_leaf.main()
+    client.assert_not_called()
