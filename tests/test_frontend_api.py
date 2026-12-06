@@ -42,7 +42,11 @@ def seed_experiments(root):
     write(campaign / "status.json", {"status": "pending"})
     write(
         campaign / "result.json",
-        {"candidate_results": [{"run_id": "r1"}], "delivery_state": "completed"},
+        {
+            "candidate_results": [{"run_id": "r1"}],
+            "delivery_state": "completed",
+            "route_drc": 0,
+        },
     )
     write(
         campaign / "delivery-recovery.json",
@@ -79,10 +83,25 @@ def test_experiment_reads_and_missing_files(tmp_path):
         {
             **row,
             "request": {"capability": "flow", "design": "chip"},
-            "result": {"delivery_state": "completed", "candidate_count": 1},
+            "result": {
+                "delivery_state": "completed",
+                "route_drc": 0,
+                "candidate_count": 1,
+            },
             "branch_outcomes": [{"status": "delivered"}],
         },
     )
+    _, summary_rows = bff.get("/api/experiments?design=chip&include_summary=1")
+    assert summary_rows["experiments"] == [
+        {
+            **row,
+            "result": {
+                "delivery_state": "completed",
+                "route_drc": 0,
+                "candidate_count": 1,
+            },
+        }
+    ]
     status, detail = bff.get("/api/experiments/historic/validation")
     assert status == 200 and detail["result"] is None
     assert "branch_outcomes" not in detail

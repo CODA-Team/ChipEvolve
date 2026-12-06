@@ -1,0 +1,275 @@
+Screen {
+    background: #0b1220;
+    color: #e2e8f0;
+}
+
+StatusBar {
+    height: 1;
+    background: #172439;
+    padding: 0 1;
+    overflow: hidden;
+}
+
+#navigation {
+    height: 3;
+    padding: 0 1;
+    background: #101b2d;
+}
+
+#navigation Button {
+    min-width: 9;
+    margin-right: 1;
+}
+
+Button, Input, Select {
+    background: #172439;
+    color: #e2e8f0;
+}
+
+Button.active, Button:focus, Input:focus, Select:focus {
+    border: solid #67e8f9;
+}
+
+Button.active {
+    color: #67e8f9;
+    text-style: bold;
+}
+
+Button:disabled {
+    color: #94a3b8;
+}
+
+#views {
+    height: 1fr;
+    padding: 0 1;
+}
+
+.filters {
+    height: 3;
+}
+
+.filters Input, .filters Select {
+    width: 1fr;
+    min-width: 12;
+    margin-right: 1;
+}
+
+.filters Button {
+    min-width: 9;
+    margin-right: 1;
+}
+
+.notice {
+    height: auto;
+    max-height: 2;
+    padding: 0 1;
+    color: #fbbf24;
+}
+
+DataTable, Tree, RichLog, #experiment-inspector, #run-inspector, #snapshot-inspector, .health-card {
+    background: #0f1a2b;
+    border: solid #475569;
+    border-title-color: #cbd5e1;
+}
+
+DataTable:focus, Tree:focus, RichLog:focus, #experiment-inspector:focus {
+    border: solid #67e8f9;
+}
+
+DataTable > .datatable--header {
+    background: #1e3249;
+    color: #f1f5f9;
+    text-style: bold;
+}
+
+DataTable > .datatable--cursor, Tree > .tree--cursor {
+    background: #164e63;
+    color: #f8fafc;
+}
+
+DataTable > .datatable--odd-row {
+    background: #142236;
+}
+
+#health-cards {
+    height: 7;
+}
+
+.health-card {
+    width: 1fr;
+    height: 1fr;
+    padding: 0 1;
+    color: #fbbf24;
+}
+
+.health-card.healthy {
+    color: #34d399;
+}
+
+#overview-designs, #overview-alerts, #qor-table, #experiment-inspector {
+    height: 1fr;
+}
+
+#experiment-inspector {
+    padding: 0 1;
+}
+
+#experiment-detail {
+    height: auto;
+}
+
+#run-split, #snapshot-split {
+    height: 1fr;
+}
+
+#run-table, #snapshot-catalog {
+    width: 2fr;
+    height: 1fr;
+}
+
+#run-inspector, #snapshot-inspector {
+    width: 3fr;
+    height: 1fr;
+}
+
+#run-summary, #snapshot-summary {
+    height: auto;
+    max-height: 3;
+    padding: 0 1;
+    color: #cbd5e1;
+}
+
+#run-stream-split, #run-tabs, #snapshot-tabs {
+    height: 1fr;
+}
+
+#run-stages {
+    width: 25%;
+    height: 1fr;
+}
+
+#run-tabs {
+    width: 1fr;
+}
+
+#run-logs, #run-timeline, #snapshot-table, #timing-paths, #timing-points, #snapshot-metrics {
+    height: 1fr;
+}
+
+#snapshot-routing {
+    padding: 1 2;
+}
+
+Footer {
+    background: #172439;
+    color: #e2e8f0;
+}
+
+#breadcrumb {
+    height: 1;
+    padding: 0 1;
+    color: #a5c5dd;
+}
+
+#nav-spacer {
+    width: 1fr;
+}
+
+#nav-controls {
+    margin-left: 2;
+}
+
+#home-hub, #home-overview, #agent-console {
+    height: 1fr;
+}
+
+#home-overview {
+    width: 54%;
+    margin-right: 1;
+}
+
+#home-launchers {
+    height: 6;
+}
+
+.launcher-row {
+    height: 3;
+}
+
+.launcher-row Button {
+    width: 1fr;
+    margin-right: 1;
+    padding: 0 1;
+}
+
+#home-design-note, #home-alert-note, #agent-history-note {
+    color: #94a3b8;
+    padding: 0 1;
+}
+
+#agent-console, #agent-inspector, .modal-panel {
+    background: #0f1a2b;
+    border: solid #475569;
+    border-title-color: #cbd5e1;
+    padding: 0 1;
+}
+
+#agent-console {
+    width: 1fr;
+}
+
+#agent-target {
+    height: auto;
+    padding: 0 1;
+}
+
+#agent-transcript, #agent-workbench, #agent-experiments, #agent-inspector {
+    height: 1fr;
+}
+
+#agent-roster {
+    height: 10;
+}
+
+#agent-history {
+    width: 2fr;
+}
+
+#agent-receipts {
+    width: 3fr;
+}
+
+#agent-receipts Button {
+    min-width: 9;
+    padding: 0 1;
+}
+
+ControlsModal, HelpModal {
+    align: center middle;
+    background: #0b1220 75%;
+}
+
+.modal-panel {
+    width: 85%;
+    max-width: 100;
+    height: auto;
+    max-height: 92%;
+    border: solid #67e8f9;
+}
+
+#help-dialog {
+    max-width: 80;
+    padding: 1 2;
+}
+
+.section-title {
+    color: #67e8f9;
+    text-style: bold;
+    height: 1;
+}
+
+#dispatch-preview, #control-result {
+    height: auto;
+    padding: 0 1;
+    background: #172439;
+}

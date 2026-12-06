@@ -49,6 +49,7 @@ RESULT_FIELDS = (
     "execution_state",
     "delivery_state",
     "metrics",
+    "route_drc",
     "snapshot_ids",
     "constraint_violations",
     "final_feasible",
@@ -122,7 +123,9 @@ def _local_file(path: Path, folder: Path) -> bool:
     return path.is_file() and path.resolve().is_relative_to(folder)
 
 
-def _experiment(folder: Path, *, detail: bool) -> JsonObject | None:
+def _experiment(
+    folder: Path, *, detail: bool, include_summary: bool = False
+) -> JsonObject | None:
     request_path = next(
         (
             folder / name
@@ -187,14 +190,16 @@ def _experiment(folder: Path, *, detail: bool) -> JsonObject | None:
         ).isoformat(),
         "lifecycle": lifecycle,
     }
-    if detail:
+    if detail or include_summary:
         result = None
         if result_path in files:
             frame = _object(result_path)
             result = _fields(frame, RESULT_FIELDS)
             if isinstance(frame.get("candidate_results"), list):
                 result["candidate_count"] = len(frame["candidate_results"])
-        row.update(request=request, result=result)
+        row["result"] = result
+    if detail:
+        row["request"] = request
         if branch_path in files:
             with branch_path.open(encoding="utf-8") as stream:
                 row["branch_outcomes"] = _load_json(stream)
@@ -306,7 +311,9 @@ class FrontendBff:
                 catalog = None
             return 200, {"designs": self.designs, "catalog": catalog}
         if path == "/api/experiments":
-            design = dict(parse_qsl(parsed.query, keep_blank_values=True)).get("design")
+            query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+            design = query.get("design")
+            include_summary = query.get("include_summary") in {"1", "true", "yes"}
             if design is not None:
                 _segment(quote(design, safe=""))
             return 200, {
@@ -315,7 +322,12 @@ class FrontendBff:
                     for root in self._experiment_dirs(self.experiments)
                     if design is None or root.name == design
                     for folder in self._experiment_dirs(root)
-                    if (row := _experiment(folder, detail=False)) is not None
+                    if (
+                        row := _experiment(
+                            folder, detail=False, include_summary=include_summary
+                        )
+                    )
+                    is not None
                 ]
             }
         if path.startswith("/api/experiments/"):

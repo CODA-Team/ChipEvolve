@@ -18,6 +18,7 @@ PROJECTS = (
     "dplevolve",
     "goalevolve",
     "timing-eco-agent",
+    "tui",
     "root",
 )
 AGENTS = {"query-agent", "flow-agent", "dplevolve", "goalevolve", "timing-eco-agent"}
@@ -36,6 +37,7 @@ STATIC_TARGETS = {
         "admin/install_workspace.py",
         "admin/package_release.py",
         "admin/release/stack.py",
+        "admin/release/frontend_api.py",
         "admin/release/gcd_flow.py",
         "admin/release/prepare_dpl.py",
         "admin/release/prepare_goal.py",
@@ -63,7 +65,13 @@ if args.project == "all":
     if failed:
         print("Failed checks: " + ", ".join(failed), file=sys.stderr)
     raise SystemExit(bool(failed))
-project = ROOT if args.project == "root" else ROOT / args.project
+project = (
+    ROOT
+    if args.project == "root"
+    else ROOT / "frontend/tui"
+    if args.project == "tui"
+    else ROOT / args.project
+)
 if args.project in AGENTS:
     project = ROOT / "agent" / args.project
 default_env = ROOT / "admin/.venv" if args.project == "root" else project / ".venv"
@@ -104,7 +112,12 @@ if args.command == "check":
         commands.append(
             [str(python.parent / "ruff"), "format", "--check", *static_targets]
         )
-    if args.project == "query-agent":
+    if args.project == "tui":
+        commands += [
+            [str(python.parent / "ruff"), "check", "src", "tests"],
+            [str(python.parent / "ruff"), "format", "--check", "src", "tests"],
+        ]
+    elif args.project == "query-agent":
         commands += [
             [str(python.parent / tool), *options]
             for tool, options in (
@@ -153,6 +166,7 @@ if args.command == "check":
         "dplevolve": ["validation"],
         "goalevolve": ["tests/unit"],
         "timing-eco-agent": ["."],
+        "tui": ["tests"],
         "root": [
             str(path.relative_to(ROOT))
             for path in sorted((ROOT / "tests").glob("test_*.py"))

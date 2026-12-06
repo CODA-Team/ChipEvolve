@@ -15,8 +15,8 @@ The server reads the `chip-evolve.local.v1` deployment's `kernel_url`, `data_url
 | --- | --- | --- |
 | `/api/health` | | `{service, status, kernel, data, designs}`. `service` is `chipevolve-frontend-bff`. `status` is `ok` when EF `/kernel/health` and DF `/health` report `ok`, otherwise `degraded`. An unavailable service has `{status: "unavailable", http_status}`. |
 | `/api/designs` | | `{designs, catalog}`. `catalog` is the DF `/designs` envelope or `null` if unavailable. Both routes return configured design entries with `design_id` and available `nickname`, `top`, `platform`, `corner`, and `clock_period_ns`. |
-| `/api/experiments` | `design` (optional) | `{experiments: [...]}`. Lists directories with `request.json` or `validation-request.json`. Rows contain `design_id`, `key`, `capability`, `status`, `has_result`, `updated_at` (UTC ISO 8601), and `lifecycle`. |
-| `/api/experiments/{design}/{key}` | | The experiment row plus `request`, `result`, and `branch_outcomes` when a branch outcomes receipt exists. `result` is `null` until `result.json` exists. The summary includes available identity, metrics, delivery and feasibility fields, and `candidate_count` for collections. |
+| `/api/experiments` | `design` (optional), `include_summary` (`1`/`true`/`yes`, optional) | `{experiments: [...]}`. Lists directories with `request.json` or `validation-request.json`. Rows contain `design_id`, `key`, `capability`, `status`, `has_result`, `updated_at` (UTC ISO 8601), and `lifecycle`, plus `result` summary when `include_summary=1`. |
+| `/api/experiments/{design}/{key}` | | The experiment row plus `request`, `result`, and `branch_outcomes` when a branch outcomes receipt exists. `result` is `null` until `result.json` exists. The summary includes available identity, `metrics`, `route_drc`, delivery and feasibility fields, and `candidate_count` for collections. |
 | `/api/runs` | `design_id`, `status`, `project_id`, `plugin_id`, `limit`, `offset` | EF `{runs: [...]}`. |
 | `/api/runs/{run_id}` | | EF `{run: {...}}`, including stage and attempt IDs. |
 | `/api/runs/{run_id}/logs` | `attempt_id`, `offset`, `max_bytes` | EF `{logs: {...}}`. |
