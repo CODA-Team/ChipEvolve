@@ -5,12 +5,6 @@ import os
 from pathlib import Path
 
 
-def routed_wns_improves(wns: float | None, best_qor: dict) -> bool:
-    """Apply the native WNS ranking to every routed candidate, including first."""
-    best_wns = best_qor.get("wns")
-    return wns is not None and (best_wns is None or wns > best_wns)
-
-
 def best_drc_report_tcl(report: str) -> str:
     if os.environ.get("TIMINGECO_EF_LEAF") != "1":
         return (

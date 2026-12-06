@@ -1,7 +1,8 @@
 import hashlib
 
 import pytest
-from platform_drc import best_drc_report_tcl, route_evidence, routed_wns_improves
+from main_orch import is_better_eco_candidate
+from platform_drc import best_drc_report_tcl, route_evidence
 
 
 @pytest.mark.parametrize(
@@ -16,8 +17,8 @@ from platform_drc import best_drc_report_tcl, route_evidence, routed_wns_improve
         (-1.0, {"wns": None}, True),
     ],
 )
-def test_routed_best_includes_input_and_keeps_native_wns_ranking(wns, best, expected):
-    assert routed_wns_improves(wns, best) is expected
+def test_routed_best_includes_input_and_ranks_on_setup_wns(wns, best, expected):
+    assert is_better_eco_candidate({"wns": wns}, best) is expected
 
 
 def test_platform_records_native_count_before_a_standalone_checker(monkeypatch):

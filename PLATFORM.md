@@ -14,13 +14,25 @@ The persistent native controller and all its OpenROAD children belong to one Exe
 
 The local session profile can declare `memory_gib`; it defaults to 24. This changes only the EF reservation. The native tool keeps eight threads and the configured original iteration budget. Size the reservation for the actual design; a smaller GCD reservation is not a JPEG setting.
 
-Native ECO primitives, path context, score weights, backtrace/best-state rules and detailed-route calibration remain upstream behavior. The supported upstream `DRT_EVERY_ITER=1` mode is selected for small GCD. The original one-iteration detailed-route result is separately qualified by a full common-toolchain route and RCX; it is not silently presented as full routing. Exported final artifacts and source hashes are recorded by EF and imported into DF for Query.
+Native ECO primitives, path context, score weights and detailed-route calibration retain upstream behavior. A new winner must preserve hold timing and measured DRV and route DRC counts. Setup WNS ranks eligible candidates, followed by setup TNS and then lower violation counts. The platform seeds the comparison with the registered input DRC count when available. The supported upstream `DRT_EVERY_ITER=1` mode is selected for small GCD. The original one-iteration detailed-route result is separately qualified by a full common-toolchain route and RCX; it is not silently presented as full routing. Exported final artifacts and source hashes are recorded by EF and imported into DF for Query.
+
+`TIMINGECO_OPENROAD_WAIT_TIMEOUT_S` sets the wall-clock limit for each native
+file or Tcl completion wait. It defaults to 3600 seconds. Platform runs can
+set it in the profile's `environment` mapping.
 
 `TIMINGECO_PATH_GROUP` configures the path group for OpenSTA's violating-path
 reports. The default is `reg2reg`. Set it to `all` (case-insensitive) or an empty
 value to include all path groups, or set a specific group such as `reg2out`.
-Platform runs can set it in the profile's `environment` mapping. Regression
-checks cover the default, unrestricted and custom selections.
+Platform runs can set it in the profile's `environment` mapping. Custom group
+names accept ASCII letters, digits, and `_./:-` and enter Tcl as one braced word.
+
+The model recipe accepts literal Tcl arguments, including braced sink lists.
+Instance-targeted resize, removal and clone commands check the current context's
+allowlist when it has entries. A retry that fails validation leaves a comment-only
+recipe. Recovery of a routed ODB uses its paired SPEF or extracts RC from the
+loaded snapshot before timing is read. The GRT rollback extracts after its
+immediate detailed reroute. Module regression tests exercise these paths with
+mocked model replies and Tcl stubs.
 
 The upstream expert guide requests `eco_net_sink_report`, but its published Tcl and command filter omit the implementation. The platform restores this read-only probe, reporting actual OpenDB terminal directions and cell masters; it does not add an optimization move or change the scoring policy. A real GCD EF probe verifies connectivity and missing-net behavior. Exported SDC handoffs explicitly declare their time unit, independently of the consuming tool's default.
 

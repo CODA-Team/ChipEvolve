@@ -154,6 +154,8 @@ def leaf(profile_path: Path) -> int:
     environment.update(
         DESIGN_DIR=str(Path.cwd() / "inputs"), TOP="6_final", TIMINGECO_EF_LEAF="1"
     )
+    if (input_drc := profile.get("input_route_drc")) is not None:
+        environment["TIMINGECO_INPUT_ROUTE_DRC"] = str(input_drc)
     objective = Path.cwd() / "inputs/shared-objective.json"
     if objective.exists():
         environment["EDA_PLATFORM_OBJECTIVE"] = str(objective)

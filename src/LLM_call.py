@@ -11,6 +11,7 @@ import argparse
 import datetime as _dt
 import json
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -47,7 +48,7 @@ MAX_COMMANDS = 5
 
 ALLOWED_PREFIXES = {
     "make_net", "make_instance", "connect_pin", "disconnect_pin",
-    "replace_cell", "insert_buffer", "remove_buffers", "set",
+    "replace_cell", "insert_buffer", "remove_buffers",
     # ECO buffer procs (sourced into OpenROAD session)
     "eco_insert_buffer", "eco_insert_buffer_midpoint",
     "eco_insert_buffer_optimal_alpha", "eco_remove_buffer",
@@ -57,6 +58,16 @@ ALLOWED_PREFIXES = {
     "eco_rank_fanout_by_slack", "eco_dump_path_siblings",
     "eco_dump_fanout_ranks", "eco_top_paths_through",
     "eco_net_sink_report",
+}
+FORBIDDEN_TCL_COMMANDS = {
+    "eval", "exec", "uplevel", "source", "open", "file", "puts", "exit", "catch", "set",
+}
+UNSAFE_TCL_CHAR = re.compile(r'[;\[\]$`\\"\x00-\x08\x0b-\x1f\x7f]')
+TCL_WORD = r"(?:[^ \t{}]+|\{[^{}]*\})"
+TCL_ARGUMENTS = re.compile(rf"{TCL_WORD}(?:[ \t]+{TCL_WORD})*")
+INSTANCE_COMMANDS = {
+    "eco_resize_gate", "eco_remove_buffer", "eco_clone_gate", "eco_clone_gate_worst_half",
+    "replace_cell", "remove_buffers",
 }
 
 
@@ -253,18 +264,24 @@ def _load_run_history(max_iters: int = 8) -> list:
 
 
 def sanitize_tcl_output(text: str) -> str:
-    """Strip markdown fences, blank lines, and prose. A line is kept only if
-    it starts with `#` or whose first token is in ALLOWED_PREFIXES."""
+    """Extract the Tcl recipe or recognize command lines in a bare reply."""
+    fenced = re.search(
+        r"^[ \t]*```tcl[ \t]*\r?\n(.*?)(?:^[ \t]*```[ \t]*\r?$|\Z)",
+        text, re.IGNORECASE | re.MULTILINE | re.DOTALL,
+    )
+    if fenced:
+        return fenced[1].strip(" \t\n")
+
     kept: List[str] = []
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("```"):
+    for raw_line in text.split("\n"):
+        line = raw_line.strip(" \t")
+        if not line.strip() or line.startswith("```"):
             continue
         if line.startswith("#"):
             kept.append(line)
             continue
         first_tok = line.split(None, 1)[0]
-        if first_tok in ALLOWED_PREFIXES:
+        if first_tok in ALLOWED_PREFIXES or first_tok.removeprefix("::") in FORBIDDEN_TCL_COMMANDS:
             kept.append(line)
     return "\n".join(kept)
 
@@ -327,8 +344,9 @@ def extract_analysis(reply_raw: str) -> str:
     return txt
 
 
-def parse_commands(text: str) -> List[str]:
-    return [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+def parse_commands(text: str) -> list[str]:
+    lines = (line.strip(" \t") for line in text.split("\n"))
+    return [line for line in lines if line and not line.startswith("#")]
 
 
 def extract_recent_commands(hist, n_turns=3) -> List[str]:
@@ -342,47 +360,57 @@ def validate_reply(
     reply: str,
     recent_cmds: List[str],
     allow_insts: set[str],
-    buf_inv_masters: Optional[Dict[str, str]] = None,
-) -> Tuple[bool, str]:
-    """Sanity check the Tcl block before it reaches OpenROAD."""
+    buf_inv_masters: dict[str, str] | None = None,
+) -> tuple[bool, str]:
+    """Check the literal Tcl recipe before it reaches OpenROAD."""
+    if "\r" in reply:
+        return False, "BLOCKED: carriage returns are unsafe in Tcl recipes"
     cmds = parse_commands(reply)
     if not cmds:
         return False, "empty output — no Tcl commands found"
 
-    known = ALLOWED_PREFIXES | {"remove_buffers"}
     buf_inv_masters = buf_inv_masters or {}
 
     warnings = []
     for cmd in cmds:
-        code_part = cmd.split("#", 1)[0].strip() if "#" in cmd else cmd
-        toks = code_part.split()
-        if not toks:
+        if UNSAFE_TCL_CHAR.search(cmd) or not TCL_ARGUMENTS.fullmatch(cmd):
+            warnings.append("BLOCKED: use literal Tcl words or simple braced groups")
             continue
-        head = toks[0]
-        if head not in known:
+        head, *args = re.findall(TCL_WORD, cmd)
+        if head not in ALLOWED_PREFIXES:
             warnings.append(f"BLOCKED: unknown command '{head}' — not in allowed proc set")
             continue
-        if head == "eco_buffer_driver_fanout" and len(toks) >= 2:
-            net_name = toks[1]
+        args = [arg[1:-1] if arg.startswith("{") else arg for arg in args]
+        if head in INSTANCE_COMMANDS:
+            targets = args if head == "remove_buffers" else args[:1]
+            if not targets or not all(target.strip(" \t") for target in targets):
+                warnings.append(f"BLOCKED: {head} requires an instance name")
+            for target in targets:
+                if head == "remove_buffers" and (target.startswith("-") or "*" in target or "?" in target):
+                    warnings.append("BLOCKED: remove_buffers requires explicit instance names")
+                elif allow_insts and target not in allow_insts:
+                    warnings.append(f"BLOCKED: instance '{target}' is outside the allowed context")
+        if head == "eco_buffer_driver_fanout" and args:
+            net_name = args[0]
             if "_eco_" in net_name:
                 warnings.append(
                     f"BLOCKED: chaining buffer on eco net '{net_name}' — use eco_remove_buffer instead"
                 )
         # Arg-count checks
-        if head == "eco_insert_buffer" and len(toks) < 5:
+        if head == "eco_insert_buffer" and len(args) < 4:
             warnings.append(
                 f"BLOCKED: eco_insert_buffer needs >= 4 positional args "
                 f"(net driver_pin buf_cell buf_name) plus optional "
-                f"-sinks {{...}} / -at driver|centroid|{{x y}}; got {len(toks)-1}"
+                f"-sinks {{...}} / -at driver|centroid|{{x y}}; got {len(args)}"
             )
-        if head == "eco_buffer_driver_fanout" and len(toks) != 5:
-            warnings.append(f"BLOCKED: eco_buffer_driver_fanout expects 4 args; got {len(toks)-1}")
-        if head == "eco_insert_buffer_midpoint" and len(toks) != 6:
-            warnings.append(f"BLOCKED: eco_insert_buffer_midpoint expects 5 args; got {len(toks)-1}")
-        if head == "eco_remove_buffer" and len(toks) != 2:
-            warnings.append(f"BLOCKED: eco_remove_buffer expects 1 arg; got {len(toks)-1}")
+        if head == "eco_buffer_driver_fanout" and len(args) != 4:
+            warnings.append(f"BLOCKED: eco_buffer_driver_fanout expects 4 args; got {len(args)}")
+        if head == "eco_insert_buffer_midpoint" and len(args) != 5:
+            warnings.append(f"BLOCKED: eco_insert_buffer_midpoint expects 5 args; got {len(args)}")
+        if head == "eco_remove_buffer" and len(args) != 1:
+            warnings.append(f"BLOCKED: eco_remove_buffer expects 1 arg; got {len(args)}")
         if head == "remove_buffers":
-            for tgt in toks[1:]:
+            for tgt in args:
                 master = buf_inv_masters.get(tgt, "")
                 if master.startswith("INV"):
                     warnings.append(
@@ -924,8 +952,8 @@ def build_prompt(static_guide: str, recent_cmds: List[str]) -> Tuple[str, str]:
         "                    this and compares to actual ΔWNS next iter. Be honest;\n"
         "                    over-optimistic predictions surface in calibration.\n"
         f"  ### Tcl recipe  — fenced ```tcl block, max {MAX_COMMANDS} lines, only\n"
-        "                    instances from <iteration_context> path[] rows or\n"
-        "                    fanout_rank.worst_half_sinks. No repeats from\n"
+        "                    target instances from <iteration_context> path[] rows\n"
+        "                    or fanout_rank drivers. No repeats from\n"
         "                    <recent_commands>.\n"
         "\n"
         "<decision_rules>\n"
@@ -1237,7 +1265,7 @@ def main():
         for p in (dynamic.get("paths") or [dynamic]):
             for row in p.get("path", []) or []:
                 drv = row.get("driver_pin") or ""
-                inst = drv.split("/", 1)[0] if "/" in drv else drv
+                inst = row.get("inst") or (drv.rsplit("/", 1)[0] if "/" in drv else drv)
                 if inst:
                     allow_insts.add(inst)
         for drv in (dynamic.get("fanout_rank") or {}).keys():
@@ -1314,7 +1342,7 @@ def main():
             )
             if not ok:
                 print(
-                    f"  [VALIDATE] Still failed: {reason} — passing through anyway",
+                    f"  [VALIDATE] Still failed: {reason} — writing a no-op",
                     flush=True,
                 )
         else:
@@ -1322,11 +1350,11 @@ def main():
                 f"  [VALIDATE] OK — {len(parse_commands(reply))} commands", flush=True
             )
 
-        filtered = reply.strip()
+        filtered = reply.strip(" \t\n") if ok else "# ECO rejected by validation"
         hist[-1]["assistant"] = filtered
         ECO_OUT.write_text(filtered + "\n", encoding="utf-8")
         try:
-            analysis_text = extract_analysis(selected_raw or "")
+            analysis_text = extract_analysis(selected_raw or "") if ok else ""
             ANALYSIS_OUT.write_text(
                 (analysis_text + "\n") if analysis_text else "",
                 encoding="utf-8",

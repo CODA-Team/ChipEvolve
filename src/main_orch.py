@@ -13,6 +13,7 @@ Flow per iteration:
 """
 import csv
 import json
+import math
 
 # ---------------------------------------------------------------------------
 # Paths — repo-root self-locating (no hardcoded absolute paths)
@@ -24,9 +25,11 @@ import json
 # ---------------------------------------------------------------------------
 import os as _os
 import re
+import select
 import shutil
 import subprocess
 import sys
+from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 from time import sleep
@@ -34,7 +37,7 @@ from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
-from platform_drc import best_drc_report_tcl, routed_wns_improves
+from platform_drc import best_drc_report_tcl
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 workdir = str(_REPO_ROOT) + "/"
@@ -45,11 +48,6 @@ ASAP7_PDK = _os.environ.get("ASAP7_PDK", str(_REPO_ROOT / "asap7"))
 # use whatever `openroad` is on PATH (e.g. an OpenROAD-flow-scripts install).
 OpenROAD_bin = _os.environ.get("OPENROAD_BIN", "openroad")
 OpenROAD_design_tcl = f"{workdir}/OpenROAD_utils/OpenROAD_load_design.tcl"
-OpenROAD_design_tcl_best = f"{workdir}/OpenROAD_utils/OpenROAD_load_design_best.tcl"
-# Snapshot load tcl for DRT_EVERY_ITER backtrace: read_db points at the best-DRT
-# odb AND read_spef points at that cycle's saved SPEF, so a stagnation restart
-# resumes from the best routed state with matching parasitics (no re-extraction).
-OpenROAD_design_tcl_drt_best = f"{workdir}/OpenROAD_utils/OpenROAD_load_design_drt_best.tcl"
 
 ECO_out = f"{workdir}/prompts/dynamic/llm_eco.tcl"
 ANALYSIS_out = f"{workdir}/prompts/dynamic/llm_analysis.md"
@@ -432,6 +430,29 @@ proc dump_iter_qor { iter_file } {
   set fp [open $iter_file a]; puts $fp "=== AREA ===";  close $fp
   catch {tee -file $iter_file -append "report_design_area"}
 }
+
+proc dump_eco_constraints { iter_file {routed 0} } {
+  set fp [open $iter_file a]
+  try {
+    puts $fp "hold_wns [sta::worst_slack -min]"
+    puts $fp "hold_tns [sta::total_negative_slack -min]"
+    puts $fp "slew_violations [sta::max_slew_violation_count]"
+    puts $fp "cap_violations [sta::max_capacitance_violation_count]"
+    puts $fp "fanout_violations [sta::max_fanout_violation_count]"
+    if {$routed} {
+      puts $fp "drc [drt::detailed_route_num_drvs]"
+    }
+  } finally {
+    close $fp
+  }
+}
+
+proc route_eco {} {
+  if {[catch {detailed_route -droute_end_iter 1} reason]} {
+    puts stderr "Detailed routing failed: $reason"
+    exit 1
+  }
+}
 """
 
 RIP_ALL_WIRES_PROC = r'''
@@ -678,10 +699,15 @@ def compute_displacement(
 # ---------------------------------------------------------------------------
 
 def write_best_odb_snapshot(proc):
-    """Persist current OpenROAD state as the best-ever .odb. Called only when
-    a new best WNS is set. Overwrites the previous best.odb."""
+    """Persist the current routed state before recording its paired SPEF."""
     SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
-    send(proc, f'write_db "{BEST_ODB}"\nputs {PARA}\n')
+    send(proc, rf"""
+if {{[catch {{write_db {{{BEST_ODB}}}}} snapshot_error]}} {{
+    puts stderr "\[SNAPSHOT\] $snapshot_error"
+    exit 1
+}}
+puts {PARA}
+""")
 
 
 
@@ -748,122 +774,13 @@ def append_corr_row(record: dict[str, Any]) -> None:
         print(f"  [WARN] append_corr_row failed: {e}", flush=True)
 
 
-def generate_load_tcl_for(odb_path, dst_path):
-    """Write a copy of the design-load tcl with every ACTIVE `read_db` line
-    commented out and an explicit `read_db <odb_path>` inserted in its place,
-    then return the dst Path. The base design-load tcl hardcodes
-    `read_db ${design_dir}/${top}.odb` and does NOT honor any env override, so
-    a plain `source` of it always reloads the baseline. Sourcing the generated
-    tcl instead is the reliable way to restart OpenROAD from a snapshot
-    (best_grt.odb mid-cycle rollback, or best_drt.odb crash recovery).
-    """
-    src = Path(OpenROAD_design_tcl)
-    dst = Path(dst_path)
-    if not src.exists():
-        raise FileNotFoundError(f"design load tcl not found: {src}")
-    lines_ = src.read_text(encoding="utf-8").splitlines()
-    out_lines = []
-    inserted = False
-    for ln in lines_:
-        stripped = ln.lstrip()
-        if stripped.startswith("read_db ") and not stripped.startswith("#"):
-            out_lines.append("# [LOAD-PATCH] commented by generate_load_tcl_for(): " + ln)
-            if not inserted:
-                out_lines.append(f"read_db {odb_path}    ;# [LOAD-PATCH] inserted snapshot")
-                inserted = True
-            continue
-        # [LOAD-PATCH] Drop the baseline read_spef too: the snapshot is
-        # re-routed and re-extracted (extract_parasitics + read_spef <cycle>)
-        # by the DRT block before any report, so a load-time SPEF is stale
-        # (mismatched to the ECO-modified netlist -> STA-1650/1651 warnings)
-        # and could leave wrong caps on ECO nets that report_power would pick
-        # up. read_sdc is KEPT (timing constraints are still needed).
-        if stripped.startswith("read_spef ") and not stripped.startswith("#"):
-            out_lines.append("# [LOAD-PATCH] dropped baseline read_spef (re-extracted post-load): " + ln)
-            continue
-        out_lines.append(ln)
-    if not inserted:
-        last_rdb = -1
-        for i, ln in enumerate(out_lines):
-            if ln.lstrip().startswith("#read_db"):
-                last_rdb = i
-        insert_at = (last_rdb + 1) if last_rdb >= 0 else 0
-        out_lines.insert(insert_at,
-                         f"read_db {odb_path}    ;# [LOAD-PATCH] inserted snapshot")
-    dst.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
-    print(f"  [LOAD] generated {dst.name} with read_db -> {odb_path}", flush=True)
-    return dst
-
-
-def generate_best_load_tcl():
-    """Generate a load tcl whose read_db points at the global best (best-DRT)
-    snapshot. Used by crash/backtrace recovery."""
-    return generate_load_tcl_for(BEST_ODB, OpenROAD_design_tcl_best)
-
-
-def generate_drt_best_load_tcl(odb_path, spef_path, dst_path=None):
-    """Write a snapshot load tcl for DRT_EVERY_ITER backtrace recovery.
-
-    Unlike generate_load_tcl_for(), which DROPS read_spef because the periodic
-    DRT block re-routes and re-extracts parasitics after loading, this variant
-    KEEPS a read_spef line pointing at the best-DRT cycle's saved SPEF. In
-    every-iter mode each iteration already produced a fully routed odb + its
-    matching SPEF, so on stagnation we resume from that exact routed state
-    (best_drt.odb + its spef) with no re-extraction — both read_db and read_spef
-    are encoded to the last best cycle. Returns the dst Path.
-    """
-    dst_path = dst_path or OpenROAD_design_tcl_drt_best
-    src = Path(OpenROAD_design_tcl)
-    dst = Path(dst_path)
-    if not src.exists():
-        raise FileNotFoundError(f"design load tcl not found: {src}")
-    lines_ = src.read_text(encoding="utf-8").splitlines()
-    out_lines = []
-    db_inserted = False
-    spef_inserted = False
-    for ln in lines_:
-        stripped = ln.lstrip()
-        # Redirect read_db -> best-DRT snapshot.
-        if stripped.startswith("read_db ") and not stripped.startswith("#"):
-            out_lines.append("# [DRT-BEST-PATCH] commented by generate_drt_best_load_tcl(): " + ln)
-            if not db_inserted:
-                out_lines.append(f"read_db {odb_path}    ;# [DRT-BEST-PATCH] best-DRT snapshot")
-                db_inserted = True
-            continue
-        # Redirect read_spef -> best-DRT cycle SPEF (matches the routed snapshot).
-        if stripped.startswith("read_spef ") and not stripped.startswith("#"):
-            out_lines.append("# [DRT-BEST-PATCH] commented by generate_drt_best_load_tcl(): " + ln)
-            if not spef_inserted:
-                out_lines.append(f"read_spef {spef_path}    ;# [DRT-BEST-PATCH] best-DRT SPEF")
-                spef_inserted = True
-            continue
-        out_lines.append(ln)
-    # Fallbacks if the base tcl lacked an active read_db / read_spef line.
-    if not db_inserted:
-        out_lines.append(f"read_db {odb_path}    ;# [DRT-BEST-PATCH] best-DRT snapshot")
-    if not spef_inserted:
-        out_lines.append(f"read_spef {spef_path}    ;# [DRT-BEST-PATCH] best-DRT SPEF")
-    dst.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
-    print(f"  [LOAD] generated {dst.name} with read_db -> {odb_path}, "
-          f"read_spef -> {spef_path}", flush=True)
-    return dst
-
-
-def restart_openroad_from_drt_best(odb_path):
-    """Spawn a fresh OpenROAD for DRT_EVERY_ITER backtrace. BACKTRACE_ODB is set
-    for parity with the other restart paths, but the caller sources the
-    generated OpenROAD_load_design_drt_best.tcl (which hard-codes read_db +
-    read_spef to the best-DRT snapshot) rather than the plain load tcl."""
-    return restart_openroad_from_odb(odb_path)
-
-
 def shutdown_openroad(proc):
     """Cleanly close stdin and wait for OpenROAD to exit."""
     try:
-        proc.stdin.write("exit\n")
-        proc.stdin.flush()
-        proc.stdin.close()
-    except (BrokenPipeError, ValueError):
+        if not proc.stdin.closed:
+            proc.stdin.write("exit\n")
+            proc.stdin.close()
+    except BrokenPipeError:
         pass
     try:
         proc.wait(timeout=10)
@@ -873,28 +790,8 @@ def shutdown_openroad(proc):
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
-
-
-def restart_openroad_from_odb(odb_path):
-    """Spawn a fresh OpenROAD with BACKTRACE_ODB set so OpenROAD_load_design.tcl
-    reads from `odb_path` instead of ${DESIGN_DIR}/${TOP}.odb."""
-    env = _os.environ.copy()
-    if DESIGN_DIR:
-        env["DESIGN_DIR"] = str(DESIGN_DIR)
-    env["TOP"] = DESIGN_TOP
-    env["ASAP7_PDK"] = ASAP7_PDK
-    env["BACKTRACE_ODB"] = str(odb_path)
-    return subprocess.Popen(
-        [OpenROAD_bin, "-no_init"],
-        cwd=workdir, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True, bufsize=1, env=env,
-    )
-
-
-def restart_openroad_from_best():
-    """Restart OpenROAD reading from the global best (best-DRT) snapshot."""
-    return restart_openroad_from_odb(BEST_ODB)
+            proc.wait()
+    proc.stdout.close()
 
 
 def write_backtrace_notice(best_iter, best_wns, last_n_records):
@@ -907,14 +804,21 @@ def write_backtrace_notice(best_iter, best_wns, last_n_records):
     }, indent=2))
 
 
-def start_openroad():
-    """Spawn OpenROAD with DESIGN_DIR / TOP / ASAP7_PDK pushed into its env so
-    OpenROAD_load_design.tcl resolves them via $::env(...)."""
+def start_openroad(odb_path=None, spef_path=None, *, reroute=False):
+    """Spawn OpenROAD for the baseline or a snapshot with its own parasitics."""
     env = _os.environ.copy()
     if DESIGN_DIR:
         env["DESIGN_DIR"] = str(DESIGN_DIR)
     env["TOP"] = DESIGN_TOP
     env["ASAP7_PDK"] = ASAP7_PDK
+    for key in ("BACKTRACE_ODB", "BACKTRACE_SPEF", "BACKTRACE_REROUTE"):
+        env.pop(key, None)
+    if odb_path is not None:
+        env["BACKTRACE_ODB"] = str(odb_path)
+        if spef_path is not None:
+            env["BACKTRACE_SPEF"] = str(spef_path)
+        if reroute:
+            env["BACKTRACE_REROUTE"] = "1"
     return subprocess.Popen(
         [OpenROAD_bin, "-no_init"],
         cwd=workdir,
@@ -964,40 +868,53 @@ class OpenROADCrash(RuntimeError):
     """Raised when OpenROAD process dies before emitting the expected sentinel."""
 
 
-def wait_for_sentinel(proc, sentinel: str = PARA, tag: str = ""):
-    """Read proc.stdout line-by-line, teeing into OPENROAD_SESSION_LOG, until
-    `sentinel` is seen. Raises OpenROADCrash if the process dies first.
+def openroad_wait_timeout() -> float:
+    name = "TIMINGECO_OPENROAD_WAIT_TIMEOUT_S"
+    timeout = float(_os.environ.get(name, "3600"))
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError(f"{name} must be a finite positive number of seconds")
+    return timeout
 
-    When OpenROAD crashes (e.g. SIGSEGV from FlexPA::updateDirtyInsts),
-    stdout reaches EOF without the sentinel. Previously the loop exited
-    silently, leaving the orchestrator to continue with stale data. Now
-    it detects EOF-without-sentinel and raises so the caller can restart.
-    """
+
+def wait_for_sentinel(proc, sentinel: str = PARA, tag: str = ""):
+    """Drain OpenROAD stdout until the Tcl completion marker or a bounded failure."""
+    timeout = openroad_wait_timeout()
+    deadline = _time.monotonic() + timeout
+    raw_marker = sentinel.encode()
+    # OpenROAD echoes the Tcl command as well as printing the result of puts.
+    marker = re.compile(rb"\n" + re.escape(raw_marker) + rb"\r?\n")
+    tail = b"\n"
     try:
-        fp = OPENROAD_SESSION_LOG.open("a", encoding="utf-8")
+        fp = OPENROAD_SESSION_LOG.open("ab")
         if tag:
-            fp.write(f"\n--- [WAIT {sentinel} | {tag}] ---\n")
+            fp.write(f"\n--- [WAIT {sentinel} | {tag}] ---\n".encode())
             fp.flush()
     except OSError:
         fp = None
-    sentinel_found = False
     try:
-        for line in proc.stdout:
-            if fp is not None:
-                fp.write(line); fp.flush()
-            if sentinel in line:
-                sentinel_found = True
-                break
+        while (remaining := deadline - _time.monotonic()) > 0:
+            if select.select([proc.stdout], [], [], min(remaining, 0.2))[0]:
+                chunk = _os.read(proc.stdout.fileno(), 65536)
+                if not chunk:
+                    raise OpenROADCrash(
+                        f"OpenROAD stdout closed before sentinel {sentinel!r} "
+                        f"(rc={proc.poll()})"
+                    )
+                if fp is not None:
+                    fp.write(chunk)
+                    fp.flush()
+                tail += chunk
+                if marker.search(tail):
+                    return
+                tail = tail[-(len(raw_marker) + 2):]
+            if (rc := proc.poll()) is not None:
+                raise OpenROADCrash(f"OpenROAD exited (rc={rc}) before sentinel {sentinel!r}")
+        proc.kill()
+        proc.wait()
+        raise TimeoutError(f"OpenROAD timed out after {timeout:g}s waiting for sentinel {sentinel!r}")
     finally:
         if fp is not None:
             fp.close()
-    if not sentinel_found:
-        rc = proc.poll()
-        rc_str = f"rc={rc}" if rc is not None else "process still alive (hung?)"
-        raise OpenROADCrash(
-            f"OpenROAD stdout closed before sentinel '{sentinel}' "
-            f"({rc_str}) — process likely crashed (check openroad_session.log)"
-        )
 
 
 def refresh_model_timing(proc: subprocess.Popen[str]) -> None:
@@ -1012,6 +929,17 @@ def refresh_model_timing(proc: subprocess.Popen[str]) -> None:
     puts {PARA}
     """,
     )
+    wait_for_sentinel(proc)
+
+
+def load_openroad_design(proc):
+    send(proc, rf"""
+if {{[catch {{source {{{OpenROAD_design_tcl}}}}} load_error]}} {{
+    puts stderr "\[LOAD\] $load_error"
+    exit 1
+}}
+puts {PARA}
+""")
     wait_for_sentinel(proc)
 
 
@@ -1111,9 +1039,11 @@ def make_report_cmd(report_file: str, endpoint_count: int = TOP_PATHS) -> str:
     # returns one path per endpoint. That avoids the common degenerate case
     # where the top-N are all the same endpoint.
     path_group = _os.environ.get("TIMINGECO_PATH_GROUP", "reg2reg")
-    path_group_option = (
-        f"-path_group {path_group} " if path_group and path_group.lower() != "all" else ""
-    )
+    path_group_option = ""
+    if path_group and path_group.lower() != "all":
+        if not re.fullmatch(r"[A-Za-z0-9_./:-]+", path_group):
+            raise ValueError(f"Unsafe TIMINGECO_PATH_GROUP: {path_group!r}")
+        path_group_option = f"-path_group {{{path_group}}} "
     return (
         "report_checks "
         "-slack_max 0 -fields {slew input_pins cap fanout net} "
@@ -1366,15 +1296,23 @@ def save_slack_plot(slack_history: list[float], out_path: Path):
 # File update polling
 # ---------------------------------------------------------------------------
 
-def wait_for_file_update(path: Path, last_mtime: float) -> float:
-    print("inside wait_for_file_update", flush=True)
-    print(f"  waiting for update to {path} (last mtime {last_mtime})", flush=True)
-    print(f"  exists: {path.exists()}, current mtime: {path.stat().st_mtime if path.exists() else 'N/A'}", flush=True)
-    while (not path.exists()) or (path.stat().st_mtime <= last_mtime):
-        print(f"  still waiting... exists: {path.exists()}, mtime: {path.stat().st_mtime if path.exists() else 'N/A'}", flush=True)
-        sleep(0.2)
-        print(f"  checking again... exists: {path.exists()}, mtime: {path.stat().st_mtime if path.exists() else 'N/A'}", flush=True)
-    return path.stat().st_mtime
+def wait_for_file_update(proc, path: Path, last_mtime: float) -> float:
+    timeout = openroad_wait_timeout()
+    deadline = _time.monotonic() + timeout
+    while (remaining := deadline - _time.monotonic()) > 0:
+        if (rc := proc.poll()) is not None:
+            raise OpenROADCrash(f"OpenROAD exited (rc={rc}) before {path} was updated")
+        try:
+            mtime = path.stat().st_mtime
+        except FileNotFoundError:
+            pass
+        else:
+            if mtime > last_mtime:
+                return mtime
+        sleep(min(0.2, remaining))
+    proc.kill()
+    proc.wait()
+    raise TimeoutError(f"Timed out after {timeout:g}s waiting for {path} to be updated")
 
 
 # ---------------------------------------------------------------------------
@@ -1405,6 +1343,72 @@ def parse_wns_tns_file(path: Path) -> dict[str, float | None]:
     return out
 
 
+DRV_COUNTS = ("slew_violations", "cap_violations", "fanout_violations")
+
+
+def read_eco_constraints(path: Path, *, routed: bool = False) -> dict[str, float]:
+    metrics = {}
+    hold = {"hold_wns", "hold_tns"}
+    counts = {"drc", "drv_total", *DRV_COUNTS}
+    keys = hold | counts
+    for line in path.read_text().splitlines():
+        fields = line.split()
+        if not fields or (key := fields[0]) not in keys:
+            continue
+        try:
+            _, raw = fields
+            value = float(raw) if key in hold else int(raw)
+            if not math.isfinite(value) or (key in counts and value < 0):
+                raise ValueError(raw)
+        except ValueError as exc:
+            raise ValueError(f"Invalid ECO measurement in {path}: {line}") from exc
+        metrics[key] = value
+    if routed and "drc" not in metrics:
+        raise RuntimeError(f"Detailed routing did not produce a DRC count in {path}")
+    return metrics
+
+
+def _drv_total(qor):
+    if (total := qor.get("drv_total")) is not None:
+        return total
+    counts = [qor.get(key) for key in DRV_COUNTS]
+    if None not in counts:
+        return sum(counts)
+    return None
+
+
+def is_better_eco_candidate(candidate, current_best) -> bool:
+    """Rank setup QoR subject to non-regression in the measured constraints."""
+    hold, best_hold = candidate.get("hold_wns"), current_best.get("hold_wns")
+    if hold is not None and best_hold is not None and hold < min(best_hold, 0):
+        return False
+    hold_tns, best_hold_tns = candidate.get("hold_tns"), current_best.get("hold_tns")
+    if (best_hold is None or best_hold < 0) and hold_tns is not None and best_hold_tns is not None:
+        if hold_tns < best_hold_tns:
+            return False
+
+    total, best_total = _drv_total(candidate), _drv_total(current_best)
+    if total is not None and best_total is not None and total > best_total:
+        return False
+    cleaner = total is not None and best_total is not None and total < best_total
+    for key in ("drc", *DRV_COUNTS):
+        count, best_count = candidate.get(key), current_best.get(key)
+        if count is not None and best_count is not None:
+            if count > best_count:
+                return False
+            cleaner |= count < best_count
+
+    wns, best_wns = candidate.get("wns"), current_best.get("wns")
+    if wns is None or not math.isfinite(wns):
+        return False
+    if best_wns is None or wns != best_wns:
+        return best_wns is None or wns > best_wns
+    tns, best_tns = candidate.get("tns"), current_best.get("tns")
+    if tns == best_tns:
+        return cleaner
+    return tns is not None and best_tns is not None and tns > best_tns
+
+
 # ---------------------------------------------------------------------------
 # Run-state cleanup — wipes all histories/artifacts before a fresh run so
 # iteration 0 doesn't inherit stale qor/run/eco history from a prior session.
@@ -1422,6 +1426,8 @@ def clear_run_state():
         Path(METRICS_out),
         ITER_METRICS_CSV,
         Path(WNS_TNS_FILE),
+        Path(FINAL_DRC_RPT),
+        Path(FINAL_DRC_RPT + ".count"),
         Path(DISPLACEMENT_FILE),
         Path(f"{workdir}/prompts/dynamic/eco_errors.log"),
         Path(f"{workdir}/prompts/dynamic/last_prompt.txt"),
@@ -1709,6 +1715,16 @@ def load_iter_metrics_csv(path: Path) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 def run_loop(loop_max=48):
+    with ExitStack() as sessions:
+        def start_session(*args, **kwargs):
+            proc = start_openroad(*args, **kwargs)
+            sessions.callback(shutdown_openroad, proc)
+            return proc
+
+        _run_loop(loop_max, start_session)
+
+
+def _run_loop(loop_max, start_session):
     log_event(f"RUN_LOOP START — DESIGN_DIR={DESIGN_DIR} TOP={DESIGN_TOP} loop_max={loop_max}")
     run_loop_t0 = _time.time()  # total wall-clock for the run
     # Fail fast if the design isn't set up correctly. This runs BEFORE we
@@ -1719,11 +1735,10 @@ def run_loop(loop_max=48):
     # iteration 0 analysis.
     clear_run_state()
 
-    proc = start_openroad()
+    proc = start_session()
 
     # Load design
-    send(proc, f"source {OpenROAD_design_tcl}\nputs {PARA}\n")
-    wait_for_sentinel(proc)
+    load_openroad_design(proc)
 
     # Define CSV dump procs and write initial node/net files + timing report
     send(proc, NODE_NET_TCL_BLOCK)
@@ -1737,6 +1752,8 @@ def run_loop(loop_max=48):
         f'puts {PARA}\n',
     )
     wait_for_sentinel(proc)
+    ITER_QOR_DIR.mkdir(parents=True, exist_ok=True)
+    SPEF_CYCLE_DIR.mkdir(parents=True, exist_ok=True)
     send(
         proc,
         f"""
@@ -1751,11 +1768,10 @@ def run_loop(loop_max=48):
     tee -file "{WNS_TNS_FILE}" -append {{ report_tns -digits 3 }}
     # Per-iter QoR dump (written directly via per-command tee).
     dump_iter_qor "{ITER_QOR_DIR}/iter_0.txt"
+    dump_eco_constraints "{ITER_QOR_DIR}/iter_0.txt"
     puts {PARA}
     """,
     )
-    ITER_QOR_DIR.mkdir(parents=True, exist_ok=True)
-    SPEF_CYCLE_DIR.mkdir(parents=True, exist_ok=True)
     send(proc, RIP_ALL_WIRES_PROC)  # define rip_all_signal_wires proc
     wait_for_sentinel(proc)
 
@@ -1764,7 +1780,6 @@ def run_loop(loop_max=48):
 
     last_eco_mtime = eco_path.stat().st_mtime if eco_path.exists() else 0.0
     last_rpt_mtime = rpt_path.stat().st_mtime if rpt_path.exists() else 0.0
-    #last_rpt_mtime = wait_for_file_update(rpt_path, last_rpt_mtime)
 
     # Build initial context (iteration 0)
     subprocess.run(
@@ -1792,7 +1807,10 @@ def run_loop(loop_max=48):
     wt0 = parse_wns_tns_file(Path(WNS_TNS_FILE))
     baseline_wns = wt0.get("wns") if wt0.get("wns") is not None else extract_worst_slack(rpt_path)
     baseline_tns = wt0.get("tns") if wt0.get("tns") is not None else parse_tns_from_metrics(Path(METRICS_out))
-    baseline_qor = {"iteration": 0, "wns": baseline_wns, "tns": baseline_tns}
+    baseline_qor = {"iteration": 0, "wns": baseline_wns, "tns": baseline_tns,
+                    **read_eco_constraints(ITER_QOR_DIR / "iter_0.txt")}
+    if (input_drc := _os.environ.get("TIMINGECO_INPUT_ROUTE_DRC")) is not None:
+        baseline_qor["drc"] = int(input_drc)
 
     best_qor = {**baseline_qor, "cycle": 0}
     stagnation_count = 0  # iterations without a new best WNS — drives backtrace
@@ -1806,7 +1824,7 @@ def run_loop(loop_max=48):
     # it is crowned ONLY at DRT boundaries from SPEF-accurate values.
     # cycle_best_grt_* track the best GRT iter WITHIN the current cycle — that
     # state (best_grt.odb) is what the cycle's DRT routes.
-    cycle_best_grt_wns: float | None = None
+    cycle_best_grt_qor: dict = {}
     cycle_best_grt_iter: int | None = None
     iters_since_drt = 0
     best_drt_spef: Path | None = None  # SPEF paired with the best-DRT odb
@@ -1920,7 +1938,6 @@ def run_loop(loop_max=48):
         # ---- Save pre-ECO positions ----
         send(proc, f'write_node_net_and_reports "{NODE_FILE_PRE}" "{NET_FILE}" "{NET_REPORTS_FILE}"\nputs {PARA}\n')
         wait_for_sentinel(proc)
-        sleep(0.1)
 
         # ---- Snapshot path 1 (the worst path the LLM will target) BEFORE ----
         path1_sp_pre, path1_ep_pre, path1_slack_pre = extract_path1_endpoints(Path(RPT_out))
@@ -1950,7 +1967,7 @@ def run_loop(loop_max=48):
                 break
         else:
             llm_consecutive_failures = 0
-        last_eco_mtime = wait_for_file_update(eco_path, last_eco_mtime)
+        last_eco_mtime = wait_for_file_update(proc, eco_path, last_eco_mtime)
 
         # ---- Source ECO in OpenROAD with error capture ----
         eco_error_log = Path(f"{workdir}/prompts/dynamic/eco_errors.log")
@@ -1967,13 +1984,15 @@ def run_loop(loop_max=48):
             detailed_placement -incremental
             rip_all_signal_wires
             global_route
-            detailed_route -droute_end_iter 1
+            route_eco
             define_process_corner -ext_model_index 0 X
             extract_parasitics -ext_model_file {ASAP7_PDK}/rcx_patterns.rules
-            if {{[catch {{write_spef {spef_iter_path}}} _ws_err]}} {{
-                puts "\[DRT-ITER\] write_spef failed ($_ws_err) - in-memory RC"
-            }} else {{
-                read_spef {spef_iter_path}
+            if {{[catch {{
+                write_spef {{{spef_iter_path}}}
+                read_spef {{{spef_iter_path}}}
+            }} _ws_err]}} {{
+                file delete -force {{{spef_iter_path}}}
+                puts "\[DRT-ITER\] SPEF write/read failed ($_ws_err) - in-memory RC"
             }}
             {_report_cmd}"""
         else:
@@ -1986,10 +2005,8 @@ def run_loop(loop_max=48):
         send(
             proc,
             f"""
-            # Per-command catch: read ECO file line-by-line and execute
-            # each non-comment line in its own [catch]. One command\'s
-            # failure (e.g. bad hierarchical name) no longer aborts the
-            # remaining commands in the batch.
+            # Expand each validated line as a Tcl list of literal words.
+            # A failed command leaves the remaining batch runnable.
             # Probe commands (read-only queries the LLM emits to ask OpenROAD
             # for fanout, sink, or shared-path data) are detected by name and
             # their stdout is tee\'d into PROBE_RESPONSES_FILE so next iter
@@ -2001,9 +2018,10 @@ def run_loop(loop_max=48):
             set _pfh_init [open $_probe_file w]
             puts $_pfh_init "# probe_responses for iter {i + 1}"
             close $_pfh_init
-            set _eco_fp [open {ECO_out} r]
+            set _eco_fp [open {{{ECO_out}}} r]
+            fconfigure $_eco_fp -translation lf -encoding utf-8
             while {{[gets $_eco_fp _eco_line] >= 0}} {{
-                set _eco_line [string trim $_eco_line]
+                set _eco_line [string trim $_eco_line " \t"]
                 if {{$_eco_line eq "" || [string index $_eco_line 0] eq "#"}} {{
                     continue
                 }}
@@ -2019,7 +2037,7 @@ def run_loop(loop_max=48):
                     set _pfh [open $_probe_file a]
                     puts $_pfh ""
                     puts $_pfh "=== probe: $_eco_line ==="
-                    if {{[catch {{uplevel #0 $_eco_line}} _eco_result]}} {{
+                    if {{[catch {{{{*}}$_eco_line}} _eco_result]}} {{
                         puts $_pfh "ERROR: $_eco_result"
                         lappend _eco_errors "FAILED: $_eco_line  ERROR: $_eco_result"
                     }} else {{
@@ -2040,7 +2058,7 @@ def run_loop(loop_max=48):
                     }}
                     close $_pfh
                 }} else {{
-                    if {{[catch {{uplevel #0 $_eco_line}} _eco_cerr]}} {{
+                    if {{[catch {{{{*}}$_eco_line}} _eco_cerr]}} {{
                         lappend _eco_errors "FAILED: $_eco_line  ERROR: $_eco_cerr"
                     }} else {{
                         incr _eco_ran
@@ -2058,7 +2076,6 @@ def run_loop(loop_max=48):
             close $fp_err
             {_route_seq}
             write_verilog {verilog_out}
-            puts {MARK}
             """,
         )
         send(
@@ -2078,6 +2095,8 @@ def run_loop(loop_max=48):
             tee -file "{WNS_TNS_FILE}" -append {{ report_tns -digits 3 }}
             # Per-iter QoR dump (written directly via per-command tee).
             dump_iter_qor "{ITER_QOR_DIR}/iter_{i+1}.txt"
+            dump_eco_constraints "{ITER_QOR_DIR}/iter_{i+1}.txt" {int(DRT_EVERY_ITER)}
+            puts {MARK}
             """,
         )
 
@@ -2096,9 +2115,8 @@ def run_loop(loop_max=48):
                 f"(iter {best_qor.get('iteration')}, WNS={best_qor.get('wns')})",
                 flush=True)
             shutdown_openroad(proc)
-            proc = restart_openroad_from_best()
-            send(proc, f"source {OpenROAD_design_tcl}\nputs {PARA}\n")
-            wait_for_sentinel(proc)
+            proc = start_session(BEST_ODB, best_drt_spef)
+            load_openroad_design(proc)
             send(proc, NODE_NET_TCL_BLOCK)
             send(proc, RIP_ALL_WIRES_PROC)
             send(proc, make_report_cmd(RPT_out, NEARBY_PATHS))
@@ -2107,9 +2125,10 @@ def run_loop(loop_max=48):
                 f'eco_dump_fanout_ranks "{FANOUT_RANK_FILE}" 20\n'
                 f'puts {PARA}\n')
             wait_for_sentinel(proc)
+            refresh_model_timing(proc)
             wt_crash = parse_wns_tns_file(Path(WNS_TNS_FILE))
-            wns = wt_crash.get("wns") or best_qor.get("wns")
-            tns = wt_crash.get("tns") or best_qor.get("tns")
+            wns = wt_crash["wns"] if wt_crash["wns"] is not None else best_qor.get("wns")
+            tns = wt_crash["tns"] if wt_crash["tns"] is not None else best_qor.get("tns")
             curr_qor = {"iteration": i + 1, "wns": wns, "tns": tns,
                         "score": 0, "score_vs_baseline": 0, "score_vs_best": 0,
                         "commands": [], "neighbor_delta": 0.0, "new_violations": 0}
@@ -2134,7 +2153,7 @@ def run_loop(loop_max=48):
                 check=False)
             continue  # skip to next iteration
 
-        last_rpt_mtime = wait_for_file_update(rpt_path, last_rpt_mtime)
+        last_rpt_mtime = wait_for_file_update(proc, rpt_path, last_rpt_mtime)
 
         # ---- Read ECO error log ----
         eco_error_msg = None
@@ -2186,29 +2205,16 @@ def run_loop(loop_max=48):
                     f'  puts $_ptp_efp "# report_checks failed: $_ptp_err"; '
                     f'  close $_ptp_efp'
                     f'}}\n'
-                    # Append completion marker via a separate atomic open/puts/close.
-                    # close() does fsync on the file handle, so by the time PARA fires,
-                    # the marker (and the report_checks content above it) is on disk.
+                    # Close the report before emitting the Tcl completion marker.
                     f'set _ptp_efp [open $_ptp_file a]; puts $_ptp_efp "# REPORT_END"; close $_ptp_efp\n'
                     f'puts {PARA}\n'
                 )
                 wait_for_sentinel(proc)
-                # Poll until the marker is on disk (up to 5 s) before reading.
-                after_text = ""
-                import time as _t
-                _deadline = _t.time() + 5.0
-                while _t.time() < _deadline:
-                    try:
-                        after_text = Path(PREV_TARGET_REPORT_TXT).read_text(
-                            encoding='utf-8', errors='ignore'
-                        )
-                        if "# REPORT_END" in after_text:
-                            break
-                    except Exception:  # noqa: BLE001, S110 - retain upstream nonfatal sidecar/recovery behavior
-                        pass
-                    _t.sleep(0.1)
+                after_text = Path(PREV_TARGET_REPORT_TXT).read_text(
+                    encoding="utf-8", errors="ignore"
+                )
                 if "# REPORT_END" not in after_text:
-                    print("  [WARN] prev_target_path report missing REPORT_END marker; using whatever we have", flush=True)
+                    raise ValueError("prev_target_path report missing REPORT_END marker")
                 # Parse the post-ECO slack of the same path
                 after_slack = None
                 for ln in reversed(after_text.splitlines()):
@@ -2237,6 +2243,8 @@ def run_loop(loop_max=48):
                 }
                 Path(PREV_TARGET_JSON).write_text(json.dumps(ptp, indent=2), encoding='utf-8')
                 print(f"  [PREV_PATH] slack_before={path1_slack_pre} slack_after={after_slack} delta={ptp['delta_ps']}")
+        except (OpenROADCrash, TimeoutError):
+            raise
         except Exception as e:  # noqa: BLE001 - retain upstream nonfatal sidecar/recovery behavior
             print(f"  [WARN] prev_target_path snapshot failed: {e}", flush=True)
 
@@ -2282,6 +2290,10 @@ def run_loop(loop_max=48):
         wt = parse_wns_tns_file(Path(WNS_TNS_FILE))
         wns = wt.get("wns") if wt.get("wns") is not None else extract_worst_slack(rpt_path)
         tns = wt.get("tns") if wt.get("tns") is not None else parse_tns_from_metrics(Path(METRICS_out))
+        iteration_qor = {
+            "iteration": i + 1, "wns": wns, "tns": tns,
+            **read_eco_constraints(ITER_QOR_DIR / f"iter_{i+1}.txt", routed=DRT_EVERY_ITER),
+        }
 
         # DRT->GRT parasitic-model shift: at the first ECO iter of a new cycle,
         # compare the previous cycle's routed SPEF/DRT WNS against this iter's
@@ -2317,9 +2329,7 @@ def run_loop(loop_max=48):
 
         # ---- Score this iteration ----
         curr_qor = {
-            "iteration": i + 1,
-            "wns": wns,
-            "tns": tns,
+            **iteration_qor,
             "neighbor_delta": neighbor_delta,
             "new_violations": new_viol,
             "commands": eco_cmds,
@@ -2349,10 +2359,10 @@ def run_loop(loop_max=48):
         # state and routes IT (not the regressed iter-8 cumulative state).
         if iter_in_cycle == 0:
             # New cycle — reset the cycle-local GRT-best tracker.
-            cycle_best_grt_wns = None
+            cycle_best_grt_qor = {}
             cycle_best_grt_iter = None
-        if wns is not None and (cycle_best_grt_wns is None or wns > cycle_best_grt_wns):
-            cycle_best_grt_wns = wns
+        if is_better_eco_candidate(iteration_qor, cycle_best_grt_qor):
+            cycle_best_grt_qor = iteration_qor
             cycle_best_grt_iter = i + 1
             send(proc, f'write_db "{BEST_GRT_ODB}"\nputs {PARA}\n')
             wait_for_sentinel(proc)
@@ -2366,7 +2376,9 @@ def run_loop(loop_max=48):
         # looked like so it can pick a different strategy. Backtrace fires
         # at most once per run; the second stagnation event ends the loop
         # and finals are written from the restored best.odb.
-        if stagnation_count >= BACKTRACE_THRESHOLD:
+        # Decide before any backtrace can replace the live candidate checkpoint.
+        improves_routed_best = DRT_EVERY_ITER and is_better_eco_candidate(iteration_qor, best_qor)
+        if stagnation_count >= BACKTRACE_THRESHOLD and not improves_routed_best:
             if backtrace_used:
                 print(
                     f"  [STAGNATION] {stagnation_count} iters since last new "
@@ -2381,10 +2393,7 @@ def run_loop(loop_max=48):
                     f"but no best.odb snapshot exists — aborting."
                 )
                 break
-            _bt_src = ("best_drt.odb + best-DRT SPEF"
-                       if DRT_EVERY_ITER and best_drt_spef is not None
-                       and Path(best_drt_spef).exists()
-                       else "best.odb")
+            _bt_src = f"{BEST_ODB} (SPEF: {best_drt_spef or 'fresh extraction'})"
             print(
                 f"  [BACKTRACE] {stagnation_count} iters since last new best. "
                 f"Restarting OpenROAD from {_bt_src} "
@@ -2405,26 +2414,10 @@ def run_loop(loop_max=48):
 
             shutdown_openroad(proc)
 
-            # DRT_EVERY_ITER: every iter is a full DRT cycle, so best_drt.odb has
-            # a matching saved SPEF (best_drt_spef). Resume from that routed state
-            # directly — read_db + read_spef both point at the best-DRT snapshot
-            # via OpenROAD_load_design_drt_best.tcl — instead of reloading the
-            # baseline design. Falls back to the standard best-odb restart if the
-            # SPEF is somehow missing.
-            if DRT_EVERY_ITER and best_drt_spef is not None and Path(best_drt_spef).exists():
-                _drt_best_tcl = generate_drt_best_load_tcl(BEST_ODB, best_drt_spef)
-                proc = restart_openroad_from_drt_best(BEST_ODB)
-                log_event(
-                    f"BACKTRACE (DRT_EVERY_ITER) — read_db={BEST_ODB} "
-                    f"read_spef={best_drt_spef}"
-                )
-                send(proc, f"source {_drt_best_tcl}\nputs {PARA}\n")
-            else:
-                proc = restart_openroad_from_best()
-                # Re-load design (TCL reads BACKTRACE_ODB env var via $::env).
-                send(proc, f"source {OpenROAD_design_tcl}\nputs {PARA}\n")
-            wait_for_sentinel(proc)
+            proc = start_session(BEST_ODB, best_drt_spef)
+            load_openroad_design(proc)
             send(proc, NODE_NET_TCL_BLOCK)
+            send(proc, RIP_ALL_WIRES_PROC)
             send(proc, f'write_node_net_and_reports "{NODE_FILE}" "{NET_FILE}" "{NET_REPORTS_FILE}"')
             send(proc, make_report_cmd(RPT_out, NEARBY_PATHS))
             send(proc,
@@ -2432,9 +2425,11 @@ def run_loop(loop_max=48):
                 f'eco_dump_fanout_ranks "{FANOUT_RANK_FILE}" 20\n'
                 f'puts {PARA}\n')
             wait_for_sentinel(proc)
-            last_rpt_mtime = wait_for_file_update(rpt_path, last_rpt_mtime)
+            last_rpt_mtime = wait_for_file_update(proc, rpt_path, last_rpt_mtime)
             wns = extract_worst_slack(rpt_path)
-            tns = parse_tns_from_metrics(Path(METRICS_out))
+            refresh_model_timing(proc)
+            tns = parse_wns_tns_file(Path(WNS_TNS_FILE))["tns"]
+            spef_iter_path = best_drt_spef
             curr_path_slacks = parse_report_path_slacks(rpt_path)
             prev_path_slacks = curr_path_slacks
             prev_qor = {"iteration": i + 1, "wns": wns, "tns": tns}
@@ -2486,18 +2481,18 @@ def run_loop(loop_max=48):
         # new best, write best_drt.odb + shipped deliverables in place; otherwise
         # advance stagnation. Mirrors the DRT-block crowning logic.
         if DRT_EVERY_ITER:
-            if routed_wns_improves(wns, best_qor):
-                best_qor = {"cycle": None, "iteration": i + 1,
-                            "wns": wns, "tns": tns}
-                best_drt_spef = spef_iter_path
+            if improves_routed_best:
+                best_qor = {**iteration_qor, "cycle": None}
                 stagnation_count = 0
                 try:
                     shutil.copy(RPT_out, FINAL_TIMING_RPT)
                 except OSError as _e:
                     print(f"  [DRT-ITER][WARN] copy FINAL_TIMING_RPT: {_e}", flush=True)
+                write_best_odb_snapshot(proc)
+                wait_for_sentinel(proc)
+                best_drt_spef = spef_iter_path
                 send(
                     proc,
-                    f'write_db "{BEST_ODB}"\n'
                     f'write_verilog {FINAL_VERILOG}\n'
                     f'write_def {FINAL_DEF}\n'
                     + best_drc_report_tcl(FINAL_DRC_RPT)
@@ -2509,7 +2504,7 @@ def run_loop(loop_max=48):
                       f"best_drt.odb + finals written.", flush=True)
             else:
                 stagnation_count += 1
-                print(f"  [DRT-ITER] WNS={wns} did not improve best "
+                print(f"  [DRT-ITER] Candidate WNS={wns} was not selected over best "
                       f"({best_qor.get('wns')}); stagnation_count="
                       f"{stagnation_count}.", flush=True)
 
@@ -2583,8 +2578,8 @@ def run_loop(loop_max=48):
             drt_cycle_odb = SPEF_CYCLE_DIR / f"drt_cycle_{cycle_num}.odb"
             # The DRT routes the cycle's BEST GRT state, so the GRT estimate
             # it is calibrated against is that best-GRT WNS (not iter-8 wns).
-            pre_drt_wns = cycle_best_grt_wns if cycle_best_grt_wns is not None else wns
-            pre_drt_tns = tns
+            pre_drt_wns = cycle_best_grt_qor.get("wns", wns)
+            pre_drt_tns = cycle_best_grt_qor.get("tns", tns)
 
             # ---- ALWAYS reload OpenROAD from the cycle's best-GRT snapshot ----
             # before DRT, for TWO reasons:
@@ -2612,11 +2607,11 @@ def run_loop(loop_max=48):
             if BEST_GRT_ODB.exists():
                 if _regressed and cycle_best_grt_iter is not None:
                     print(f"  [ROLLBACK] cycle {cycle_num}: reverting to best-GRT "
-                          f"iter {cycle_best_grt_iter} (WNS={cycle_best_grt_wns}) "
+                          f"iter {cycle_best_grt_iter} (WNS={pre_drt_wns}) "
                           f"before DRT; discarding iters "
                           f"{cycle_best_grt_iter + 1}..{i + 1}.", flush=True)
                     log_event(f"CYCLE {cycle_num} ROLLBACK to best-GRT "
-                              f"iter={cycle_best_grt_iter} WNS={cycle_best_grt_wns}")
+                              f"iter={cycle_best_grt_iter} WNS={pre_drt_wns}")
                 else:
                     print(f"  [DRT-RELOAD] cycle {cycle_num}: best-GRT is the last "
                           f"iter — reloading fresh from best_grt.odb anyway so "
@@ -2625,12 +2620,8 @@ def run_loop(loop_max=48):
                     log_event(f"CYCLE {cycle_num} DRT-RELOAD (clean SPEF power) "
                               f"from best_grt.odb iter={cycle_best_grt_iter}")
                 shutdown_openroad(proc)
-                proc = restart_openroad_from_odb(BEST_GRT_ODB)
-                _grt_load_tcl = generate_load_tcl_for(
-                    BEST_GRT_ODB,
-                    f"{workdir}/OpenROAD_utils/OpenROAD_load_design_best.tcl")
-                send(proc, f"source {_grt_load_tcl}\nputs {PARA}\n")
-                wait_for_sentinel(proc)
+                proc = start_session(BEST_GRT_ODB, reroute=True)
+                load_openroad_design(proc)
                 send(proc, NODE_NET_TCL_BLOCK)
                 send(proc, RIP_ALL_WIRES_PROC)
                 send(proc, f"puts {PARA}\n")
@@ -2679,7 +2670,7 @@ def run_loop(loop_max=48):
                 # Step 4: Detailed route — routes all nets from GRT guides.
                 # After full rip-up, all nets need routing (1 opt iteration).
                 puts "\[DRT\] Step 4: detailed_route -droute_end_iter 1..."
-                detailed_route -droute_end_iter 1
+                route_eco
 
                 # Step 5: OpenRCX extraction — accurate RC from properly
                 # routed wires. All new ECO nets now have dbWire objects,
@@ -2690,11 +2681,12 @@ def run_loop(loop_max=48):
 
                 # Step 6: Write SPEF + read back. Catch as safety net;
                 # after full DRT all iterms are indexed so this rarely fails.
-                if {{[catch {{write_spef {spef_cycle_path}}} _ws_err]}} {{
-                    puts "\[DRT\] write_spef failed ($_ws_err) — using in-memory RC"
-                }} else {{
-                    puts "\[DRT\] Step 6: read_spef {spef_cycle_path}"
-                    read_spef {spef_cycle_path}
+                if {{[catch {{
+                    write_spef {{{spef_cycle_path}}}
+                    read_spef {{{spef_cycle_path}}}
+                }} _ws_err]}} {{
+                    file delete -force {{{spef_cycle_path}}}
+                    puts "\[DRT\] SPEF write/read failed ($_ws_err) — using in-memory RC"
                 }}
 
                 # === Post-DRT Timing Report ===
@@ -2709,6 +2701,7 @@ def run_loop(loop_max=48):
 
                 # === Per-iter QoR dump ===
                 dump_iter_qor "{ITER_QOR_DIR}/drt_cycle_{cycle_num}.txt"
+                dump_eco_constraints "{ITER_QOR_DIR}/drt_cycle_{cycle_num}.txt" 1
 
                 puts {drt_mark}
                 """,
@@ -2729,14 +2722,13 @@ def run_loop(loop_max=48):
                         f"WNS={best_qor.get('wns')})",
                         flush=True)
                     shutdown_openroad(proc)
-                    proc = restart_openroad_from_best()
-                    # Use generate_best_load_tcl() so the restarted process
-                    # loads from best.odb, not the hardcoded baseline odb.
-                    _drt_load_tcl = generate_best_load_tcl()
-                    send(proc, f"source {_drt_load_tcl}\nputs {PARA}\n")
-                    wait_for_sentinel(proc)
+                    proc = start_session(BEST_ODB, best_drt_spef)
+                    load_openroad_design(proc)
                     send(proc, NODE_NET_TCL_BLOCK)
                     send(proc, RIP_ALL_WIRES_PROC)
+                    send(proc, make_report_cmd(RPT_out, NEARBY_PATHS))
+                    send(proc, f"puts {PARA}")
+                    wait_for_sentinel(proc)
                 else:
                     print("  [DRT-CRASH] No best.odb — ending loop.", flush=True)
                     break
@@ -2781,6 +2773,11 @@ def run_loop(loop_max=48):
             drt_wt = parse_wns_tns_file(Path(WNS_TNS_FILE))
             drt_wns = drt_wt.get("wns")
             drt_tns = drt_wt.get("tns")
+            drt_qor = {
+                "cycle": cycle_num, "iteration": cycle_best_grt_iter or (i + 1),
+                "wns": drt_wns, "tns": drt_tns,
+                **read_eco_constraints(ITER_QOR_DIR / f"drt_cycle_{cycle_num}.txt", routed=True),
+            }
             print(
                 f"  [DRT-CYCLE {cycle_num}] Post-DRT WNS (SPEF-extracted)="
                 f"{drt_wns} TNS={drt_tns}",
@@ -2834,24 +2831,23 @@ def run_loop(loop_max=48):
             wns = drt_wns
 
             # Crown the GLOBAL best-DRT from SPEF-accurate ground truth. This
-            # is the ONLY place best_qor is updated. When it improves we write
+            # is the promotion point for periodic DRT. When it improves we write
             # best_drt.odb AND the shipped deliverables in place (no post-loop
             # route): verilog/def/drc here + FINAL_SPEF copied from this
             # cycle's SPEF in the post-loop. Stagnation advances per
             # non-improving DRT cycle.
-            if routed_wns_improves(drt_wns, best_qor):
-                best_qor = {"cycle": cycle_num,
-                            "iteration": cycle_best_grt_iter or (i + 1),
-                            "wns": drt_wns, "tns": drt_tns}
-                best_drt_spef = spef_cycle_path
+            if is_better_eco_candidate(drt_qor, best_qor):
+                best_qor = drt_qor
                 stagnation_count = 0
                 try:
                     shutil.copy(RPT_out, FINAL_TIMING_RPT)
                 except OSError as _e:
                     print(f"  [DRT-BEST][WARN] copy FINAL_TIMING_RPT: {_e}", flush=True)
+                write_best_odb_snapshot(proc)
+                wait_for_sentinel(proc)
+                best_drt_spef = spef_cycle_path
                 send(
                     proc,
-                    f'write_db "{BEST_ODB}"\n'
                     f'write_verilog {FINAL_VERILOG}\n'
                     f'write_def {FINAL_DEF}\n'
                     + best_drc_report_tcl(FINAL_DRC_RPT)
@@ -2866,8 +2862,8 @@ def run_loop(loop_max=48):
             else:
                 stagnation_count += 1
                 print(
-                    f"  [DRT-CYCLE {cycle_num}] SPEF WNS={drt_wns} did not "
-                    f"improve best-DRT ({best_qor.get('wns')}); "
+                    f"  [DRT-CYCLE {cycle_num}] Candidate SPEF WNS={drt_wns} was not "
+                    f"selected over best-DRT ({best_qor.get('wns')}); "
                     f"stagnation_count={stagnation_count}.",
                     flush=True)
 
@@ -2937,10 +2933,9 @@ def run_loop(loop_max=48):
             check=True,
         )
 
-        # Only exit on a DRT-CONFIRMED non-negative WNS. GRT estimates are
-        # optimistic, so a positive GRT slack mid-cycle is not trustworthy;
-        # wait for the cycle's DRT (wns is set to drt_wns at the boundary).
-        if (i + 1) % DRT_CYCLE == 0 and wns is not None and wns >= 0:
+        # Use the selected routed checkpoint for the convergence decision.
+        selected_wns = best_qor.get("wns")
+        if (i + 1) % DRT_CYCLE == 0 and selected_wns is not None and selected_wns >= 0:
             print("Timing met (DRT-confirmed)! Ending loop.")
             break
 

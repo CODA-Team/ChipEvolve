@@ -24,6 +24,8 @@
 #   BACKTRACE_ODB when set, read THIS .odb instead of <DESIGN_DIR>/<TOP>.odb
 #                 (used by crash / stagnation recovery to restart from the
 #                  best-ever snapshot)
+#   BACKTRACE_SPEF parasitics saved with BACKTRACE_ODB (otherwise extract RC)
+#   BACKTRACE_REROUTE defer RC for the GRT rollback that immediately runs DRT
 ########################################################################
 
 # <repo>/OpenROAD_utils/OpenROAD_load_design.tcl -> repo root is two levels up
@@ -91,7 +93,8 @@ if {[info exists ::env(TIMINGECO_LIB_FILES)] && $::env(TIMINGECO_LIB_FILES) ne "
 # ---- Read the design checkpoint ----
 # BACKTRACE_ODB (set by crash/stagnation recovery) wins over the default
 # <design_dir>/<top>.odb so a restart resumes from the best-ever snapshot.
-if {[info exists ::env(BACKTRACE_ODB)] && $::env(BACKTRACE_ODB) ne ""} {
+set backtrace [expr {[info exists ::env(BACKTRACE_ODB)] && $::env(BACKTRACE_ODB) ne ""}]
+if {$backtrace} {
   set odb_file $::env(BACKTRACE_ODB)
   puts "\[LOAD] BACKTRACE_ODB set -> reading snapshot: $odb_file"
 } else {
@@ -122,7 +125,26 @@ source [file join $pdk_root setRC.tcl]
 define_process_corner -ext_model_index 0 X
 
 read_sdc  [file join $design_dir ${top}.sdc]
-read_spef [file join $design_dir ${top}.spef]
+if {!$backtrace} {
+  read_spef [file join $design_dir ${top}.spef]
+} elseif {[info exists ::env(BACKTRACE_REROUTE)] && $::env(BACKTRACE_REROUTE) eq "1"} {
+  puts "\[LOAD] Deferring RC extraction until the snapshot is routed"
+} elseif {[info exists ::env(BACKTRACE_SPEF)] && [file isfile $::env(BACKTRACE_SPEF)]
+          && [file size $::env(BACKTRACE_SPEF)] > 0} {
+  puts "\[LOAD] Reading snapshot SPEF: $::env(BACKTRACE_SPEF)"
+  read_spef $::env(BACKTRACE_SPEF)
+} else {
+  puts "\[LOAD] Extracting RC from snapshot: $odb_file"
+  extract_parasitics -ext_model_file [file join $pdk_root rcx_patterns.rules]
+  set spef_file [file tempfile spef_path]
+  close $spef_file
+  try {
+    write_spef $spef_path
+    read_spef $spef_path
+  } finally {
+    file delete $spef_path
+  }
+}
 
 # ---- ECO helper procs (mechanical mutators used by the orchestrator) ----
 source [file join $script_dir eco_procs.tcl]

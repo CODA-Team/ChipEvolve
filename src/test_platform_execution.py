@@ -53,6 +53,7 @@ class ExecutionTests(unittest.TestCase):
                     **kwargs,
                 ):
                     if command[0] == "/env/eco/python":
+                        self.assertEqual(kwargs["env"]["TIMINGECO_INPUT_ROUTE_DRC"], "0")
                         (dynamic / "snapshots/best_drt.odb").write_bytes(selected)
                         (source / "outputs/final_eco.spef").write_bytes(
                             b"improved SPEF" if improved else b"original SPEF"

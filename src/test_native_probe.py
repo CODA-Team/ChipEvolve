@@ -115,7 +115,7 @@ class NativeProbeTests(unittest.TestCase):
     ):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "commands.tcl").write_text("eco_net_sink_report net_a\n")
+            (root / "commands.tcl").write_text("eco_net_sink_report {net_a}\n")
             run_tcl(prelude() + "\n" + collector(root))
             text = (root / "probes.txt").read_text()
             self.assertIn("NET net_a terminals=3", text)
@@ -156,8 +156,8 @@ class NativeProbeTests(unittest.TestCase):
                 "1 command(s) succeeded, 1 failed", (root / "errors.txt").read_text()
             )
 
-    def test_network_probe_survives_transport_and_original_validation(self):
-        command = "eco_net_sink_report [get_name [get_nets -of_objects [get_pins {_534_/CON}]]]"
+    def test_literal_network_probe_survives_transport_and_validation(self):
+        command = "eco_net_sink_report {net_a}"
         reply = sanitize_tcl_output("### Tcl recipe\n```tcl\n" + command + "\n```")
         self.assertEqual(parse_commands(reply), [command])
         self.assertEqual(validate_reply(reply, [], set()), (True, ""))
@@ -287,13 +287,13 @@ class TimingContextTests(unittest.TestCase):
         loop = next(
             n
             for n in tree.body
-            if isinstance(n, ast.FunctionDef) and n.name == "run_loop"
+            if isinstance(n, ast.FunctionDef) and n.name == "_run_loop"
         )
-        calls = {
-            n.func.id: n.lineno
+        calls = sorted(
+            (n.lineno, n.func.id)
             for n in ast.walk(loop)
             if isinstance(n, ast.Call)
             and isinstance(n.func, ast.Name)
             and n.func.id in {"refresh_model_timing", "run_llm"}
-        }
-        self.assertLess(calls["refresh_model_timing"], calls["run_llm"])
+        )
+        self.assertEqual([name for _, name in calls[:2]], ["refresh_model_timing", "run_llm"])

@@ -160,13 +160,14 @@ at all. The validator accepts all documented optional flags.
 - eco_remove_buffer <buf_inst>
 - eco_clone_gate <orig_inst> <clone_name> <sink_pins_list>
 - eco_clone_gate_worst_half <driver_inst> <clone_name> [0.5]          
-- eco_rank_fanout_by_slack <driver_inst> [out_file]                     ;# out_file default "" (stdout)
-- eco_top_paths_through inst|pin|net <name> [n]                         ;# n default 5
+- eco_rank_fanout_by_slack <driver_inst> [out_file] (defaults to stdout)
+- eco_top_paths_through inst|pin|net <name> [n] (defaults to 5 paths)
 - eco_net_sink_report <net>
 
-Helper Tcl you can use inside the recipe (one line, before the structural move):
-  set <var> [get_name [get_nets -of_objects [get_pins {<driver_inst>/Y}]]]
-  eco_insert_buffer $<var> <driver_inst>/Y <buf_cell> <buf_name> -sinks {<sink_pin>} -at centroid
+Use literal instance, net, and pin names from the context. Wrap sink lists and
+coordinate pairs in braces. Put comments on their own lines. For example
+
+  eco_insert_buffer signal_net driver_inst/Y BUF_X2 new_buffer -sinks {sink_inst/A} -at centroid
 
 Safety rules:
 - Never touch DFF/LATCH/clock-network/macro/IO cells.
