@@ -73,15 +73,16 @@ class IsolatedWorkspace:
         marker = self._complete_marker(destination)
         if destination.exists() and marker.is_file():
             return
+        marker.unlink(missing_ok=True)
         if destination.exists():
             shutil.rmtree(destination)
         destination.parent.mkdir(parents=True, exist_ok=True)
         clone_source_tree(candidate_source, destination)
-        marker.write_text("complete\n", encoding="utf-8")
         for artifact_key, destination_name in (("checkpoint_metrics", "checkpoints.json"), ("checkpoint_post_route_db", "design_checkpoint.odb")):
-            source_artifact = Path(str((candidate_artifacts or {}).get(artifact_key) or ""))
-            if source_artifact.is_file():
+            source_artifact = (candidate_artifacts or {}).get(artifact_key)
+            if source_artifact:
                 shutil.copy2(source_artifact, destination.parent / destination_name)
+        marker.write_text("complete\n", encoding="utf-8")
 
     def prepare(self, *, state_root: Path, round_index: int, student_id: str, parent: Parent) -> Path:
         root = state_root / "rounds" / f"round_{round_index:03d}" / "students" / student_id

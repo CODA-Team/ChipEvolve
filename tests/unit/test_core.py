@@ -9471,6 +9471,7 @@ Inspect the timing handoff.
                     "tns_abs_ns": 8.89,
                     "leakage_power_pw": 68_200_000.0,
                     "drv_count": 0.0,
+                    "slew_over_count": 0.0,
                     "dynamic_power_pw": 381_931_800_000.0,
                     "runtime_s": 435.0,
                 },
@@ -10747,9 +10748,21 @@ Inspect the timing handoff.
             def evaluate(self, *, student_id: str, workspace: Path, **_: object) -> CandidateResult:
                 self.calls += 1
                 checks = [CheckResult(name, True) for name in ("build", "flow", "metrics", "lec")]
+                output = workspace.parent / "artifacts" / "contest_output"
+                output.mkdir(parents=True, exist_ok=True)
+                checkpoint = output / "post_route.odb"
+                metrics = output / "checkpoint_metrics.json"
+                label = "winner A" if self.calls == 1 else "repair B"
+                checkpoint.write_bytes(label.encode() + b"\x00ODB")
+                metrics.write_text(label, encoding="utf-8")
+                artifacts = {
+                    "candidate_source": str(workspace / "source"),
+                    "checkpoint_post_route_db": str(checkpoint),
+                    "checkpoint_metrics": str(metrics),
+                }
                 if self.calls == 1:
-                    return CandidateResult(student_id, self.hypothesis, {"tns_abs_ns": 60.0, "leakage_power_pw": 170.0}, {}, checks, "+++ b/src/rsz/src/RecoverPower.cc\n+policy\n", "first", artifacts={"candidate_source": str(workspace / "source")})
-                return CandidateResult(student_id, self.hypothesis, {"tns_abs_ns": 65.0, "leakage_power_pw": 175.0}, {"accepted": 1.0}, checks, "+++ b/src/rsz/src/RecoverPower.cc\n+policy and telemetry\n", "instrumented", artifacts={"candidate_source": str(workspace / "source")})
+                    return CandidateResult(student_id, self.hypothesis, {"tns_abs_ns": 60.0, "leakage_power_pw": 170.0}, {}, checks, "+++ b/src/rsz/src/RecoverPower.cc\n+policy\n", "first", artifacts=artifacts)
+                return CandidateResult(student_id, self.hypothesis, {"tns_abs_ns": 65.0, "leakage_power_pw": 175.0}, {"accepted": 1.0}, checks, "+++ b/src/rsz/src/RecoverPower.cc\n+policy and telemetry\n", "instrumented", artifacts=artifacts)
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -10768,8 +10781,19 @@ Inspect the timing handoff.
             self.assertIn("repaired_evaluation_worse", candidate.artifacts["telemetry_repair_outcome"])
             preserved_source = Path(candidate.artifacts["candidate_source"])
             self.assertIn("before telemetry repair", (preserved_source / "policy.cc").read_text(encoding="utf-8"))
-            self.assertIn("after telemetry repair", (workspace / "source" / "policy.cc").read_text(encoding="utf-8"))
-            self.assertTrue(Path(candidate.artifacts["telemetry_repair_candidate"]).is_file())
+            repair = load_json(Path(candidate.artifacts["telemetry_repair_candidate"]))
+            repair_source = Path(repair["artifacts"]["candidate_source"])
+            self.assertIn("after telemetry repair", (repair_source / "policy.cc").read_text(encoding="utf-8"))
+            self.assertEqual(Path(repair["artifacts"]["checkpoint_post_route_db"]).read_bytes(), b"repair B\x00ODB")
+            self.assertEqual(Path(candidate.artifacts["checkpoint_post_route_db"]).read_bytes(), b"winner A\x00ODB")
+            promoted = Parent("promoted", candidate.metrics, candidate.source_commit, "winner", 0.0)
+            IsolatedWorkspace().promote_candidate(
+                state_root=root / "state", parent=self.parent, candidate=promoted,
+                candidate_source=preserved_source, candidate_artifacts=candidate.artifacts,
+            )
+            promoted_root = root / "state" / "parents" / "winner"
+            self.assertEqual((promoted_root / "design_checkpoint.odb").read_bytes(), b"winner A\x00ODB")
+            self.assertEqual((promoted_root / "checkpoints.json").read_text(encoding="utf-8"), "winner A")
             self.assertTrue((workspace.parent / "artifacts" / "repair_attempts" / "telemetry" / "attempt_01" / "evaluation" / "candidate_before_repair.json").is_file())
 
     def test_missing_telemetry_does_not_rerun_a_refuted_qor_candidate(self) -> None:

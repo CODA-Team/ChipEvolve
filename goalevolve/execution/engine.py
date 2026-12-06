@@ -2783,16 +2783,21 @@ class GoalEvolveEngine:
                 raise RuntimeError(
                     f"incomplete_round_parent_mismatch:{manifest_path}"
                 )
+            telemetry_root = workspace.parent / "artifacts" / "telemetry_repair"
+            accepted_repair = load_json(telemetry_root / "accepted.json")
+            evaluation_workspace = telemetry_root / "workspace" if accepted_repair else workspace
             candidate = recover(
                 contract=self.contract,
                 parent=parent,
                 hypothesis=hypothesis,
                 student_id=student_id,
-                workspace=workspace,
+                workspace=evaluation_workspace,
                 round_index=round_index,
             )
             if candidate is None:
                 continue
+            if accepted_repair and candidate.source_commit != accepted_repair["source_commit"]:
+                raise RuntimeError(f"incomplete_round_telemetry_source_mismatch:{telemetry_root}")
             candidate.artifacts["recovery"] = "completed_artifacts_reused_without_execution"
             recovered.append(candidate)
             print(
@@ -2997,21 +3002,23 @@ class GoalEvolveEngine:
             provisional.state == "verified_qor_unattributed"
             and not self._has_conclusive_nonactivation(candidate)
         ):
-            # Instrumentation itself is a source edit.  Preserve the exact
-            # tree and CandidateResult that produced the verified QoR before
-            # asking the same Student to touch it.  A measurement-neutral
-            # telemetry patch must never accidentally discard a better parent
-            # simply because it perturbs a marginal result.
+            # Keep the original source, build, and flow outputs together.
+            # A telemetry repair has its own mutable source and evaluation paths.
             original_candidate = deepcopy(candidate)
-            original_source = workspace.parent / "artifacts" / "telemetry_repair" / "source_before_repair"
+            telemetry_root = workspace.parent / "artifacts" / "telemetry_repair"
+            repair_workspace = telemetry_root / "workspace"
+            accepted_path = telemetry_root / "accepted.json"
             try:
-                clone_source_tree(workspace / "source", original_source)
+                accepted_path.unlink(missing_ok=True)
+                clone_source_tree(workspace / "source", repair_workspace / "source")
+                manifest = workspace.parent / "workspace_manifest.json"
+                if manifest.is_file():
+                    shutil.copy2(manifest, repair_workspace.parent / manifest.name)
             except (OSError, RuntimeError) as exc:
-                original_source = None
                 original_candidate.artifacts["telemetry_repair_snapshot_error"] = str(exc)
-            if original_source is not None:
-                original_candidate.artifacts["candidate_source"] = str(original_source)
-                original_candidate.artifacts["telemetry_repair_source_before"] = str(original_source)
+                return original_candidate
+            original_candidate.artifacts.setdefault("candidate_source", str(workspace / "source"))
+            original_candidate.artifacts["telemetry_repair_source_before"] = original_candidate.artifacts["candidate_source"]
             telemetry_attempt = 1
             telemetry_context = self._telemetry_repair_context(
                 candidate=candidate, verdict=provisional, workspace=workspace
@@ -3035,7 +3042,7 @@ class GoalEvolveEngine:
                 state_root=self.state_root,
                 round_index=round_index,
                 student_id=student_id,
-                workspace=workspace,
+                workspace=repair_workspace,
                 parent=parent,
                 hypothesis=repair_hypothesis,
                 prompt_path=prompt_path,
@@ -3047,8 +3054,7 @@ class GoalEvolveEngine:
             assert isinstance(cast_repairs, list)
             cast_repairs.append(telemetry_repair.to_dict())
             original_candidate.artifacts["codex"] = json.dumps(codex_reports, sort_keys=True)
-            candidate.artifacts["codex"] = json.dumps(codex_reports, sort_keys=True)
-            candidate.artifacts.update(
+            original_candidate.artifacts.update(
                 {f"telemetry_repair_{key}": value for key, value in telemetry_repair.artifacts.items()}
             )
             if telemetry_repair.ok:
@@ -3057,7 +3063,7 @@ class GoalEvolveEngine:
                     parent=parent,
                     hypothesis=repair_hypothesis,
                     student_id=student_id,
-                    workspace=workspace,
+                    workspace=repair_workspace,
                     round_index=round_index,
                 )
                 repaired_candidate.artifacts["codex"] = json.dumps(codex_reports, sort_keys=True)
@@ -3072,7 +3078,7 @@ class GoalEvolveEngine:
                 if self._repairable_engineering_failure(repaired_candidate):
                     failure_context = self._failure_context(
                         candidate=repaired_candidate,
-                        workspace=workspace,
+                        workspace=repair_workspace,
                     )
                     self._snapshot_failed_evaluation(
                         candidate=repaired_candidate,
@@ -3089,7 +3095,7 @@ class GoalEvolveEngine:
                         state_root=self.state_root,
                         round_index=round_index,
                         student_id=student_id,
-                        workspace=workspace,
+                        workspace=repair_workspace,
                         parent=parent,
                         hypothesis=repair_hypothesis,
                         prompt_path=prompt_path,
@@ -3116,7 +3122,7 @@ class GoalEvolveEngine:
                             parent=parent,
                             hypothesis=repair_hypothesis,
                             student_id=student_id,
-                            workspace=workspace,
+                            workspace=repair_workspace,
                             round_index=round_index,
                         )
                         repaired_candidate.artifacts["codex"] = json.dumps(
@@ -3151,12 +3157,9 @@ class GoalEvolveEngine:
                             f"{repaired_candidate.evaluation_error or 'telemetry_engineering_failure'};"
                             f"student_repair_failed:{telemetry_engineering_repair.detail}"
                         )
-                repair_result = workspace.parent / "artifacts" / "telemetry_repair" / "candidate_after_repair.json"
+                repair_result = telemetry_root / "candidate_after_repair.json"
                 atomic_json(repair_result, repaired_candidate.to_dict())
                 original_candidate.artifacts["telemetry_repair_candidate"] = str(repair_result)
-                original_candidate.artifacts.update(
-                    {f"telemetry_repair_{key}": value for key, value in telemetry_repair.artifacts.items()}
-                )
                 repaired_verdict = self.promotion_policy.classify(
                     contract=self.contract, parent=parent, candidate=repaired_candidate
                 )
@@ -3164,12 +3167,11 @@ class GoalEvolveEngine:
                 # result unless the instrumented run is at least as good.
                 # Refuted candidates never enter this repair path: telemetry
                 # cannot establish an otherwise unmeasured QoR improvement.
-                if provisional.state != "verified_qor_unattributed":
-                    candidate = repaired_candidate
-                elif (
+                if (
                     repaired_verdict.state in {"validated", "verified_qor_unattributed"}
                     and repaired_verdict.goal_distance <= provisional.goal_distance
                 ):
+                    atomic_json(accepted_path, {"source_commit": repaired_candidate.source_commit})
                     candidate = repaired_candidate
                 else:
                     outcome = "repaired_evaluation_worse" if repaired_verdict.goal_distance > provisional.goal_distance else f"repaired_evaluation_{repaired_verdict.state}"
@@ -3434,17 +3436,7 @@ class GoalEvolveEngine:
         diff is the authoritative concrete boundary; a pre-existing scheduler
         fence remains stricter when present.
         """
-        changed = tuple(
-            sorted(
-                set(
-                    re.findall(
-                        r"^\+\+\+ b/(.+)$",
-                        candidate.implementation_diff,
-                        flags=re.MULTILINE,
-                    )
-                )
-            )
-        )
+        changed = preflight_candidate(candidate).changed_files
         cpp_changed = tuple(
             path
             for path in changed

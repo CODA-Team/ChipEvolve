@@ -400,7 +400,7 @@ class CodexStudentEditor:
         candidate: CandidateResult,
     ) -> StudentReflectionReport:
         """Ask the same Student to observe final evidence without editing source."""
-        source = workspace / "source"
+        source = Path(candidate.artifacts.get("candidate_source") or workspace / "source")
         turn = self.runner.run(
             state_root=state_root,
             identity=self._round_identity(student_id, round_index),
@@ -687,6 +687,7 @@ class CodexStudentEditor:
                 f"You are the same persistent Student for parent `{parent.parent_id}` in private tree `{source}`.",
                 f"Allowed source roots: `{allowed}`. Primary hooks: `{', '.join(hypothesis.source_hooks)}`.",
                 f"Exact repair patch boundary: `{exact}`. Any change outside this boundary is rejected before evidence is recorded.",
+                "The controller compares the full source tree with the common parent before building, including file additions and deletions.",
                 "The controller evaluated your current edit and found the gap described below. Repair the C++ implementation now, preserving the assigned mechanism and telemetry intent. Do not switch hypotheses, edit the evaluator/checker/benchmark/build artifacts, create Git metadata/commits (including a sibling source.git), or merely explain the error.",
                 "For a telemetry repair, an expected signal proves only the exact event named by that signal. Never satisfy it by relabeling or arithmetically deriving counts from an earlier phase, predecessor tranche, disabled branch, rejected alternative, or unrelated loop. If the named mechanism genuinely did not execute, preserve that truthful nonactivation instead of manufacturing a nonzero metric.",
                 "Inspect the cited log files and current diff, make the smallest coherent fix, then inspect the resulting diff. Keep tool output information-dense: search with rg first and read local ranges of at most 200 lines; never dump whole files, trees, unrelated instructions, or unrelated skills. Do not run clang-format or any formatter, reformat unrelated source lines, or create whitespace-only churn. Treat a build error as a whole-source integration failure: before responding, search every allowed source file and its message/declaration companions for the conflicting symbol, ID, signature, or registration (for example with rg). Do not change only the first occurrence named by the compiler if another occurrence can still conflict. Do not run the full contest flow; the controller will immediately rebuild and reevaluate after this turn.",

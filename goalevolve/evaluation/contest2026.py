@@ -18,8 +18,9 @@ from typing import Iterable
 
 from ..execution.execution import ExecutionPolicy, ResilientCommandRunner
 from ..execution.workspace import clone_source_tree
+from ..core.io import sha256_json
 from ..core.models import CandidateResult, CheckResult, Hypothesis, Parent
-from ..execution.preflight import preflight_candidate
+from ..execution.preflight import GENERATED_VERSION_HEADER, preflight_candidate, source_manifest
 from .sfinal import observe_sfinal
 from ..planning.timing_recovery import timing_recipe
 from ..platform.profile import load_platform_profile
@@ -47,10 +48,6 @@ _PLACEMENT_FAILURE = re.compile(
     r"\[ERROR\s+DPL-\d+\]|check_placement reported errors|Placement NOT legal",
     re.IGNORECASE,
 )
-# CMake writes this source-tree header from the current git describe/hash.
-# It is build metadata, never an algorithmic source edit or an allowed patch.
-_GENERATED_SOURCE_METADATA = frozenset({Path("include/ord/Version.hh")})
-
 # ``estimate_parasitics`` invalidates timing, but the pinned OpenSTA builds do
 # not consistently invalidate their per-instance power cache.  Changing and
 # immediately restoring the global activity model invalidates both activity
@@ -265,46 +262,41 @@ def _goal_tns_abs_ns(contract) -> float | None:
     return None
 
 
+def _source_changes(parent: Path, candidate: Path) -> tuple[tuple[str, ...], str]:
+    before = source_manifest(parent)
+    after = source_manifest(candidate)
+    changed = tuple(sorted(
+        path for path in before.keys() | after.keys() if before.get(path) != after.get(path)
+    ))
+    return changed, sha256_json(after)
+
+
 def _source_diff(
-    seed: Path,
-    candidate: Path,
-    *,
-    limit: int = 200_000,
-    allowed_roots: tuple[str, ...] = (),
+    seed: Path, candidate: Path, *, changed_files: tuple[str, ...] | None = None, limit: int = 200_000
 ) -> str:
+    if changed_files is None:
+        changed_files, _ = _source_changes(seed, candidate)
     chunks: list[str] = []
-    suffixes = {".cc", ".cpp", ".cxx", ".hh", ".hpp", ".h", ".tcl"}
-    for path in _evolution_source_files(candidate, suffixes, allowed_roots=allowed_roots):
-        if not path.is_file() or path.suffix not in suffixes:
+    for relative in changed_files:
+        if relative == GENERATED_VERSION_HEADER.as_posix():
             continue
-        relative = path.relative_to(candidate)
-        if relative in _GENERATED_SOURCE_METADATA:
-            continue
-        original = seed / relative
-        before = original.read_text(encoding="utf-8", errors="ignore").splitlines(keepends=True) if original.is_file() else []
-        after = path.read_text(encoding="utf-8", errors="ignore").splitlines(keepends=True)
-        if before == after:
-            continue
-        chunks.extend(difflib.unified_diff(before, after, fromfile=f"a/{relative}", tofile=f"b/{relative}"))
+        original, edited = seed / relative, candidate / relative
+        before_exists, after_exists = original.is_file(), edited.is_file()
+        before_label = f"a/{relative}" if before_exists else "/dev/null"
+        after_label = f"b/{relative}" if after_exists else "/dev/null"
+        patch = []
+        if not original.is_symlink() and not edited.is_symlink():
+            try:
+                before = original.read_text(encoding="utf-8").splitlines(keepends=True) if before_exists else []
+                after = edited.read_text(encoding="utf-8").splitlines(keepends=True) if after_exists else []
+                patch = list(difflib.unified_diff(before, after, fromfile=before_label, tofile=after_label))
+            except UnicodeDecodeError:
+                pass
+        chunks.extend(patch or [f"diff --git a/{relative} b/{relative}\n", "# Non-text or metadata change\n"])
         if sum(len(item) for item in chunks) >= limit:
             chunks.append("# diff truncated by GoalEvolve v2\n")
             break
     return "".join(chunks)
-
-
-def _tree_hash(root: Path, *, allowed_roots: tuple[str, ...] = ()) -> str:
-    digest = hashlib.sha256()
-    for path in _evolution_source_files(
-        root,
-        {".cc", ".cpp", ".cxx", ".hh", ".hpp", ".h", ".tcl"},
-        allowed_roots=allowed_roots,
-    ):
-        relative = path.relative_to(root)
-        if relative in _GENERATED_SOURCE_METADATA:
-            continue
-        digest.update(str(relative).encode("utf-8"))
-        digest.update(path.read_bytes())
-    return digest.hexdigest()
 
 
 def _workspace_parent_source(workspace: Path) -> Path | None:
@@ -318,8 +310,8 @@ def _workspace_parent_source(workspace: Path) -> Path | None:
         raw = json.loads(manifest.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
         return None
-    candidate = Path(str(raw.get("parent_source") or ""))
-    return candidate if candidate.is_dir() else None
+    parent_source = raw.get("parent_source")
+    return Path(parent_source) if parent_source else None
 
 
 def _evolution_source_files(
@@ -328,15 +320,7 @@ def _evolution_source_files(
     *,
     allowed_roots: tuple[str, ...] = (),
 ) -> tuple[Path, ...]:
-    """Enumerate exactly the source surface that a Student may edit.
-
-    A full ``src/`` walk still includes OpenROAD's vendored and test-heavy
-    subtrees (about 1.5 GB in the AES seed), even when the Student contract
-    permits only a few mechanism directories.  Provenance must use the same
-    allowlist as preflight: otherwise an edit turn can finish but the
-    controller spends hours hashing source it would reject.  Unit tests and
-    callers without a configured scope retain the ``src/`` fallback.
-    """
+    """Enumerate compile inputs for the relocated donor build."""
     configured = tuple(Path(item) for item in allowed_roots if item)
     bases = tuple(root / relative for relative in configured if (root / relative).is_dir())
     if not bases:
@@ -377,16 +361,25 @@ def _read_metrics(path: Path) -> dict[str, float]:
             raise ValueError(f"Non-finite official metric {name}: {path}")
         return value
 
-    aliases = {
-        "tns_abs_ns": "tns",
-        "leakage_power_pw": "leakage_power",
-        "drv_count": "slew_over_count",
-    }
     metrics: dict[str, float] = {}
-    for target, source in aliases.items():
+    time_unit = (row.get("time_unit") or "ns").strip().lower()
+    time_to_ns = {"s": 1e9, "ms": 1e6, "us": 1e3, "ns": 1.0, "ps": 1e-3, "fs": 1e-6}.get(time_unit)
+    if time_to_ns is None:
+        raise ValueError(f"Unknown official time unit {time_unit}: {path}")
+    for source in ("tns", "wns"):
         value = number(source)
         if value is not None:
-            metrics[target] = abs(value) if target == "tns_abs_ns" else value
+            metrics[f"{source}_abs_ns"] = abs(value) * time_to_ns
+    drv_counts: dict[str, float] = {}
+    for name in ("slew_over_count", "cap_over_count", "fanout_over_count"):
+        count = number(name)
+        if count is not None:
+            if count < 0:
+                raise ValueError(f"Negative official metric {name}: {path}")
+            drv_counts[name] = count
+    if drv_counts:
+        metrics.update(drv_counts)
+        metrics["drv_count"] = sum(drv_counts.values())
     # The official parser preserves the Liberty banner unit (ASAP7 pW,
     # Nangate45 nW). Normalize both fields to the declared native pW metric.
     power_unit = (row.get("power_unit") or "pw").strip().lower()
@@ -395,10 +388,12 @@ def _read_metrics(path: Path) -> dict[str, float]:
     }[power_unit]
     # QoR-gap power terms deliberately exclude wall-clock runtime.
     total_power = number("total_power")
-    if "leakage_power_pw" in metrics:
-        leakage_power = metrics["leakage_power_pw"]
+    leakage_power = number("leakage_power")
+    if leakage_power is not None:
         metrics["leakage_power_pw"] = leakage_power * power_to_pw
         if total_power is not None:
+            if total_power < leakage_power:
+                raise ValueError(f"Negative dynamic_power_pw: total_power is below leakage_power: {path}")
             metrics["dynamic_power_pw"] = (total_power - leakage_power) * power_to_pw
     # The official parser reports a tool-only runtime when OpenROAD exposes
     # one; a valid completed flow may instead provide only flow_runtime.
@@ -589,6 +584,7 @@ def official_four_check(
     output_log: Path,
     policy: ExecutionPolicy,
     environment: dict[str, str] | None = None,
+    post_netlist: Path | None = None,
 ) -> tuple[bool, str]:
     profile = load_platform_profile()
     equivalent_cells = (
@@ -607,11 +603,13 @@ def official_four_check(
             str(post_opt),
             "--equiv_cells",
             str(equivalent_cells),
+            *([] if post_netlist is None else ["--post_netlist", str(post_netlist.resolve())]),
         ],
         cwd=post_opt,
         environment=environment,
     )
-    output_log.write_text(report.stdout_tail + "\n" + report.stderr_tail, encoding="utf-8")
+    netlist_evidence = "" if post_netlist is None else f"Post-opt Verilog: {post_netlist.resolve()}\n"
+    output_log.write_text(netlist_evidence + report.stdout_tail + "\n" + report.stderr_tail, encoding="utf-8")
     passed = report.ok and "SUMMARY: 4/4 checks passed" in report.stdout_tail
     return passed, "official_4of4_pass" if passed else (report.resource_error or "official_4of4_failed")
 
@@ -776,7 +774,7 @@ class Contest2026OpenROADEvaluator:
         if flow.ok and metrics_ok:
             placement_ok, placement_detail = _placement_legal(log)
             if placement_ok:
-                lec_ok, lec_detail = official_four_check(pre_opt=self.config.benchmark_dir, post_opt=output, output_log=official_log, policy=self.config.execution_policy, environment=self.config.toolchain_environment)
+                lec_ok, lec_detail = official_four_check(pre_opt=self.config.benchmark_dir, post_opt=output, output_log=official_log, policy=self.config.execution_policy, environment=self.config.toolchain_environment, post_netlist=output / f"{self.config.design}.v")
             else:
                 lec_detail = "placement_failed"
         checks = [
@@ -879,6 +877,7 @@ class Contest2026OpenROADEvaluator:
                         output_log=official_log,
                         policy=self.config.execution_policy,
                         environment=self.config.toolchain_environment,
+                        post_netlist=output / f"{self.config.design}.v",
                     )
                 else:
                     lec_detail = "placement_failed"
@@ -921,14 +920,10 @@ class Contest2026OpenROADEvaluator:
         # inherited source changes (including earlier timing work), which
         # corrupts edit-scope enforcement and mechanism attribution.
         parent_source = _workspace_parent_source(workspace) or self.config.source_seed
-        diff = _source_diff(
-            parent_source,
-            source,
-            allowed_roots=self.config.allowed_patch_roots,
-        )
-        commit = _tree_hash(source, allowed_roots=self.config.allowed_patch_roots)
-        if not diff:
+        changed_files, commit = _source_changes(parent_source, source)
+        if not changed_files:
             return CandidateResult(student_id, hypothesis, {}, {}, [], "", commit, evaluation_error="no_source_change")
+        diff = _source_diff(parent_source, source, changed_files=changed_files)
         # A stage scheduler can narrow the normal campaign-wide patch roots
         # to one executed mechanism.  Reject a cross-mechanism patch before
         # consuming a private build and official flow.
@@ -942,7 +937,8 @@ class Contest2026OpenROADEvaluator:
                 diff,
                 commit,
                 artifacts={"parent_source_for_delta": str(parent_source)},
-            )
+            ),
+            changed_files=changed_files,
         )
         if scoped.evaluation_error:
             return scoped
@@ -952,7 +948,21 @@ class Contest2026OpenROADEvaluator:
         # Only the benchmark flow and official checker share the measurement
         # resource, so compile before acquiring that lock.
         try:
-            binary = self._build(source, workspace, configure_log=configure_log, build_log=build_log)
+            try:
+                binary = self._build(source, workspace, configure_log=configure_log, build_log=build_log)
+            finally:
+                # CMake writes this header into its source tree. Restore the
+                # admitted state before a repair, recovery, or promotion.
+                header = source / GENERATED_VERSION_HEADER
+                original_header = parent_source / GENERATED_VERSION_HEADER
+                if not original_header.is_file():
+                    header.unlink(missing_ok=True)
+                elif (
+                    not header.is_file()
+                    or header.stat().st_mode != original_header.stat().st_mode
+                    or header.read_bytes() != original_header.read_bytes()
+                ):
+                    shutil.copy2(original_header, header)
             output = artifact / "contest_output"
             output.mkdir(parents=True, exist_ok=True)
             log = output / "evaluation.log"
@@ -987,7 +997,7 @@ class Contest2026OpenROADEvaluator:
                     "build_log": str(build_log),
                 },
                 evaluation_error=f"{type(exc).__name__}:{exc}",
-            ))
+            ), changed_files=changed_files)
 
         with self._measurement_lock:
             try:
@@ -1013,18 +1023,19 @@ class Contest2026OpenROADEvaluator:
                     failure = "flow_or_metrics_failed"
                     if not flow.ok and flow.resource_error:
                         failure = f"{failure}:{flow.resource_error}"
-                    return self._with_preflight(CandidateResult(student_id, hypothesis, metrics, {}, checks, diff, commit, artifacts={"candidate_source": str(source), "evaluation_log": str(log), "metrics_csv": str(metrics_csv), "checkpoint_metrics": str(checkpoint_path), "power_timing_cell_tradeoff": str(tradeoff_path), "checkpoint_post_route_db": str(output / "post_route.odb")}, evaluation_error=failure))
+                    return self._with_preflight(CandidateResult(student_id, hypothesis, metrics, {}, checks, diff, commit, artifacts={"candidate_source": str(source), "evaluation_log": str(log), "metrics_csv": str(metrics_csv), "checkpoint_metrics": str(checkpoint_path), "power_timing_cell_tradeoff": str(tradeoff_path), "checkpoint_post_route_db": str(output / "post_route.odb")}, evaluation_error=failure), changed_files=changed_files)
                 placement_ok, placement_detail = _placement_legal(log)
                 checks.append(CheckResult("placement", placement_ok, placement_detail))
                 if not placement_ok:
                     checks.append(CheckResult("lec", False, "placement_failed"))
-                    return self._with_preflight(CandidateResult(student_id, hypothesis, metrics, {}, checks, diff, commit, artifacts={"candidate_source": str(source), "evaluation_log": str(log), "metrics_csv": str(metrics_csv), "checkpoint_metrics": str(checkpoint_path), "power_timing_cell_tradeoff": str(tradeoff_path), "checkpoint_post_route_db": str(output / "post_route.odb")}, evaluation_error=placement_detail))
+                    return self._with_preflight(CandidateResult(student_id, hypothesis, metrics, {}, checks, diff, commit, artifacts={"candidate_source": str(source), "evaluation_log": str(log), "metrics_csv": str(metrics_csv), "checkpoint_metrics": str(checkpoint_path), "power_timing_cell_tradeoff": str(tradeoff_path), "checkpoint_post_route_db": str(output / "post_route.odb")}, evaluation_error=placement_detail), changed_files=changed_files)
                 lec_ok, lec_detail = official_four_check(
                     pre_opt=self.config.benchmark_dir,
                     post_opt=output,
                     output_log=output / "official_4of4.log",
                     policy=self.config.execution_policy,
                     environment=self.config.toolchain_environment,
+                    post_netlist=output / f"{self.config.design}.v",
                 )
                 checks.append(CheckResult("lec", lec_ok, lec_detail))
                 observed_signals = tuple(
@@ -1041,7 +1052,7 @@ class Contest2026OpenROADEvaluator:
                     diff,
                     commit,
                     artifacts={"candidate_source": str(source), "evaluation_log": str(log), "metrics_csv": str(metrics_csv), "checkpoint_metrics": str(checkpoint_path), "power_timing_cell_tradeoff": str(tradeoff_path), "checkpoint_post_route_db": str(output / "post_route.odb"), "official_4of4_log": str(output / "official_4of4.log"), **sfinal_artifact},
-                ))
+                ), changed_files=changed_files)
             except Exception as exc:
                 return self._with_preflight(CandidateResult(
                     student_id,
@@ -1057,7 +1068,7 @@ class Contest2026OpenROADEvaluator:
                         "build_log": str(build_log),
                     },
                     evaluation_error=f"{type(exc).__name__}:{exc}",
-                ))
+                ), changed_files=changed_files)
 
     def recover_completed_candidate(
         self,
@@ -1096,16 +1107,15 @@ class Contest2026OpenROADEvaluator:
             return None
         if "SUMMARY:" not in lec_text or "RESULT:" not in lec_text:
             return None
+        final_netlist = output / f"{self.config.design}.v"
+        if f"Post-opt Verilog: {final_netlist.resolve()}" not in lec_text.splitlines():
+            return None
 
         parent_source = _workspace_parent_source(workspace) or self.config.source_seed
         if not source.is_dir() or not parent_source.is_dir():
             return None
-        diff = _source_diff(
-            parent_source,
-            source,
-            allowed_roots=self.config.allowed_patch_roots,
-        )
-        commit = _tree_hash(source, allowed_roots=self.config.allowed_patch_roots)
+        changed_files, commit = _source_changes(parent_source, source)
+        diff = _source_diff(parent_source, source, changed_files=changed_files)
         metrics = _read_metrics(metrics_csv)
         required = {spec.name for spec in contract.metrics}
         metrics_ok = required.issubset(metrics)
@@ -1115,7 +1125,7 @@ class Contest2026OpenROADEvaluator:
         required_flow_outputs = (
             output / "post_route.odb",
             output / f"{self.config.design}.def",
-            output / f"{self.config.design}.v",
+            final_netlist,
         )
         flow_ok = (
             "GOALEVOLVE_CHECKPOINT_END post_route" in log_text
@@ -1176,7 +1186,8 @@ class Contest2026OpenROADEvaluator:
                 commit,
                 artifacts=artifacts,
                 evaluation_error=evaluation_error,
-            )
+            ),
+            changed_files=changed_files,
         )
 
     def _build(self, source: Path, workspace: Path, *, configure_log: Path, build_log: Path) -> Path:
@@ -1355,13 +1366,24 @@ class Contest2026OpenROADEvaluator:
         allowed_roots: tuple[str, ...] = (),
     ) -> tuple[Path, ...]:
         suffixes = {".cc", ".cpp", ".cxx", ".c", ".hh", ".hpp", ".h"}
+        seed_files = {
+            path.relative_to(seed)
+            for path in _evolution_source_files(seed, suffixes, allowed_roots=allowed_roots)
+        }
+        candidate_files = {
+            path.relative_to(candidate)
+            for path in _evolution_source_files(candidate, suffixes, allowed_roots=allowed_roots)
+        }
         changed: list[Path] = []
-        for path in _evolution_source_files(candidate, suffixes, allowed_roots=allowed_roots):
-            relative = path.relative_to(candidate)
-            if relative in _GENERATED_SOURCE_METADATA:
+        for relative in sorted(seed_files | candidate_files):
+            if relative == GENERATED_VERSION_HEADER:
                 continue
-            baseline = seed / relative
-            if not baseline.is_file() or baseline.read_bytes() != path.read_bytes():
+            path, baseline = candidate / relative, seed / relative
+            if (
+                relative not in seed_files
+                or relative not in candidate_files
+                or baseline.read_bytes() != path.read_bytes()
+            ):
                 changed.append(path)
         return tuple(changed)
 
@@ -1711,12 +1733,13 @@ class Contest2026OpenROADEvaluator:
         if state.exists():
             shutil.rmtree(state)
 
-    def _with_preflight(self, candidate: CandidateResult) -> CandidateResult:
+    def _with_preflight(self, candidate: CandidateResult, *, changed_files: tuple[str, ...]) -> CandidateResult:
         report = preflight_candidate(
             candidate,
             allowed_patch_roots=self.config.allowed_patch_roots,
             allowed_patch_paths=candidate.hypothesis.allowed_patch_paths,
             require_cpp_patch=self.config.require_cpp_patch,
+            changed_files=changed_files,
         )
         candidate.artifacts["preflight"] = json.dumps(report.to_dict(), sort_keys=True)
         if not report.ok:

@@ -8,12 +8,12 @@ Checks: physical/macro/IO locations.
 
 import argparse
 import csv
-import glob
 import os
 import sys
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Dict, Set, Tuple, List
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -37,6 +37,10 @@ def parse_args():
     parser.add_argument(
         "--post_opt", required=True,
         help="Path to post-optimization directory"
+    )
+    parser.add_argument(
+        "--post_netlist",
+        help="Path to the final post-optimization Verilog netlist"
     )
     parser.add_argument(
         "--equiv_cells", default=DEFAULT_EQUIV_CELLS,
@@ -186,25 +190,35 @@ def print_result(name, passed, violations, max_show=10):
         print(f"  ... and {len(violations) - max_show} more")
 
 
-def check_ff_integrity(pre_dir: str, post_dir: str):
+def _find_netlist(directory: Path, preferred_name: str, *, exclude: tuple[str, ...] = ()) -> Path | None:
+    preferred = directory / preferred_name
+    if preferred.name not in exclude and preferred.is_file():
+        return preferred
+    candidates = [path for path in directory.glob("*.v") if path.is_file() and path.name not in exclude]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def check_ff_integrity(pre_dir: str, post_dir: str, post_netlist: str | None = None):
     """Flip-flop legality check between pre-opt and post-opt netlists.
 
     Runs two sub-tests as a single check (mirrors flipflop_check.py):
       1. DFF count matches.
       2. Clock net name and its immediate driver preserved per matched instance.
     """
-    pre_v = glob.glob(os.path.join(pre_dir, "*.v"))
-    post_v = glob.glob(os.path.join(post_dir, "*.v"))
+    pre = Path(pre_dir)
+    pre_v = _find_netlist(pre, f"{pre.name}.v")
+    if pre_v is None:
+        return False, [f"No unambiguous .v netlist found in pre_opt dir: {pre_dir}"], {}
+    post_v = Path(post_netlist) if post_netlist else _find_netlist(
+        Path(post_dir), pre_v.name, exclude=("pre_repair.v",)
+    )
+    if post_v is None or not post_v.is_file():
+        return False, [f"No unambiguous final .v netlist found: {post_netlist or post_dir}"], {}
 
-    if not pre_v:
-        return False, [f"No .v netlist found in pre_opt dir: {pre_dir}"], {}
-    if not post_v:
-        return False, [f"No .v netlist found in post_opt dir: {post_dir}"], {}
-
-    dffs1 = parse_dffs(pre_v[0])
-    dffs2 = parse_dffs(post_v[0])
-    drivers1, _ = parse_net_drivers(pre_v[0])
-    drivers2, _ = parse_net_drivers(post_v[0])
+    dffs1 = parse_dffs(pre_v)
+    dffs2 = parse_dffs(post_v)
+    drivers1, _ = parse_net_drivers(pre_v)
+    drivers2, _ = parse_net_drivers(post_v)
 
     common = set(dffs1) & set(dffs2)
     violations = []
@@ -321,7 +335,7 @@ def main():
     # Check 4: Flip-flop integrity (count, clock net+driver)
     print("\nCheck 4: Flip-Flop Integrity...")
     t0 = time.time()
-    passed, violations, ff_stats = check_ff_integrity(args.pre_opt, args.post_opt)
+    passed, violations, ff_stats = check_ff_integrity(args.pre_opt, args.post_opt, args.post_netlist)
     results.append(("Check 4: Flip-Flop Integrity", passed, violations))
     if ff_stats:
         print(f"  FFs in pre_opt netlist   : {ff_stats['pre_total']}")
