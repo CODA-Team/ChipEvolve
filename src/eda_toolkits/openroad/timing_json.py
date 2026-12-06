@@ -8,14 +8,13 @@ from typing import Any
 PATH_SECTIONS = ('source_clock_path', 'source_path', 'target_clock_path', 'target_path')
 
 
-def checks(payload: Any) -> list[dict[str, Any]] | None:
-    if isinstance(payload, dict) and isinstance(payload.get('checks'), list):
-        return [item for item in payload['checks'] if isinstance(item, dict)]
-    if isinstance(payload, dict) and isinstance(payload.get('paths'), list):
-        return [item for item in payload['paths'] if isinstance(item, dict)]
-    if isinstance(payload, list):
-        return [item for item in payload if isinstance(item, dict)]
-    return None
+def checks(payload: Any) -> list[tuple[int, dict[str, Any]]] | None:
+    if isinstance(payload, dict):
+        rows = payload.get('checks')
+        payload = rows if isinstance(rows, list) else payload.get('paths')
+    if not isinstance(payload, list):
+        return None
+    return [(index, item) for index, item in enumerate(payload) if isinstance(item, dict)]
 
 
 def points(source: dict[str, Any]) -> list[dict[str, Any]]:
@@ -38,7 +37,7 @@ def reported_pin_names(output_dir: Path) -> list[str]:
         if rows is None:
             raise ValueError('native report has no path collection: ' + filename)
         names.update(str(p.get('pin') or p.get('pin_name') or 'unknown')
-                     for row in rows for p in points(row))
+                     for _, row in rows for p in points(row))
     return sorted(names)
 
 

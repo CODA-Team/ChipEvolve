@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import threading
 import time
-from array import array
 from collections import OrderedDict
 from pathlib import Path
 
@@ -28,20 +27,19 @@ def _unescape(name: bytes) -> bytes:
 class SpefIndex:
     """``net name -> byte offset`` plus the unit facts a reader must quote."""
 
-    __slots__ = ("path", "sha256", "header", "offsets", "blob", "blob_offsets",
+    __slots__ = ("path", "sha256", "header", "offsets", "name_map",
                  "name_map_entries", "resolved_lines", "literal_lines",
                  "duplicate_names", "bytes_scanned", "build_seconds")
 
-    def __init__(self, path, sha256, header, offsets, blob, blob_offsets,
-                 name_map_entries, resolved_lines, literal_lines, duplicate_names,
+    def __init__(self, path, sha256, header, offsets, name_map,
+                 resolved_lines, literal_lines, duplicate_names,
                  bytes_scanned, build_seconds):
         self.path = path
         self.sha256 = sha256
         self.header = header
         self.offsets = offsets
-        self.blob = blob
-        self.blob_offsets = blob_offsets
-        self.name_map_entries = name_map_entries
+        self.name_map = name_map
+        self.name_map_entries = len(name_map)
         self.resolved_lines = resolved_lines
         self.literal_lines = literal_lines
         self.duplicate_names = duplicate_names
@@ -52,15 +50,11 @@ class SpefIndex:
         """``*200435:A`` -> ``_10862_:A``; a literal token is returned as-is."""
         if not token.startswith("*"):
             return token
-        head, _, pin = token.partition(":")
-        if not head[1:].isdigit():
+        head, separator, pin = token.partition(self.header.get("DELIMITER", ":"))
+        name = self.name_map.get(head.encode())
+        if name is None:
             return token
-        slot = int(head[1:]) - 1
-        if not 0 <= slot < len(self.blob_offsets) - 1:
-            return token
-        name = self.blob[self.blob_offsets[slot]:self.blob_offsets[slot + 1]].decode(
-            "utf-8", "replace")
-        return f"{name}:{pin}" if pin else name
+        return name.decode("utf-8", "replace") + separator + pin
 
     def stats(self) -> dict:
         return {
@@ -80,8 +74,7 @@ class SpefIndex:
 def _scan(path: Path, expected_sha256: str | None) -> SpefIndex:
     started = time.monotonic()
     header: dict[str, str] = {}
-    blob = bytearray()
-    blob_offsets = array("i", [0])
+    name_map: dict[bytes, bytes] = {}
     offsets: dict[str, int] = {}
     resolved = literal = duplicates = 0
     in_map = False
@@ -102,14 +95,13 @@ def _scan(path: Path, expected_sha256: str | None) -> SpefIndex:
                 end = data.find(b"\n", start)
                 if end < 0:
                     break
-                line = data[start:end]
+                line = data[start:end].rstrip(b"\r")
                 line_offset = base + start
                 start = end + 1
                 if in_map:
                     parts = line.split()
                     if len(parts) == 2 and parts[0][:1] == b"*" and parts[0][1:].isdigit():
-                        blob += _unescape(parts[1])
-                        blob_offsets.append(len(blob))
+                        name_map[parts[0]] = _unescape(parts[1])
                         continue
                     in_map = False
                 if line == b"*NAME_MAP":
@@ -119,10 +111,8 @@ def _scan(path: Path, expected_sha256: str | None) -> SpefIndex:
                     if len(parts) < 3:
                         continue
                     token = parts[1]
-                    slot = (int(token[1:]) - 1
-                            if (token[:1] == b"*" and token[1:].isdigit()) else -1)
-                    if 0 <= slot < len(blob_offsets) - 1:
-                        name = bytes(blob[blob_offsets[slot]:blob_offsets[slot + 1]])
+                    name = name_map.get(token)
+                    if name is not None:
                         resolved += 1
                     else:
                         # A record whose name is not in the map keeps its own
@@ -138,6 +128,10 @@ def _scan(path: Path, expected_sha256: str | None) -> SpefIndex:
                     parts = line.split()
                     if len(parts) >= 3:
                         header[parts[0][1:].decode()] = f"{parts[1].decode()} {parts[2].decode()}"
+                elif line.startswith(b"*DELIMITER"):
+                    parts = line.split()
+                    if len(parts) == 2 and parts[0] == b"*DELIMITER":
+                        header["DELIMITER"] = parts[1].decode()
                 elif line.startswith(b"*DESIGN "):
                     header["design"] = (line.split(b'"')[1].decode("utf-8", "replace")
                                         if b'"' in line else line.split()[1].decode())
@@ -147,8 +141,8 @@ def _scan(path: Path, expected_sha256: str | None) -> SpefIndex:
     if expected_sha256 and value != expected_sha256:
         raise ValueError(
             f"SPEF bytes changed after registration: {value} != {expected_sha256}")
-    return SpefIndex(path, value, header, offsets, bytes(blob), blob_offsets,
-                     len(blob_offsets) - 1, resolved, literal, duplicates, scanned,
+    return SpefIndex(path, value, header, offsets, name_map,
+                     resolved, literal, duplicates, scanned,
                      time.monotonic() - started)
 
 
@@ -191,7 +185,8 @@ def _read_block(path: Path, offset: int) -> tuple[bytes, bool]:
             if not chunk:
                 break
             buffer += chunk
-            if b"\n*END" in buffer:
+            end = buffer.find(b"\n*END")
+            if end >= 0 and buffer.find(b"\n", end + 1) >= 0:
                 break
             if len(buffer) >= MAX_BLOCK_BYTES:
                 break
@@ -199,7 +194,8 @@ def _read_block(path: Path, offset: int) -> tuple[bytes, bool]:
     end = data.find(b"\n*END")
     if end < 0:
         return data, True
-    return data[:end + len(b"\n*END") + 1], False
+    end_of_line = data.find(b"\n", end + 1)
+    return (data if end_of_line < 0 else data[:end_of_line + 1]), False
 
 
 def _parse_block(data: bytes) -> dict:
@@ -207,7 +203,7 @@ def _parse_block(data: bytes) -> dict:
     pins, capacitors, resistors = [], [], []
     section = None
     malformed = 0
-    for line in data.split(b"\n"):
+    for line in data.splitlines():
         if not line:
             continue
         if line.startswith(b"*D_NET"):

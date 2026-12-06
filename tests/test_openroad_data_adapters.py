@@ -104,7 +104,7 @@ import json
 from pathlib import Path
 out = Path('query-data')
 out.mkdir()
-(out / 'timing_report.json').write_text(json.dumps({'checks': [{
+(out / 'timing_report.json').write_text(json.dumps({'checks': [None, {
     'path_id': 'path:0', 'check': 'setup', 'points': [
         {'pin': 'u1/A', 'arrival': 1.0}, {'pin': 'clk', 'arrival': 0.0}
     ]}]}))
@@ -126,6 +126,10 @@ out.mkdir()
     assert rows[0]["evidence"][0]["artifact_kind"] == "raw_timing_report"
     assert "artifact_id" not in rows[0]["evidence"][0]
     assert rows[0]["evidence"][0]["logical_path"] == "query-data/timing_report.json"
+    paths = [json.loads(line) for line in (output / "timing_paths.jsonl").read_text().splitlines()]
+    assert len(paths) == 1
+    assert paths[0]["evidence"][0]["detail"]["path_index"] == 1
+    assert all(row["evidence"][0]["detail"]["path_index"] == 1 for row in rows)
 
 
 def test_opensta_does_not_promote_unmapped_report_ids_to_physical_identity(tmp_path: Path) -> None:

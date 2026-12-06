@@ -8,6 +8,13 @@ from .inputs import snapshot_inputs
 from .jobs import native_task
 
 
+_PREVIEW_FLAGS = {
+    'routing_verified': False,
+    'parasitics_verified': False,
+    'exploratory_only': True,
+}
+
+
 def buffer_eco_task(snapshot: dict[str, Any], package: dict[str, Any], proposal: dict[str, Any]) -> dict[str, Any]:
     """Only the proposal is model-authored; package permissions are caller-owned."""
     if package['role'] != 'eco' or package['consumer_status'] != 'ready':
@@ -49,11 +56,11 @@ def buffer_eco_task(snapshot: dict[str, Any], package: dict[str, Any], proposal:
         script += f'set inst [[ord::get_db_block] findInst {{{instance}}}]\n'
         script += 'if {$inst == "NULL"} {error "allowed buffer instance is missing"}\n'
         script += f'if {{[[$inst getMaster] getName] ne "{before}"}} {{error "original buffer master changed"}}\n'
-        script += f'puts "BEFORE {instance} [[$inst getMaster] getName]"\n'
+        script += f'puts [list BEFORE {{{instance}}} [[$inst getMaster] getName]]\n'
         script += f'set master [[ord::get_db] findMaster {{{target}}}]\n'
         script += 'if {$master == "NULL"} {error "requested buffer master is missing"}\n'
         script += '$inst swapMaster $master\n'
-        script += f'puts "AFTER {instance} [[$inst getMaster] getName]"\n'
+        script += f'puts [list AFTER {{{instance}}} [[$inst getMaster] getName]]\n'
     script += 'write_db outputs/candidate.odb\nwrite_verilog outputs/candidate.v\n'
     script += '''sta::redirect_file_begin {outputs/area.rpt}
 report_design_area
@@ -75,6 +82,7 @@ sta::redirect_file_end
         script += 'sta::redirect_file_begin {outputs/' + check + '.rpt}\n'
         script += f'report_worst_slack -{delay}\nreport_tns -{delay}\nsta::redirect_file_end\n'
     task = native_task(snapshot, original, staged, script)
+    task['inputs'].update(_PREVIEW_FLAGS)
     identity = hashlib.sha256(json.dumps(proposal,sort_keys=True).encode()).hexdigest()[:12]
     task.update(task_id=package['handoff_id']+'-'+identity, project_id='codex-eco-handoff')
     task['inputs']['native_extra_paths'] = ['outputs/candidate.odb','outputs/candidate.v',
@@ -109,7 +117,7 @@ def eco_export_task(snapshot: dict[str, Any], package: dict[str, Any], physical_
     task = {
         'schema_version':3,'task_id':sid,'project_id':'eco-result-export',
         'design_id':snapshot['design_id'],'plugin_id':'openroad-data',
-        'inputs':{**original,'odb_path':'outputs/candidate.odb','adapter':'openroad',
+        'inputs':{**original,**_PREVIEW_FLAGS,'odb_path':'outputs/candidate.odb','adapter':'openroad',
             'snapshot_id':sid,'design_id':snapshot['design_id'],
             'revision_id':package['handoff_id'],'run_id':physical_run['run_id'],
             'stage':snapshot['stage'],'unit':'s','corner':snapshot['run_summary']['timing_context'].get('corner'),

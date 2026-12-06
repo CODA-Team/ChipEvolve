@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from ..eco import _PREVIEW_FLAGS
 from .sta_inputs import native_command, library_paths, timing_commands, directed_options
 from .timing_json import checks as _checks, points as _points
 
@@ -46,8 +47,7 @@ def normalize(output_dir: Path, inputs: dict[str, Any]) -> None:
         if rows is None:
             continue
         parsed_reports += 1
-        sources.extend((row, filename, index)
-                       for index, row in enumerate(rows) if isinstance(row, dict))
+        sources.extend((row, filename, index) for index, row in rows)
     if not parsed_reports:
         _write_coverage(output_dir, "unsupported", "timing JSON has no paths list")
         return
@@ -124,6 +124,7 @@ def normalize(output_dir: Path, inputs: dict[str, Any]) -> None:
                     "requested_filters": {key: inputs[key] for key in
                                           ("from_pin", "to_pin", "path_group") if key in inputs},
                     "parent_snapshot_id": inputs.get("parent_snapshot_id")})
+    context.update({key: inputs[key] for key in _PREVIEW_FLAGS if key in inputs})
     producer_path = inputs.get("producer_metadata_path")
     if producer_path:
         _require_relative(producer_path, "producer_metadata_path")

@@ -1,7 +1,12 @@
 """Unauthorized cell edits and evaluation changes are rejected before execution."""
+import json
 from copy import deepcopy
+
 import pytest
-from eda_toolkits.eco import buffer_eco_task
+
+from eda_toolkits.eco import buffer_eco_task, eco_export_task
+from eda_toolkits.openroad.adapter import _artifacts, _raw_input_declarations
+from eda_toolkits.openroad.opensta_adapter import normalize
 
 
 def fixture():
@@ -33,6 +38,40 @@ def test_allowed_buffer_task_keeps_original_sources_and_native_checks():
     assert task['inputs']['liberty_paths']==['cells.lib']
     assert 'outputs/setup.json' in task['inputs']['native_extra_paths']
     assert 'outputs/hold.json' in task['inputs']['native_extra_paths']
+
+
+def test_indexed_buffer_preview_quotes_tcl_and_labels_unverified_outputs(tmp_path):
+    snapshot, package, proposal = fixture()
+    package['buffer_permissions'][0]['instance'] = 'u_buf[3]'
+    proposal['changes'][0]['instance'] = 'u_buf[3]'
+    task = buffer_eco_task(snapshot, package, proposal)
+    script = task['inputs']['script']
+    assert 'puts [list BEFORE {u_buf[3]} [[$inst getMaster] getName]]' in script
+    assert 'puts [list AFTER {u_buf[3]} [[$inst getMaster] getName]]' in script
+
+    expected = {'routing_verified': False, 'parasitics_verified': False, 'exploratory_only': True}
+    output_paths = ['outputs/candidate.odb', 'outputs/candidate.v', 'outputs/area.rpt']
+    (tmp_path / 'outputs').mkdir()
+    for path in output_paths:
+        (tmp_path / path).touch()
+    declarations = _raw_input_declarations(task['inputs'], tmp_path, occupied=set())
+    assert {item['path'] for item in declarations} == set(output_paths)
+    for item in declarations:
+        assert item['metadata'] == {'source_field': 'native_extra_paths', **expected}
+
+    artifacts = [{'store_key': path, 'artifact_id': f'art-{i}'} for i, path in enumerate(output_paths)]
+    run = {'run_id': 'eco-test', 'created_at': '2026-01-01T00:00:00Z'}
+    export = eco_export_task(snapshot, package, run, artifacts)
+    output = tmp_path / 'query-data'
+    output.mkdir()
+    (output / 'timing_report.json').write_text('{"checks": []}')
+    normalize(output, export['inputs'])
+    context = json.loads((output / 'summary.json').read_text())['timing_context']
+    for source in (task['inputs'], export['inputs'], context):
+        assert {key: source[key] for key in expected} == expected
+    bundle = next(item for item in _artifacts(export['inputs'], tmp_path)
+                  if item['kind'] == 'data_snapshot')
+    assert bundle['metadata'] == expected
 
 
 @pytest.mark.parametrize('change',[

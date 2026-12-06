@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ..eco import _PREVIEW_FLAGS
 from ..environment import require_eda_memory
 from .sta_inputs import library_paths
 
@@ -190,6 +191,9 @@ def _artifacts(inputs: dict[str, Any], workspace: Path) -> list[dict[str, Any]]:
         {"kind": "extractor_log", "path": "extractor.log"},
         {"kind": "extractor_receipt", "path": "extractor_receipt.json"},
     ]
+    preview = {key: inputs[key] for key in _PREVIEW_FLAGS if key in inputs}
+    if preview:
+        result[0]["metadata"] = preview
     occupied = {item["path"] for item in result}
     # Reports the plugin itself produced.  A fact's evidence names the file it came
     # from, so that file has to be registered: otherwise the reference resolves by
@@ -223,6 +227,7 @@ def _raw_input_declarations(inputs: dict[str, Any], workspace: Path,
              '.spef': 'raw_parasitics', '.def': 'raw_layout', '.gds': 'raw_layout',
              '.lef': 'raw_technology', '.v': 'raw_netlist', '.tcl': 'analysis_script', '.rpt': 'analysis_report'}
     sources.extend(('native_extra_paths', kinds.get(Path(p).suffix, 'raw_flow_metadata'), p) for p in extra_paths)
+    preview = {key: inputs[key] for key in _PREVIEW_FLAGS if key in inputs}
     for field, kind, value in sources:
         if value is None:
             continue
@@ -234,8 +239,10 @@ def _raw_input_declarations(inputs: dict[str, Any], workspace: Path,
         if not path.is_file() or value in occupied:
             continue
         occupied.add(value)
-        result.append({"kind": kind, "path": value,
-                       "metadata": {"source_field": field}})
+        metadata = {"source_field": field}
+        if field == "native_extra_paths":
+            metadata.update(preview)
+        result.append({"kind": kind, "path": value, "metadata": metadata})
     return result
 
 

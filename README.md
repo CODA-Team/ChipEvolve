@@ -15,6 +15,12 @@ an analysis requires an explicit submission; reading data never runs a tool.
 Tool binaries, ORFS checkout and licensed technology libraries are deployment
 inputs, and are not bundled in the wheel.
 
+OpenSTA timing evidence uses the original report array index. SPEF readers resolve
+the declared name-map IDs and pin delimiter while preserving byte offsets for
+source evidence. Lightweight buffer ECO candidates carry `routing_verified: false`,
+`parasitics_verified: false`, and `exploratory_only: true` on candidate artifacts
+and in the exported timing context.
+
 ## Frozen shared objectives
 
 `eda_toolkits.objectives` is a small public helper for platform consumers.
