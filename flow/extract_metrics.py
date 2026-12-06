@@ -83,6 +83,14 @@ WORST_SLACK_PATTERN = re.compile(
 CLK_PERIOD_PATTERN = re.compile(r'set\s+clk_period\s+([\d.eE+\-]+)')
 
 
+_TIME_UNITS_PER_SECOND = {"ps": 1e12, "ns": 1e9}
+
+
+def native_clock_unit(platform: str) -> str:
+    """Return the unit shared by native timing reports and DRP baselines."""
+    return "ps" if platform == "asap7" else "ns"
+
+
 def _finite_float(value) -> Optional[float]:
     """Convert a metric to float, rejecting booleans and non-finite values."""
     if value is None or isinstance(value, bool):
@@ -119,17 +127,7 @@ def _all_floats(pattern: re.Pattern, text: str) -> List[float]:
 
 
 def _extract_tns(content: str, stage: str) -> Optional[float]:
-    """TNS for the stage. Prefer the CP_0-evaluated value written by eval_tns.sh
-    ([TNS_EVAL][<stage>] tns_eval = X); fall back to the native stage TNS from
-    report_tns (used for iter1 place/cts before CP_0 exists). TNS is <= 0."""
-    m = re.search(rf'\[TNS_EVAL\]\[{stage}\]\s*tns_eval\s*=\s*([-\d.eE+]+)', content)
-    if m:
-        try:
-            value = _finite_float(m.group(1))
-            if value is not None:
-                return value
-        except ValueError:
-            pass
+    """Read native stage TNS from report_tns."""
     stage_num = {"place": 3, "cts": 4, "final": 6}.get(stage)
     if stage_num is not None:
         sect = re.search(rf'Report metrics stage {stage_num}\b.*?(?=Report metrics stage |\Z)',
@@ -146,17 +144,13 @@ def _extract_tns(content: str, stage: str) -> Optional[float]:
     return None
 
 
-def _extract_power(content: str, stage: str) -> Optional[float]:
-    """Total power at CP_0 (W) written by eval_tns.sh: [POWER_EVAL][<stage>]
-    power_eval = X. Only meaningful at the final stage (used for the power-budget
-    constraint of objective=TNS_EVAL). None if absent."""
-    m = re.search(rf'\[POWER_EVAL\]\[{stage}\]\s*power_eval\s*=\s*([-\d.eE+]+)', content)
-    if m:
-        try:
-            return _finite_float(m.group(1))
-        except ValueError:
-            pass
-    return None
+def _last_eval_value(content: str, stage: str, tag: str, metric: str) -> Optional[str]:
+    """Read the latest CP_0 tag, including N/A from a failed retry."""
+    values = re.findall(
+        rf'^\[{tag}\]\[{stage}\][ \t]+{metric}[ \t]*=[ \t]*(\S+)',
+        content, re.MULTILINE,
+    )
+    return values[-1] if values else None
 
 
 def extract_placement_metrics(log_content: str) -> Dict[str, Optional[float]]:
@@ -230,7 +224,7 @@ def extract_final_metrics(log_content: str) -> Dict[str, Optional[float]]:
 # Structured extraction from the flow's per-substep metric JSONs. These are far
 # more robust than regex-scraping the combined log (the source of several silent
 # extraction bugs). The flow emits one <step>.json per substep with stable keys
-# like "<prefix>__timing__setup__tns"; ecp is derived from fmax (ecp_ps = 1e12/fmax).
+# like "<prefix>__timing__setup__tns"; ECP is derived from fmax in Hz.
 # ---------------------------------------------------------------------------
 _STAGE_JSON = {
     "place": {"json": "3_5_place_dp.json", "prefix": "detailedplace",
@@ -262,9 +256,12 @@ def _num(d: Optional[dict], key: str) -> Optional[float]:
     return _finite_float(d.get(key))
 
 
-def _extract_from_json(json_dir: Optional[Path], stage: str) -> Optional[Dict[str, Optional[float]]]:
-    """Native stage metrics from the substep JSONs. None if the primary JSON is
+def _extract_from_json(json_dir: Optional[Path], stage: str, *,
+                       time_unit: str = "ps") -> Optional[Dict[str, Optional[float]]]:
+    """Stage metrics in the native clock unit. None if the primary JSON is
     absent (caller then falls back to log regex)."""
+    if time_unit not in _TIME_UNITS_PER_SECOND:
+        raise ValueError("unsupported native clock unit: " + time_unit)
     spec = _STAGE_JSON.get(stage)
     if spec is None or json_dir is None:
         return None
@@ -275,7 +272,7 @@ def _extract_from_json(json_dir: Optional[Path], stage: str) -> Optional[Dict[st
     m: Dict[str, Optional[float]] = {"wl": None, "ecp": None, "tns": None, "power": None}
     fmax = _num(d, f"{P}__timing__fmax")
     if fmax and fmax > 0:
-        m["ecp"] = 1.0e12 / fmax               # min clock period in ps
+        m["ecp"] = _TIME_UNITS_PER_SECOND[time_unit] / fmax
     m["tns"] = _num(d, f"{P}__timing__setup__tns")   # native (own-clock) setup TNS
     m["power"] = _num(d, f"{P}__power__total")
     wl_json = spec.get("wl_json", spec["json"])
@@ -303,19 +300,15 @@ def reference_ecp(log_path: Path, json_dir: Path, *, time_unit: str = "ps") -> O
     slack = re.search(r'Report metrics stage 6, finish[\s\S]*?wns max\s+([-\d.]+)', content)
     if period and slack:
         return _finite_float(float(period.group(1)) - float(slack.group(1)))
-    metrics = _extract_from_json(json_dir, "final")
-    ecp_ps = metrics.get("ecp") if metrics else None
-    if ecp_ps is None:
-        return None
-    if time_unit not in {"ps", "ns"}:
-        raise ValueError("unsupported native clock unit: " + time_unit)
-    return ecp_ps if time_unit == "ps" else ecp_ps / 1000
+    metrics = _extract_from_json(json_dir, "final", time_unit=time_unit)
+    return metrics["ecp"] if metrics else None
 
 
 def extract_metrics(log_path: Path, stage: str,
-                    json_dir: Optional[Path] = None) -> Dict[str, Optional[float]]:
+                    json_dir: Optional[Path] = None, *,
+                    time_unit: str = "ps") -> Dict[str, Optional[float]]:
     """
-    Extract {wl, ecp, tns, power} for a run at the given stage.
+    Extract {wl, ecp, tns, power} for a run, with ECP in the log's native time unit.
 
     Prefers the flow's structured substep JSONs (json_dir); falls back to regex on
     the combined log when the JSON is missing (backward compatibility). The CP_0
@@ -329,7 +322,7 @@ def extract_metrics(log_path: Path, stage: str,
         content = ""
 
     # Primary: structured JSON. Fallback: log regex.
-    result = _extract_from_json(json_dir, stage)
+    result = _extract_from_json(json_dir, stage, time_unit=time_unit)
     if result is None:
         extractor = {"place": extract_placement_metrics,
                      "cts": extract_cts_metrics,
@@ -346,13 +339,7 @@ def extract_metrics(log_path: Path, stage: str,
     # expected (iter2+/final) and not silently rank a CP_0-eval TNS against a native
     # own-clock TNS: "cp0_eval" (the [TNS_EVAL] tag), "native" (own-clock stage TNS), or
     # "missing".
-    tns_tag = None
-    m = re.search(rf'\[TNS_EVAL\]\[{stage}\]\s*tns_eval\s*=\s*([-\d.eE+]+)', content)
-    if m:
-        try:
-            tns_tag = float(m.group(1))
-        except ValueError:
-            pass
+    tns_tag = _finite_float(_last_eval_value(content, stage, "TNS_EVAL", "tns_eval"))
     if tns_tag is not None:
         result["tns"] = tns_tag
         result["tns_source"] = "cp0_eval"
@@ -361,9 +348,9 @@ def extract_metrics(log_path: Path, stage: str,
     else:
         result["tns_source"] = "missing"
 
-    pwr = _extract_power(content, stage)   # tag-only helper
-    if pwr is not None:
-        result["power"] = pwr
+    power_tag = _last_eval_value(content, stage, "POWER_EVAL", "power_eval")
+    if power_tag is not None:
+        result["power"] = _finite_float(power_tag)
 
     for k in ("wl", "ecp", "tns", "power"):
         result[k] = _finite_float(result.get(k))
@@ -373,7 +360,7 @@ def extract_metrics(log_path: Path, stage: str,
 def compute_combo(wl: Optional[float], ecp: Optional[float],
                   wl_base: float, ecp_base: float,
                   weight_wl: float = 0.5, weight_ecp: float = 0.5) -> Optional[float]:
-    """Compute combo metric: weight_wl * (wl/wl_base) + weight_ecp * (ecp/ecp_base)."""
+    """Compute the weighted baseline ratios, with ECP and its baseline in the same unit."""
     values = tuple(_finite_float(value) for value in (
         wl, ecp, wl_base, ecp_base, weight_wl, weight_ecp))
     wl, ecp, wl_base, ecp_base, weight_wl, weight_ecp = values
@@ -408,6 +395,7 @@ def extract_all_runs(log_dir: Path, platform: str, design: str,
         power, log_path.
     """
     results = []
+    time_unit = native_clock_unit(platform)
     for run_id in range(1, num_runs + 1):
         run_log_dir = log_dir / platform / design / f"run_{run_id}"
 
@@ -444,7 +432,8 @@ def extract_all_runs(log_dir: Path, platform: str, design: str,
 
         # run_log_dir holds the flow's per-substep metric JSONs (primary source).
         metrics = extract_metrics(log_file, stage,
-                                  json_dir=run_log_dir if run_log_dir.exists() else None)
+                                  json_dir=run_log_dir if run_log_dir.exists() else None,
+                                  time_unit=time_unit)
         combo = compute_combo(
             metrics["wl"], metrics["ecp"],
             wl_base, ecp_base,

@@ -101,20 +101,17 @@ fi
 effective_runs=$parallel_runs
 
 # --- Helper: extract ECP from a run's log ---
-# Extract ECP from the "Report metrics stage 6, finish" section of a log file.
-# Uses Python with the same regex as optimize.py to ensure consistency.
+# Read the native minimum period from the finish log or metrics JSON.
 extract_ecp_from_log() {
     local log_file=$1
-    local native_unit=ns
-    [[ "$platform" == "asap7" ]] && native_unit=ps
     python3 -c '
 import sys
 from pathlib import Path
-from extract_metrics import reference_ecp
-value = reference_ecp(Path(sys.argv[1]), Path(sys.argv[2]), time_unit=sys.argv[3])
+from extract_metrics import native_clock_unit, reference_ecp
+value = reference_ecp(Path(sys.argv[1]), Path(sys.argv[2]), time_unit=native_clock_unit(sys.argv[3]))
 if value is not None and value > 0:
     print(value)
-' "$log_file" "${SCRIPT_DIR}/logs/${platform}/${design}/run_1" "$native_unit"
+' "$log_file" "${SCRIPT_DIR}/logs/${platform}/${design}/run_1" "$platform"
 }
 
 # ============================================================
@@ -178,9 +175,11 @@ echo "[eval_tns.sh] Will create clock on port '$clk_port_name' with period $CP_0
 # ============================================================
 echo "[eval_tns.sh] Evaluating TNS for $effective_runs runs under CP_0 = $CP_0 ..."
 
-diag_done=0   # dump key OpenROAD signals for the FIRST actually-evaluated run
+diag_done=0   # dump key OpenROAD signals for the first completed evaluation
 n_success=0   # runs that yielded a real CP_0 tns; 0 => whole eval is broken -> exit 1
 n_evaluated=0 # runs whose ODB existed and OpenROAD was actually invoked
+default_tns_eval=""
+default_power_eval=""
 for ((i=1; i<=effective_runs; i++)); do
     run_dir="${SCRIPT_DIR}/results/${platform}/${design}/run_${i}"
     odb_path="${run_dir}/${odb_name}"
@@ -190,6 +189,7 @@ for ((i=1; i<=effective_runs; i++)); do
     if [ ! -f "$odb_path" ]; then
         echo "[eval_tns.sh] SKIP run $i: ODB not found at $odb_path"
         echo "[TNS_EVAL][${stage}] tns_eval = N/A (odb_missing)" >> "$run_log"
+        echo "[POWER_EVAL][${stage}] power_eval = N/A (odb_missing)" >> "$run_log"
         continue
     fi
 
@@ -199,35 +199,46 @@ for ((i=1; i<=effective_runs; i++)); do
 
     echo "[eval_tns.sh] Evaluating run $i (${stage}) ..."
     eval_log="${SCRIPT_DIR}/logs/eval_tns_${stage}_run${i}.log"
+    slot_status=0
     case "${DRP_EXECUTION_BACKEND:-native}" in
         platform)
             python3 "${SCRIPT_DIR}/platform_leaf.py" \
                 "${SCRIPT_DIR}/designs/${platform}/${design}/config_${i}.mk" \
-                "$i" "$platform" "$design" "eval_${stage}"
+                "$i" "$platform" "$design" "eval_${stage}" || slot_status=$?
             ;;
-        native) $OPENROAD_EXE -exit "${SCRIPT_DIR}/eval_tns.tcl" > "$eval_log" 2>&1 || true ;;
+        native) "$OPENROAD_EXE" -exit "${SCRIPT_DIR}/eval_tns.tcl" > "$eval_log" 2>&1 || slot_status=$? ;;
         *) echo "Unknown execution backend: $DRP_EXECUTION_BACKEND" >&2; exit 1 ;;
     esac
+    if [ "$slot_status" -ne 0 ]; then
+        echo "[eval_tns.sh] run $i (${stage}): CP_0 evaluation failed (exit $slot_status)" >&2
+        echo "[TNS_EVAL][${stage}] tns_eval = N/A (eval_failed: exit $slot_status)" >> "$run_log"
+        echo "[POWER_EVAL][${stage}] power_eval = N/A (eval_failed: exit $slot_status)" >> "$run_log"
+        continue
+    fi
 
     # report_tns / report_wns print a line whose first token is 'tns' / 'wns'
     # followed by the value, e.g. "tns 0.00" or "tns -12345.67". Anchor on a line
     # STARTING with tns/wns (so the DEBUG '--- report_tns ---' header is ignored)
     # and pull a signed float that MUST contain a digit (a bare '.' is not a value).
-    _float_re='[-+]?[0-9]+\.?[0-9]*([eE][-+]?[0-9]+)?'
+    _float_re='[-+]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?'
     tns_val=$(grep -iE '^[[:space:]]*tns([[:space:]]|$)' "$eval_log" | grep -oE "$_float_re" | tail -1) || true
     wns_val=$(grep -iE '^[[:space:]]*wns([[:space:]]|$)' "$eval_log" | grep -oE "$_float_re" | tail -1) || true
     # report_power "Total" row: "Total  <internal> <switching> <leakage> <total> [%]"
     # -> 5th field = total power (= finish__power__total), evaluated at CP_0.
-    power_val=$(awk '$1=="Total"{print $5}' "$eval_log" | tail -1) || true
+    power_val=$(awk '$1=="Total"{print $5}' "$eval_log" | tail -1 | grep -xE "$_float_re") || true
+    if [ "$i" -eq 1 ]; then
+        default_tns_eval=$tns_val
+        default_power_eval=$power_val
+    fi
 
-    # Diagnostic: surface run 1's key OpenROAD signals so the experiment log reveals
+    # Diagnostic: surface key OpenROAD signals so the experiment log reveals
     # WHY extraction may fail (0 liberty / 0 registers / clock not set / no paths)
     # and the real report_tns format. Grep targeted lines (report_checks output can
     # otherwise push these past a tail window).
     if [ "$diag_done" -eq 0 ]; then
         diag_done=1
         echo "[eval_tns.sh] (diag) run $i ${stage} key signals -----------------"
-        grep -nE "Loaded .* liberty|Register count|Pre-existing clocks|Removing existing|Found clock port|clock port .* not found|Active clocks|Creating clock|Reading SPEF|estimate_parasitics|ERROR|Error|Warning|^tns |^wns |tns max|wns max|[Nn]o paths|report_power|^Total " "$eval_log" | head -45
+        grep -nE "Loaded .* liberty|Register count|Pre-existing clocks|Removing existing|Found clock port|clock port .* not found|Active clocks|Creating clock|Reading SPEF|estimate_parasitics|ERROR|Error|Warning|^tns |^wns |tns max|wns max|[Nn]o paths|report_power|^Total " "$eval_log" | head -45 || true
         echo "[eval_tns.sh] (diag) ----------------------------------------------"
     fi
 
@@ -263,9 +274,7 @@ echo "[eval_tns.sh] CP_0 TNS obtained for ${n_success}/${n_evaluated} evaluated 
 # ============================================================
 TNS_BASE_FILE="${SCRIPT_DIR}/designs/${platform}/${design}/tns_base.txt"
 if [ "$stage" == "final" ] && [ ! -f "$TNS_BASE_FILE" ]; then
-    default_log="${SCRIPT_DIR}/logs/${platform}_${design}_run1.log"
-    default_tns_eval=$(grep -oP '\[TNS_EVAL\]\[final\] tns_eval = \K[-\d.eE+]+' "$default_log" | tail -1) || true
-    if [ -n "${default_tns_eval:-}" ]; then
+    if [ -n "$default_tns_eval" ]; then
         tns_base=$(echo "$default_tns_eval" | awk '{v=$1; printf "%.4f", (v<0?-v:v)}')
         echo "$tns_base" > "$TNS_BASE_FILE"
         echo "[eval_tns.sh] Baseline(run_1) tns_eval = $default_tns_eval, tns_base = $tns_base (saved)"
@@ -285,9 +294,7 @@ fi
 # ============================================================
 POWER_BASE_FILE="${SCRIPT_DIR}/designs/${platform}/${design}/power_base.txt"
 if [ "$stage" == "final" ] && [ ! -f "$POWER_BASE_FILE" ]; then
-    default_log="${SCRIPT_DIR}/logs/${platform}_${design}_run1.log"
-    default_power_eval=$(grep -oP '\[POWER_EVAL\]\[final\] power_eval = \K[-\d.eE+]+' "$default_log" | tail -1) || true
-    if [ -n "${default_power_eval:-}" ]; then
+    if [ -n "$default_power_eval" ]; then
         echo "$default_power_eval" > "$POWER_BASE_FILE"
         echo "[eval_tns.sh] Baseline(run_1) power at CP_0 = $default_power_eval W, power_base saved"
     else

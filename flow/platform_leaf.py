@@ -7,6 +7,7 @@ import sys
 import time
 from pathlib import Path
 
+from extract_metrics import native_clock_unit
 from lineage import config_snapshot
 from openroad_platform_client import KernelClient
 from platform_execution import PlatformExecution
@@ -14,7 +15,7 @@ from platform_feedback import publish_feedback
 
 
 def native_evaluation(platform, cp0, clock_port, library_patterns):
-    source_time_unit = 'ps' if platform == 'asap7' else 'ns'
+    source_time_unit = native_clock_unit(platform)
     return {'cp0_ns': float(cp0) * (0.001 if source_time_unit == 'ps' else 1.0),
             'source_time_unit': source_time_unit, 'clock_port': clock_port,
             'library_patterns': library_patterns}

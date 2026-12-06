@@ -311,7 +311,7 @@ def _extract_all_params(config_path: Path) -> Dict[str, float]:
 def _extract_backup_metrics(iter_dir: Path, run_id: int) -> Dict[str, Optional[float]]:
     """Final metrics for a backed-up run (THIS design only), from the substep JSONs
     with a CP_0-tag override — same robust path as the live extraction."""
-    from extract_metrics import extract_metrics
+    from extract_metrics import extract_metrics, native_clock_unit
 
     metrics = {"wl": None, "ecp": None, "tns": None, "power": None,
                "tns_source": "missing"}
@@ -332,7 +332,8 @@ def _extract_backup_metrics(iter_dir: Path, run_id: int) -> Dict[str, Optional[f
 
     try:
         m = extract_metrics(log_file, "final",
-                            json_dir=json_dir if json_dir.exists() else None)
+                            json_dir=json_dir if json_dir.exists() else None,
+                            time_unit=native_clock_unit(platform))
         for k in metrics:
             if m.get(k) is not None:
                 metrics[k] = m[k]
