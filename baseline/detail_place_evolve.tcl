@@ -45,6 +45,11 @@ if { [info exists ::env(DPL_EVOLVE_DETAIL_ARGS)]
     lappend dpl_args $arg
   }
 }
+if { [info exists ::env(NUM_CORES)]
+     && [string is integer -strict $::env(NUM_CORES)]
+     && $::env(NUM_CORES) > 0 } {
+  lappend dpl_args -threads $::env(NUM_CORES)
+}
 log_cmd {*}$dpl_args
 log_cmd improve_placement_evolve -random_seed 1
 log_cmd optimize_mirroring_evolve

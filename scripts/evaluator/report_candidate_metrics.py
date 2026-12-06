@@ -247,7 +247,7 @@ def build_summary(
     )
 
     violations = str(legality.get("placement_violations", ""))
-    legality_status = "clean" if violations.strip() == "" else violations
+    legality_status = violations.strip() or "unknown"
 
     summary = {
         "metrics_path": str(metrics_path),

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import math
 import os
@@ -11,6 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from flow_paths import resolve_flow_path
+
+HPWL_NUMBER = r"([+-]?(?:[0-9.eE+-]+|(?i:inf(?:inity)?|nan)))"
 
 
 def load_json(path: str | None) -> dict[str, Any]:
@@ -165,11 +168,11 @@ def parse_legalize_log_hpwl(path: str | None) -> dict[str, Any]:
     if before is None:
         before = _first_float(r"^Original HPWL\s+([0-9.+-eE]+)\s+u", text)
 
-    after = _last_float(r"^\[INFO DPL-0022\]\s+HPWL after\s+([0-9.+-eE]+)\s+u", text)
+    after = _last_float(rf"^\[INFO DPL-0022\]\s+HPWL after\s+{HPWL_NUMBER}\s+u", text)
     if after is None:
-        after = _last_float(r"^Final HPWL\s+([0-9.+-eE]+)\s+u", text)
+        after = _last_float(rf"^Final HPWL\s+{HPWL_NUMBER}\s+u", text)
     if after is None:
-        after = _last_float(r"^legalized HPWL\s+([0-9.+-eE]+)\s+u", text)
+        after = _last_float(rf"^legalized HPWL\s+{HPWL_NUMBER}\s+u", text)
 
     if before is None and after is None:
         return {}
@@ -296,6 +299,8 @@ def main() -> None:
         help="Timeout applied only to the legalize/improve/mirror flow, if any.",
     )
     parser.add_argument("--output", required=True, help="Output JSON path.")
+    parser.add_argument("--source-tree", help="Git tree used to build a Student candidate.")
+    parser.add_argument("--output-odb", help="Legalized ODB produced by this evaluation.")
     args = parser.parse_args()
 
     before = load_snapshot(args.before)
@@ -343,6 +348,14 @@ def main() -> None:
             "legalize_exit_status": args.legalize_exit_status,
             "legalize_timeout_seconds": args.legalize_timeout_seconds or None,
         }
+    elif args.source_tree:
+        if not args.output_odb:
+            parser.error("--source-tree requires --output-odb")
+        with resolve_flow_path(args.output_odb).open("rb") as odb:
+            payload["evaluation"] = {
+                "source_tree": args.source_tree,
+                "odb_sha256": hashlib.file_digest(odb, "sha256").hexdigest(),
+            }
 
     legalization = select_present(
         run_summary,
@@ -403,6 +416,11 @@ def main() -> None:
             )
 
     hpwl_openroad_log = parse_legalize_log_hpwl(args.legalize_log)
+    hpwl_openroad_log = {
+        key: value
+        for key, value in hpwl_openroad_log.items()
+        if not isinstance(value, float) or math.isfinite(value)
+    }
     if hpwl_openroad_log:
         if dbu_per_micron:
             for key in ("before_micron", "after_micron", "delta_micron"):
@@ -414,6 +432,11 @@ def main() -> None:
         payload["hpwl"] = hpwl_openroad_log
 
     hpwl_stages = parse_legalize_log_hpwl_stages(args.legalize_log)
+    hpwl_stages = {
+        key: value
+        for key, value in hpwl_stages.items()
+        if not isinstance(value, float) or math.isfinite(value)
+    }
     if hpwl_stages:
         if dbu_per_micron:
             for key in (
@@ -464,9 +487,8 @@ def main() -> None:
         },
     )
     payload["legality"] = {
-        "placement_violations": post_metrics_summary.get(
-            "placement_violations",
-            run_summary.get("placement_violations"),
+        "placement_violations": (
+            post_metrics_summary.get("placement_violations") if args.run_status == "ok" else None
         ),
         "check_report": post_metrics_summary.get("check_report"),
     }

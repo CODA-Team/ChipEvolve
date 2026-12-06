@@ -250,7 +250,7 @@ def load_row(round_id: str, metrics_path: Path) -> StageRow | None:
     hpwlg = as_float(stages.get("global_micron")) or as_float(hpwl.get("before_micron"))
     final = as_float(stages.get("final_micron")) or as_float(hpwl.get("after_micron"))
     violations = str(legality.get("placement_violations", ""))
-    legal_status = "clean" if violations.strip() == "" else violations
+    legal_status = violations.strip() or "unknown"
 
     return StageRow(
         round_id=round_id,

@@ -242,19 +242,23 @@ def add_variant_only_source_compile_entries(
 ) -> list[dict[str, str]]:
     represented: set[str] = set()
     templates: dict[str, dict[str, str]] = {}
+    current_entries: list[dict[str, str]] = []
     core_dpl_src_resolved = core_dpl_src.resolve()
     for entry in compile_entries:
         file_path = Path(entry["file"])
         try:
             rel = file_path.resolve().relative_to(core_dpl_src_resolved).as_posix()
         except ValueError:
+            current_entries.append(entry)
             continue
         represented.add(rel)
         templates.setdefault(file_path.suffix, entry)
+        if (variant_dpl_src / rel).is_file():
+            current_entries.append(entry)
 
     extra_entries: list[dict[str, str]] = []
     for source in sorted((variant_dpl_src / "src").rglob("*")):
-        if source.suffix not in {".cpp", ".cxx", ".cc", ".c"}:
+        if source.suffix not in {".cpp", ".cxx", ".cc", ".c"} or not source.is_file():
             continue
         try:
             rel = source.relative_to(variant_dpl_src).as_posix()
@@ -296,7 +300,7 @@ def add_variant_only_source_compile_entries(
         extra["command"] = " ".join(shlex.quote(part) for part in parts)
         extra_entries.append(extra)
 
-    return compile_entries + extra_entries
+    return current_entries + extra_entries
 
 
 def rewrite_compile_entry(
@@ -306,7 +310,7 @@ def rewrite_compile_entry(
     core_dpl_src: Path,
     variant_build: Path,
     variant_dpl_src: Path,
-) -> tuple[str, Path]:
+) -> tuple[str, Path, Path]:
     directory = Path(entry["directory"]).resolve()
     core_build_dpl = (core_build / "src" / "dpl_evolve").resolve()
     if directory == core_build_dpl:
@@ -321,20 +325,16 @@ def rewrite_compile_entry(
     )
 
     output_path = None
-    parts = command.split()
+    parts = shlex.split(command)
     for idx, token in enumerate(parts[:-1]):
         if token == "-o":
             output_path = Path(parts[idx + 1])
             break
     if output_path is None:
         raise SystemExit(f"Could not find -o output in compile command: {command}")
-    output_parent = (
-        output_path.parent
-        if output_path.is_absolute()
-        else directory / output_path.parent
-    )
-    ensure_dir(output_parent)
-    return command, directory
+    output_path = (directory / output_path).resolve()
+    ensure_dir(output_path.parent)
+    return command, directory, output_path
 
 
 def compile_variant_objects(
@@ -345,7 +345,7 @@ def compile_variant_objects(
     variant_build: Path,
     variant_dpl_src: Path,
     threads: int,
-) -> None:
+) -> set[Path]:
     rewritten = [
         rewrite_compile_entry(
             entry,
@@ -357,22 +357,29 @@ def compile_variant_objects(
         for entry in compile_entries
     ]
 
-    def run_one(item: tuple[str, Path]) -> None:
-        command, cwd = item
-        run_shell(command, cwd=cwd)
-
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, threads)) as pool:
-        futures = [pool.submit(run_one, item) for item in rewritten]
+        futures = [
+            pool.submit(run_shell, command, cwd=cwd) for command, cwd, _ in rewritten
+        ]
         for future in concurrent.futures.as_completed(futures):
             future.result()
+    return {output for _, _, output in rewritten}
 
 
-def run_link_recipe(link_txt: Path, *, cwd: Path) -> None:
+def run_link_recipe(link_txt: Path, *, cwd: Path, compiled_objects: set[Path]) -> None:
     for command in read_text(link_txt).splitlines():
         command = command.strip()
         if not command:
             continue
-        run_shell(command, cwd=cwd)
+        parts = shlex.split(command)
+        current_parts = [
+            part
+            for part in parts
+            if not part.endswith(".o") or (cwd / part).resolve() in compiled_objects
+        ]
+        run_shell(
+            command if parts == current_parts else shlex.join(current_parts), cwd=cwd
+        )
 
 
 def remove_stale_archives(*, dpl_build_dir: Path) -> None:
@@ -449,7 +456,7 @@ def resolve_archive_tool(*, link_txt: Path, tool_kind: str) -> str:
 
 
 def append_extra_dpl_lib_objects(
-    *, core_link_txt: Path, variant_dpl_build: Path
+    *, core_link_txt: Path, variant_dpl_build: Path, compiled_objects: set[Path]
 ) -> None:
     """Archive source files that exist only in a materialized family variant.
 
@@ -461,18 +468,18 @@ def append_extra_dpl_lib_objects(
     commands = [
         line.strip() for line in read_text(core_link_txt).splitlines() if line.strip()
     ]
-    known_objects: set[str] = set()
+    known_objects: set[Path] = set()
     for command in commands:
         for token in shlex.split(command):
             if token.endswith(".o"):
-                known_objects.add(token)
+                known_objects.add((variant_dpl_build / token).resolve())
 
     object_root = variant_dpl_build / "CMakeFiles" / "dpl_evolve_lib.dir"
-    extra_objects: list[str] = []
-    for obj in sorted(object_root.rglob("*.o")):
-        rel = obj.relative_to(variant_dpl_build).as_posix()
-        if rel not in known_objects:
-            extra_objects.append(rel)
+    extra_objects = [
+        obj.relative_to(variant_dpl_build).as_posix()
+        for obj in sorted(compiled_objects - known_objects)
+        if obj.suffix == ".o" and obj.is_relative_to(object_root)
+    ]
 
     if not extra_objects:
         return
@@ -602,6 +609,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--install-root")
     parser.add_argument("--dpl-src")
     parser.add_argument("--core-root")
+    parser.add_argument("--source-tree", help="Student tree identity for delegated build requests.")
     parser.add_argument("--threads", type=int, default=8)
     return parser.parse_args()
 
@@ -697,7 +705,7 @@ def main() -> None:
         core_dpl_src=core_dpl_src,
         variant_dpl_src=dpl_evolve_src,
     )
-    compile_variant_objects(
+    compiled_objects = compile_variant_objects(
         compile_entries=compile_entries,
         core_build=core_build,
         core_dpl_src=core_dpl_src,
@@ -724,12 +732,16 @@ def main() -> None:
         / "link.txt"
     )
     remove_stale_archives(dpl_build_dir=dpl_build_dir)
-    run_link_recipe(dpl_lib_link, cwd=dpl_build_dir)
+    run_link_recipe(dpl_lib_link, cwd=dpl_build_dir, compiled_objects=compiled_objects)
     append_extra_dpl_lib_objects(
-        core_link_txt=dpl_lib_link, variant_dpl_build=dpl_build_dir
+        core_link_txt=dpl_lib_link,
+        variant_dpl_build=dpl_build_dir,
+        compiled_objects=compiled_objects,
     )
     if framework_lib_link.is_file():
-        run_link_recipe(framework_lib_link, cwd=dpl_build_dir)
+        run_link_recipe(
+            framework_lib_link, cwd=dpl_build_dir, compiled_objects=compiled_objects
+        )
     run_link_recipe(
         core_build
         / "src"
@@ -738,6 +750,7 @@ def main() -> None:
         / "dpl_evolve.dir"
         / "link.txt",
         cwd=dpl_build_dir,
+        compiled_objects=compiled_objects,
     )
     py_link = (
         core_build
@@ -748,7 +761,7 @@ def main() -> None:
         / "link.txt"
     )
     if py_link.is_file():
-        run_link_recipe(py_link, cwd=dpl_build_dir)
+        run_link_recipe(py_link, cwd=dpl_build_dir, compiled_objects=compiled_objects)
 
     compile_variant_allocator(
         core_build=core_build, variant_build=build_dir, variant_dpl_src=dpl_evolve_src

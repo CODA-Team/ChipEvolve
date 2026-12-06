@@ -1,6 +1,7 @@
 """Metrics, baseline evidence, peer-learning, and artifact packets."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -60,23 +61,20 @@ def canonical_hpwl(data: dict[str, Any]) -> dict[str, Any]:
 
 def hpwl_delta_percent(hpwl: dict[str, Any]) -> float | None:
     if hpwl.get("delta_percent") is not None:
-        return float(hpwl["delta_percent"])
-    before = hpwl.get("before_micron")
-    delta = hpwl.get("delta_micron")
+        return _float_or_none(hpwl["delta_percent"])
+    before = _float_or_none(hpwl.get("before_micron"))
+    delta = _float_or_none(hpwl.get("delta_micron"))
     if before in (None, 0) or delta is None:
         return None
-    before_value = float(before)
-    if before_value == 0.0:
-        return None
-    return float(delta) / before_value * 100.0
+    return delta / before * 100.0
 
 
 def _float_or_none(value: Any) -> float | None:
-    if value is None or value == "":
+    if value is None or isinstance(value, bool):
         return None
     try:
         return float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -168,6 +166,9 @@ def summarize_metrics(metrics_path: Path) -> MetricSummary | None:
     stages = hpwl_stage_metrics(metrics_path, data, hpwl)
     disp = data.get("displacement", {})
     legal = data.get("legality", {})
+    violations = legal.get("placement_violations") if isinstance(legal, dict) else None
+    if data.get("status", "ok") != "ok":
+        violations = None
     legalization = data.get("legalization", {})
     manifest = data.get("manifest", {})
     return MetricSummary(
@@ -176,12 +177,12 @@ def summarize_metrics(metrics_path: Path) -> MetricSummary | None:
         mode=str(legalization.get("legalizer_mode", "")),
         line=str(manifest.get("line", "")),
         run_tag=str(manifest.get("run_tag", metrics_path.parent.name)),
-        hpwl_after=hpwl.get("after_micron"),
+        hpwl_after=_float_or_none(hpwl.get("after_micron")),
         hpwl_delta=hpwl.get("delta_micron"),
         runtime_seconds=data.get("runtime_seconds"),
         avg_disp=disp.get("average_displacement_micron"),
         max_disp=disp.get("max_displacement_micron"),
-        violations=str(legal.get("placement_violations", "")),
+        violations="unknown" if violations is None else str(violations).strip() or "unknown",
         hpwl_delta_percent=hpwl_delta_percent(hpwl),
         hpwl_global=stages["global"],
         hpwl_legalized=stages["legalized"],
@@ -209,7 +210,8 @@ def is_canonical_baseline_summary(summary: MetricSummary, line: str) -> bool:
         and f"baseline_probe_{line}" in tag
         and "_student_" not in tag
         and "_iter_" not in tag
-        and summary.hpwl_after is not None
+        and is_clean_placement(summary)
+        and has_valid_hpwl(summary)
     )
 
 
@@ -250,7 +252,12 @@ def discover_case_metrics(
 
 
 def is_clean_placement(summary: MetricSummary) -> bool:
-    return summary.violations.strip().lower() in {"", "0", "clean", "none"}
+    return summary.violations.strip().lower() in {"0", "clean", "none"}
+
+
+def has_valid_hpwl(summary: MetricSummary) -> bool:
+    hpwl = summary.hpwl_after
+    return hpwl is not None and math.isfinite(hpwl) and hpwl > 0
 
 
 def parse_candidate_tag(round_id: str, case_id: str, tag: str) -> tuple[str, str, str]:
@@ -401,10 +408,14 @@ def candidate_artifact_problems(
         problems.append("missing_source_repo")
     if not artifacts.source_ref:
         problems.append("missing_source_ref")
-    elif artifacts.source_repo.exists() and not git_ref_exists(
-        artifacts.source_repo, artifacts.source_ref
-    ):
-        problems.append("missing_source_object")
+    elif artifacts.source_repo.exists():
+        tree = git_source_tree(artifacts.source_repo, artifacts.source_ref)
+        if tree is None:
+            problems.append("missing_source_object")
+        elif candidate.metrics_path.is_file():
+            problem = evaluation_provenance_problem(candidate.metrics_path, tree)
+            if problem:
+                problems.append(problem)
     if not artifacts.implementation_diff.exists():
         problems.append("missing_implementation_diff")
     elif diff_size <= 0:
@@ -415,6 +426,8 @@ def candidate_artifact_problems(
         problems.append("placement_not_clean")
     if candidate.hpwl_after is None:
         problems.append("missing_hpwl_after")
+    elif not has_valid_hpwl(candidate):
+        problems.append("invalid_hpwl_after")
     return problems
 
 
@@ -493,9 +506,9 @@ def candidate_beats_hpwl_only(
     return (
         baseline is not None
         and is_clean_placement(baseline)
-        and baseline.hpwl_after is not None
+        and has_valid_hpwl(baseline)
         and is_clean_placement(summary)
-        and summary.hpwl_after is not None
+        and has_valid_hpwl(summary)
         and summary.hpwl_after < baseline.hpwl_after
     )
 
@@ -527,8 +540,8 @@ def hpwl_runtime_gain_factors(
         baseline is None
         or not is_clean_placement(baseline)
         or not is_clean_placement(summary)
-        or baseline.hpwl_after in (None, 0)
-        or summary.hpwl_after in (None, 0)
+        or not has_valid_hpwl(baseline)
+        or not has_valid_hpwl(summary)
         or baseline.runtime_seconds in (None, 0)
         or summary.runtime_seconds in (None, 0)
     ):
@@ -541,9 +554,7 @@ def hpwl_runtime_gain_factors(
     runtime_ref = float(baseline.runtime_seconds)
     runtime_sol = float(summary.runtime_seconds)
     if (
-        hpwl_ref <= 0
-        or hpwl_sol <= 0
-        or runtime_ref <= 0
+        runtime_ref <= 0
         or runtime_sol <= 0
     ):
         return None
@@ -587,7 +598,7 @@ def value_reference_anchor(
     if (
         diamond is not None
         and is_clean_placement(diamond)
-        and diamond.hpwl_after is not None
+        and has_valid_hpwl(diamond)
         and diamond.runtime_seconds not in (None, 0)
     ):
         return VALUE_REFERENCE_LINE, diamond
@@ -605,7 +616,7 @@ def objective_sort_value(
     decide elite continuation or tie-break a lower-HPWL candidate.
     """
 
-    if summary.hpwl_after is not None:
+    if is_clean_placement(summary) and has_valid_hpwl(summary):
         return (-float(summary.hpwl_after),)
     return (float("-inf"),)
 
@@ -706,7 +717,7 @@ def strongest_baseline_anchor(
         if (
             summary is None
             or not is_clean_placement(summary)
-            or summary.hpwl_after is None
+            or not has_valid_hpwl(summary)
         ):
             continue
         if (
@@ -894,7 +905,7 @@ def best_round_candidate(
         round_id=round_id,
         before_iteration=before_iteration,
     ):
-        if not is_clean_placement(summary) or summary.hpwl_after is None:
+        if not is_clean_placement(summary) or not has_valid_hpwl(summary):
             continue
         if not is_promotable_candidate(
             runtime=runtime,
@@ -938,15 +949,49 @@ def source_ref_for_iteration(*, student_root: Path, iter_part: str) -> str | Non
     return str(value) if value else None
 
 
-def git_ref_exists(source_repo: Path, source_ref: str) -> bool:
+def git_source_tree(source_repo: Path, source_ref: str) -> str | None:
     result = subprocess.run(
-        ["git", "-C", str(source_repo), "cat-file", "-e", f"{source_ref}^{{tree}}"],
-        stdout=subprocess.DEVNULL,
+        [
+            "git", "-C", str(source_repo), "rev-parse", "--verify", "--end-of-options",
+            f"{source_ref}^{{commit}}^{{tree}}",
+        ],
+        stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
-        text=False,
+        text=True,
         env=clean_subprocess_env(),
     )
-    return result.returncode == 0
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def evaluation_provenance_problem(metrics_path: Path, source_tree: str) -> str | None:
+    """Check the evaluated tree and the ODB digest recorded beside the metrics."""
+    metrics = load_json(metrics_path)
+    evaluation = metrics.get("evaluation") if isinstance(metrics, dict) else None
+    if (
+        not isinstance(evaluation, dict)
+        or not evaluation.get("source_tree")
+        or not evaluation.get("odb_sha256")
+    ):
+        return "missing_evaluation_provenance"
+    if evaluation["source_tree"] != source_tree:
+        return "evaluation_source_tree_mismatch"
+    # The report and result trees use the same platform/design/variant/trial path.
+    if len(metrics_path.parents) < 6 or metrics_path.parents[5].name != "reports":
+        return "missing_completed_checkpoint"
+    report_root = metrics_path.parents[5]
+    checkpoint = (
+        report_root.with_name("results")
+        / metrics_path.parent.relative_to(report_root)
+        / "legalized.odb"
+    )
+    try:
+        with checkpoint.open("rb") as odb:
+            digest = hashlib.file_digest(odb, "sha256").hexdigest()
+    except OSError:
+        return "missing_completed_checkpoint"
+    if digest != evaluation["odb_sha256"]:
+        return "evaluation_odb_sha256_mismatch"
+    return None
 
 
 def source_repo_ref_for_candidate(
@@ -966,8 +1011,10 @@ def source_repo_ref_for_candidate(
     student_root = round_dir / "students" / student_id
     source_repo = student_root / "workspace" / "variant" / "dpl_evolve"
     source_ref = source_ref_for_iteration(student_root=student_root, iter_part=iter_part)
-    if source_repo.exists() and source_ref and git_ref_exists(source_repo, source_ref):
-        return source_repo, source_ref
+    if source_repo.exists() and source_ref:
+        tree = git_source_tree(source_repo, source_ref)
+        if tree and not evaluation_provenance_problem(candidate.metrics_path, tree):
+            return source_repo, source_ref
     return None
 
 
@@ -1102,7 +1149,7 @@ def write_peer_learning_packet(
     clean_candidates_all = [
         item
         for item in candidates
-        if is_clean_placement(item) and item.hpwl_after is not None
+        if is_clean_placement(item) and has_valid_hpwl(item)
     ]
     invalid_clean_candidates = [
         item

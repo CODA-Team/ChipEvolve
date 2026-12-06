@@ -1077,6 +1077,9 @@ def main(argv: list[str] | None = None) -> int:
                         count=len(child_commands),
                     )
                 commit_child_sources(
+                    runtime=runtime,
+                    case_id=args.case,
+                    flow_variant=args.flow_variant,
                     child_rounds=child_rounds,
                     round_dir=round_dir,
                     iteration=iteration,

@@ -27,6 +27,10 @@ load_design $input_odb $input_sdc
 source $::env(PLATFORM_DIR)/setRC.tcl
 
 set placement_violations [log_cmd $check_cmd -report_file_name [dpl_evolve_baseline::resolve_flow_path $check_report]]
+# OpenROAD's void check commands raise a Tcl error on violations.
+if { $placement_violations eq "" } {
+  set placement_violations 0
+}
 log_cmd estimate_parasitics -placement
 report_metrics 3 "detailed place" true false
 

@@ -32,6 +32,7 @@ Options:
   --flow-variant NAME        Existing FLOW_VARIANT containing the input snapshot.
   --run-tag NAME             Stable tag under dpl_evolve_baseline/.
   --threads N                NUM_CORES passed to ORFS/OpenROAD.
+  --source-tree SHA          Internal Student source identity recorded with metrics.
   --openroad-binary PATH     Explicit OpenROAD binary override.
   --legalize-timeout-seconds N
                              Optional timeout applied only to the OpenROAD
@@ -51,6 +52,7 @@ input_stage="3_4_place_resized"
 flow_variant=""
 run_tag=""
 threads=""
+source_tree=""
 openroad_binary=""
 legalize_timeout_seconds=""
 
@@ -82,6 +84,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --threads)
       threads="$2"
+      shift 2
+      ;;
+    --source-tree)
+      source_tree="$2"
       shift 2
       ;;
     --openroad-binary)
@@ -230,6 +236,7 @@ esac
 
 make_base=(make -C "${FLOW_HOME}" --no-print-directory DESIGN_CONFIG="${design_config}" FLOW_VARIANT="${flow_variant}")
 if [[ -n "${threads}" ]]; then
+  export NUM_CORES="${threads}"
   make_base+=(NUM_CORES="${threads}")
 fi
 
@@ -311,6 +318,11 @@ metrics_input_sdc="../../2_floorplan.sdc"
 stage_metrics_json="${run_log_dir}/3_5_place_dp.json"
 legalize_log_stem="dpl_evolve_${run_tag}_legalize"
 strict_driver="${run_objects_dir}/${run_tag}_legalize_driver.tcl"
+
+# A trial may reuse its run tag. Require fresh evidence from this invocation.
+rm -f -- "$(flow_abs "${output_odb}")" "$(flow_abs "${metrics_json}")" \
+  "$(flow_abs "${legalize_summary_json}")" "$(flow_abs "${post_metrics_summary_json}")" \
+  "$(flow_abs "${run_log_dir}/${legalize_log_stem}.log")"
 
 write_tcl_driver "$(flow_abs "${strict_driver}")" "$(flow_abs "${detail_tcl}")" \
   input-odb "${input_stage}.odb" \
@@ -406,6 +418,9 @@ collect_args=(
   --legalize-timeout-seconds "${legalize_timeout_seconds:-0}"
   --output "${metrics_json}"
 )
+if [[ -n "${source_tree}" ]]; then
+  collect_args+=(--source-tree "${source_tree}" --output-odb "${output_odb}")
+fi
 FLOW_HOME="${FLOW_HOME}" "${DPL_EVOLVE_PYTHON}" "${SCRIPT_DIR}/collect_metrics.py" "${collect_args[@]}"
 
 if [[ "${legalize_status}" -ne 0 ]]; then

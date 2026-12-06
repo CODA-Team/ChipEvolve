@@ -120,6 +120,10 @@ def request_for(
         build = json.loads(build_receipt.read_text())
         if build["binary_sha256"] != digest(Path(binary)):
             raise ValueError("Evaluation binary differs from its build receipt")
+        source_tree = option(argv, "--source-tree", "")
+        built_tree = option(build.get("request", {}).get("argv", []), "--source-tree", "")
+        if source_tree and source_tree != built_tree:
+            raise ValueError("Evaluation source tree differs from its build receipt")
         source = Path(build["source"])
         if tree_files(source) != build["source_files"]:
             raise ValueError(

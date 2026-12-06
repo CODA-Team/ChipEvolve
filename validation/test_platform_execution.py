@@ -107,7 +107,13 @@ def test_source_changes_rejected(tmp_path, monkeypatch):
         )
 
 
-def test_private_binary_cannot_be_evaluated_with_stale_source(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("evaluation_tree", "error"),
+    [("built-tree", "rebuild"), ("different-tree", "source tree differs")],
+)
+def test_private_binary_cannot_be_evaluated_with_stale_source(
+    tmp_path, monkeypatch, evaluation_tree, error
+):
     binary = tmp_path / "bin/openroad"
     binary.parent.mkdir()
     binary.write_bytes(b"binary")
@@ -117,6 +123,7 @@ def test_private_binary_cannot_be_evaluated_with_stale_source(tmp_path, monkeypa
             "binary_sha256": pe.digest(binary),
             "source": str(tmp_path / "source"),
             "source_files": {"algorithm.cpp": "old"},
+            "request": {"argv": ["--source-tree", "built-tree"]},
         },
     )
     monkeypatch.setattr(pe, "tree_files", lambda root: {"algorithm.cpp": "new"})
@@ -127,9 +134,10 @@ def test_private_binary_cannot_be_evaluated_with_stale_source(tmp_path, monkeypa
         "flow_variant": "one",
         "core_binary": str(binary),
     }
-    with pytest.raises(ValueError, match="rebuild"):
+    with pytest.raises(ValueError, match=error):
         pe.request_for(
-            profile, "baseline", ["--flow-variant", "one", "--run-tag", "trial"]
+            profile, "baseline",
+            ["--flow-variant", "one", "--run-tag", "trial", "--source-tree", evaluation_tree],
         )
 
 

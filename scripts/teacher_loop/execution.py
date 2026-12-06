@@ -17,7 +17,12 @@ from scripts.teacher_loop.common import (
     iter_name,
     stable_candidate_ref,
 )
-from scripts.teacher_loop.evidence import load_json, seed_private_source_from_elite
+from scripts.teacher_loop.evidence import (
+    evaluation_provenance_problem,
+    expected_metrics_path,
+    load_json,
+    seed_private_source_from_elite,
+)
 from scripts.teacher_loop.prompt_rendering import (
     focused_message_excerpt,
     read_text_excerpt,
@@ -317,6 +322,9 @@ def source_trial_summary(trial_log: Path) -> dict[str, Any]:
 
 def commit_child_sources(
     *,
+    runtime: Any,
+    case_id: str,
+    flow_variant: str,
     child_rounds: list[ChildRound],
     round_dir: Path,
     iteration: int,
@@ -366,9 +374,21 @@ def commit_child_sources(
             )
             child.implementation_diff.parent.mkdir(parents=True, exist_ok=True)
             child.implementation_diff.write_text(diff.stdout, encoding="utf-8")
-        candidate_ref = stable_candidate_ref(child.run_tag)
-        _git(child.dpl_src, "check-ref-format", "--branch", candidate_ref)
-        _git(child.dpl_src, "branch", "-f", candidate_ref, commit)
+        metrics_path = expected_metrics_path(
+            runtime=runtime,
+            case_id=case_id,
+            flow_variant=flow_variant,
+            run_tag=child.run_tag,
+        )
+        source_tree = _git(
+            child.dpl_src, "rev-parse", f"{commit}^{{tree}}", capture=True
+        ).stdout.strip()
+        provenance_problem = evaluation_provenance_problem(metrics_path, source_tree)
+        candidate_ref = None
+        if provenance_problem is None:
+            candidate_ref = stable_candidate_ref(child.run_tag)
+            _git(child.dpl_src, "check-ref-format", "--branch", candidate_ref)
+            _git(child.dpl_src, "branch", "-f", candidate_ref, commit)
         trial_log = child.implementation_diff.parent / "source_trials.jsonl"
         existing_record = load_json(child.source_commit_record) or {}
         trial_summary = source_trial_summary(trial_log)
@@ -383,6 +403,7 @@ def commit_child_sources(
             "source_candidate_ref": candidate_ref,
             "source_base_commit": base_commit or None,
             "source_commit": commit,
+            "evaluation_provenance_problem": provenance_problem,
             "fallback_commit_created": changed,
             "commit_source": commit_source,
             "dirty_after_commit": dirty,
@@ -415,6 +436,11 @@ def commit_child_sources(
             f"{child.student_id} source: {commit} ref={candidate_ref} "
             f"repo={child.dpl_src}"
         )
+        if provenance_problem:
+            print(
+                f"[optimize_case] {child.student_id} candidate rejected: {provenance_problem}",
+                file=sys.stderr,
+            )
 
 
 def teacher_insight_for_student(

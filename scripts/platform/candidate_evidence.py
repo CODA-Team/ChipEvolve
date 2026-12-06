@@ -65,7 +65,7 @@ def export(profile: dict[str, Any], round_id: str) -> dict[str, Any]:
             / candidate.tag
             / "legalized.odb"
         )
-        if not odb.is_file():
+        if not odb.is_file() and "missing_completed_checkpoint" not in problems:
             problems.append("missing_completed_checkpoint")
         candidates.append(
             {

@@ -191,6 +191,7 @@ START_KIND={shlex.quote(start_kind)}
 PARENT_SRC={shlex.quote(str(parent_src))}
 METRICS_PATH={shlex.quote(str(metrics_path))}
 BASELINE_METRICS_PATH={shlex.quote(baseline_metrics_path)}
+BUILD_RECEIPT="$VARIANT_ROOT/student_build_identity"
 
 export DPL_EVOLVE_AGENT_ROOT="$AGENT_ROOT"
 export ORFS_ROOT
@@ -227,6 +228,54 @@ assert_no_git_index_lock() {{
     echo "[INFO] If no helper process is active, remove the stale lock manually after inspecting processes." >&2
     exit 2
   fi
+}}
+
+workspace_source_tree() (
+  index_dir="$(mktemp -d)" || exit
+  trap 'rm -rf -- "$index_dir"' EXIT
+  export GIT_INDEX_FILE="$index_dir/index"
+  git -C "$DPL_SRC" -c core.autocrlf=false -c core.filemode=true add --all --force &&
+    git -C "$DPL_SRC" write-tree
+)
+
+binary_sha256() {{
+  local digest
+  digest="$(sha256sum < "$PRIVATE_BINARY")" || return
+  printf '%s\\n' "${{digest%% *}}"
+}}
+
+record_variant_build() {{
+  local tree_now binary_hash
+  tree_now="$(workspace_source_tree)"
+  if [[ "$tree_now" != "$build_source_tree" ]]; then
+    echo "[ERROR] Student source changed during build; rebuild before evaluating." >&2
+    return 2
+  fi
+  binary_hash="$(binary_sha256)"
+  printf '%s %s\\n' "$build_source_tree" "$binary_hash" > "$BUILD_RECEIPT"
+}}
+
+require_evaluated_source() {{
+  "$DPL_EVOLVE_PYTHON" - "$METRICS_PATH" "$1" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+metrics_path, source_tree = sys.argv[1:]
+path = Path(metrics_path)
+if not path.is_file():
+    raise SystemExit("[ERROR] Missing evaluation metrics; evaluate the current source first.")
+evaluation = json.loads(path.read_text(encoding="utf-8")).get("evaluation")
+if (
+    not isinstance(evaluation, dict)
+    or evaluation.get("source_tree") != source_tree
+    or not evaluation.get("odb_sha256")
+):
+    raise SystemExit(
+        "[ERROR] Evaluation source tree mismatch or missing ODB provenance; "
+        "rebuild and evaluate the current source."
+    )
+PY
 }}
 """
 
@@ -893,14 +942,18 @@ exec "$DPL_EVOLVE_PYTHON" "$AGENT_ROOT/scripts/repo/query_knowledge.py" "${{orig
 acquire_workspace_git_lock
 ensure_dpl_git_repo
 assert_no_git_index_lock
+rm -f -- "$BUILD_RECEIPT"
+build_source_tree="$(workspace_source_tree)"
 "$AGENT_ROOT/scripts/workspace/configure_openroad_variant_relink.sh" \\
   --variant-root "$VARIANT_ROOT" \\
   --dpl-src "$DPL_SRC"
 "$DPL_EVOLVE_PYTHON" "$AGENT_ROOT/scripts/workspace/build_openroad_variant_relink.py" \\
   --variant-root "$VARIANT_ROOT" \\
   --dpl-src "$DPL_SRC" \\
+  --source-tree "$build_source_tree" \\
   --threads "$THREADS"
 test -x "$PRIVATE_BINARY"
+record_variant_build
 echo "[INFO] private_binary=$PRIVATE_BINARY"
 """,
     )
@@ -914,6 +967,8 @@ acquire_workspace_git_lock
 ensure_dpl_git_repo
 assert_no_git_index_lock
 FRESH_BUILD_DIR="$VARIANT_ROOT/build_fresh"
+rm -f -- "$BUILD_RECEIPT"
+build_source_tree="$(workspace_source_tree)"
 "$AGENT_ROOT/scripts/workspace/configure_openroad_variant_relink.sh" \\
   --variant-root "$VARIANT_ROOT" \\
   --build-dir "$FRESH_BUILD_DIR" \\
@@ -922,8 +977,10 @@ FRESH_BUILD_DIR="$VARIANT_ROOT/build_fresh"
   --variant-root "$VARIANT_ROOT" \\
   --build-dir "$FRESH_BUILD_DIR" \\
   --dpl-src "$DPL_SRC" \\
+  --source-tree "$build_source_tree" \\
   --threads "$THREADS"
 test -x "$PRIVATE_BINARY"
+record_variant_build
 echo "[INFO] private_binary=$PRIVATE_BINARY"
 """,
     )
@@ -939,12 +996,19 @@ ensure_dpl_git_repo
 assert_no_git_index_lock
 RUN_BASELINE="$AGENT_ROOT/baseline/run_baseline.sh"
 mkdir -p "$ARTIFACT_DIR"
+source_tree="$(workspace_source_tree)"
+binary_hash="$(binary_sha256)"
+if [[ ! -f "$BUILD_RECEIPT" ]] || [[ "$(cat "$BUILD_RECEIPT")" != "$source_tree $binary_hash" ]]; then
+  echo "[ERROR] Private binary does not match the current source; rebuild before evaluating." >&2
+  exit 2
+fi
 set +e
 "$RUN_BASELINE" \\
   --line evolve_default \\
   --case "$CASE_ID" \\
   --flow-variant "$FLOW_VARIANT" \\
   --threads "$THREADS" \\
+  --source-tree "$source_tree" \\
   --openroad-binary "$PRIVATE_BINARY" \\
 {legalize_timeout_arg}\
   --run-tag "$RUN_TAG"
@@ -981,10 +1045,11 @@ PY
   echo "[ERROR] DPL flow/evaluation wrapper returned status $status" >&2
   exit "$status"
 fi
-if [[ ! -f "$METRICS_PATH" ]]; then
-  echo "[ERROR] evaluator succeeded but metrics.json is missing: $METRICS_PATH" >&2
+if [[ "$(workspace_source_tree)" != "$source_tree" || "$(binary_sha256)" != "$binary_hash" ]]; then
+  echo "[ERROR] Student source or binary changed during evaluation." >&2
   exit 2
 fi
+require_evaluated_source "$source_tree"
 echo "[INFO] metrics=$METRICS_PATH"
 "$SCRIPT_DIR/21_report_candidate_metrics.sh"
 """,
@@ -1290,8 +1355,11 @@ PY
     require_iteration_branch
     mkdir -p "$TRIAL_DIR"
     eval "$(load_state_exports)"
+    source_tree="$(workspace_source_tree)"
+    require_evaluated_source "$source_tree"
     stamp="$(date +%Y%m%d_%H%M%S)"
     kept_commit="$(commit_current_if_needed "kept $SOURCE_BRANCH ${{TRIAL_SAFE_LABEL}}: $reason")"
+    require_evaluated_source "$(git -C "$DPL_SRC" rev-parse "$kept_commit^{{tree}}")"
     kept_ref="kept/${{RUN_TAG}}/${{stamp}}-${{TRIAL_SAFE_LABEL}}"
     git -C "$DPL_SRC" check-ref-format --branch "$kept_ref" >/dev/null
     git -C "$DPL_SRC" branch -f "$kept_ref" "$kept_commit" >/dev/null
@@ -1357,12 +1425,15 @@ if [[ -f "$TRIAL_STATE" ]]; then
   exit 2
 fi
 
+source_tree="$(workspace_source_tree)"
+require_evaluated_source "$source_tree"
 git -C "$DPL_SRC" status --short
 git -C "$DPL_SRC" add -A
 if ! git -C "$DPL_SRC" diff --cached --quiet; then
   git -C "$DPL_SRC" commit -m {shlex.quote(f"{paths.source_branch} source update")}
 fi
 commit="$(git -C "$DPL_SRC" rev-parse HEAD)"
+require_evaluated_source "$(git -C "$DPL_SRC" rev-parse "$commit^{{tree}}")"
 dirty="$(git -C "$DPL_SRC" status --short)"
 git -C "$DPL_SRC" check-ref-format --branch "$CANDIDATE_SOURCE_REF" >/dev/null
 git -C "$DPL_SRC" branch -f "$CANDIDATE_SOURCE_REF" "$commit" >/dev/null
