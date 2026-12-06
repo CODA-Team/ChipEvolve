@@ -6,11 +6,14 @@ from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
-from typing import ClassVar
+from typing import ClassVar, Literal
+from unittest.mock import Mock
 
 import pytest
 from eda_ai_client import EdaAiClient
+from eda_toolkits.inputs import SnapshotExecutionClient
 
+from query_agent.adapters.investigation.analysis import ToolkitAnalysis
 from query_agent.adapters.investigation.data import ScopedDataReads
 from query_agent.adapters.investigation.skills import InstalledInvestigationSkills
 from query_agent.adapters.investigation.store import (
@@ -24,8 +27,10 @@ from query_agent.application.investigation import (
     collect_sources,
 )
 from query_agent.application.investigation_context import compact
+from query_agent.application.professional import professional_context
 from query_agent.domain.evidence import (
     Evidence,
+    EvidenceLevel,
     EvidenceLocator,
     EvidenceProvenance,
     EvidenceScope,
@@ -46,6 +51,9 @@ from query_agent.domain.investigation import (
     OperationArgument,
     ReadOperation,
 )
+from query_agent.domain.professional import ProfessionalContext
+from query_agent.interfaces import investigation_cli
+from query_agent.interfaces.cli import main
 from query_agent.ports.llm import OutputModel
 
 
@@ -209,7 +217,9 @@ class Data:
             ),
             locator=EvidenceLocator(uri="http://df" + operation.path),
             provenance=EvidenceProvenance(
-                provider="contract-test", retrieved_at=datetime.now(UTC)
+                provider="contract-test",
+                retrieved_at=datetime.now(UTC),
+                source_hash="a" * 64,
             ),
             status=EvidenceStatus.PARTIAL,
         )
@@ -239,9 +249,14 @@ class Analysis:
             status="succeeded",
         )
 
-    def poll(self, ticket: AnalysisTicket) -> tuple[AnalysisTicket, FixedScope | None]:
+    def poll(
+        self, ticket: AnalysisTicket, parent_scope: FixedScope
+    ) -> tuple[AnalysisTicket, FixedScope | None]:
         return ticket, scope("supplement").model_copy(
-            update={"role": "supplement", "parent_snapshot_id": "s"}
+            update={
+                "role": "supplement",
+                "parent_snapshot_id": parent_scope.snapshot_id,
+            }
         )
 
     def cancel(self, ticket: AnalysisTicket) -> AnalysisTicket:
@@ -284,42 +299,43 @@ def test_model_handoff_cannot_manufacture_operator_permissions(tmp_path: Path) -
     )
 
 
+class Inputs(Data):
+    def read(self, operation: ReadOperation, scopes: list[FixedScope]) -> Evidence:
+        evidence = super().read(operation, scopes)
+        if operation.purpose.startswith("freeze original input"):
+            return evidence.model_copy(
+                update={
+                    "evidence_id": "ev-inputs",
+                    "content": {
+                        "data": {
+                            "snapshot": {
+                                "source_artifacts": [
+                                    {
+                                        "category": kind,
+                                        "logical_path": kind + ".bin",
+                                        "artifact_id": "art-" + kind,
+                                        "run_id": "run-s",
+                                        "sha256": "a" * 64,
+                                        "size_bytes": 10,
+                                    }
+                                    for kind in (
+                                        "raw_design_database",
+                                        "raw_constraints",
+                                        "raw_library",
+                                    )
+                                ]
+                            }
+                        }
+                    },
+                }
+            )
+        return evidence
+
+
 def test_handoff_action_builds_persistent_package_without_dispatch(
     tmp_path: Path,
 ) -> None:
     from query_agent.domain.handoff import BufferPermission, HandoffPackage
-
-    class Inputs(Data):
-        def read(self, operation: ReadOperation, scopes: list[FixedScope]) -> Evidence:
-            evidence = super().read(operation, scopes)
-            if operation.purpose.startswith("freeze original input"):
-                return evidence.model_copy(
-                    update={
-                        "evidence_id": "ev-inputs",
-                        "content": {
-                            "data": {
-                                "snapshot": {
-                                    "source_artifacts": [
-                                        {
-                                            "category": kind,
-                                            "logical_path": kind + ".bin",
-                                            "artifact_id": "art-" + kind,
-                                            "run_id": "run-s",
-                                            "sha256": "a" * 64,
-                                            "size_bytes": 10,
-                                        }
-                                        for kind in (
-                                            "raw_design_database",
-                                            "raw_constraints",
-                                            "raw_library",
-                                        )
-                                    ]
-                                }
-                            }
-                        },
-                    }
-                )
-            return evidence
 
     app, analysis = service(tmp_path)
     app.data = Inputs()
@@ -376,6 +392,203 @@ def test_handoff_action_builds_persistent_package_without_dispatch(
         and restored.operations[-1].status == "prepared"
     )
     assert len(package.fixed_inputs) == 3 and not analysis.requests
+
+
+def setup_read() -> InvestigationDecision:
+    return InvestigationDecision(
+        action="read",
+        reasoning_summary="Retrieve stored setup evidence",
+        reads=[ReadOperation(path="/snapshots/s/timing-paths", purpose="check setup")],
+    )
+
+
+def setup_answer() -> InvestigationDecision:
+    return InvestigationDecision(
+        action="answer",
+        reasoning_summary="Report the observed setup slack",
+        answer=InvestigationAnswer(
+            summary="Stored setup slack is -0.1616 ns",
+            outcome="answered",
+            claims=[
+                AnswerClaim(
+                    text="Observed setup slack is -0.1616 ns",
+                    evidence_ids=["ev-page"],
+                    kind="fact",
+                    certainty="supported",
+                )
+            ],
+        ),
+    )
+
+
+def test_professional_export_after_answer_on_last_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, _ = service(tmp_path)
+    app.data = Inputs()
+    state = app.create(
+        "What is setup slack?", ["s"], budget=InvestigationBudget(max_steps=2)
+    )
+    app.apply(state, setup_read())
+    app.apply(state, setup_answer())
+    assert state.status == InvestigationStatus.ANSWERED
+    assert state.steps_used == state.budget.max_steps == 2
+
+    monkeypatch.setattr(investigation_cli, "service", Mock(return_value=app))
+    output = tmp_path / "context.json"
+    assert (
+        main(
+            [
+                "export-professional-context",
+                state.investigation_id,
+                "--state-root",
+                str(tmp_path),
+                "--snapshot",
+                "s",
+                "--objective",
+                "Review setup timing",
+                "--package-output",
+                str(output),
+            ]
+        )
+        == 0
+    )
+    context = ProfessionalContext.model_validate_json(output.read_text())
+    assert context.summary == "Stored setup slack is -0.1616 ns"
+    assert [ref.evidence_id for ref in context.evidence] == ["ev-page"]
+    restored = app.store.load(state.investigation_id)
+    assert restored.status == InvestigationStatus.ANSWERED
+    assert restored.steps_used == 2
+    assert restored.tool_calls_used == state.tool_calls_used + 1
+    assert restored.read_bytes_used > state.read_bytes_used
+
+
+@pytest.mark.parametrize("certainty", ["observed", "supported"])
+@pytest.mark.parametrize("same_run", [True, False])
+def test_definite_causal_claim_requires_distinct_runs(
+    tmp_path: Path,
+    certainty: Literal["observed", "supported"],
+    same_run: bool,
+) -> None:
+    class ExperimentData(Data):
+        def resolve_scope(self, snapshot_id: str, role: str) -> FixedScope:
+            return (
+                super()
+                .resolve_scope(snapshot_id, role)
+                .model_copy(update={"run_id": snapshot_id.split("-", 1)[0]})
+            )
+
+        def read(self, operation: ReadOperation, scopes: list[FixedScope]) -> Evidence:
+            fixed = next(
+                scope
+                for scope in scopes
+                if scope.snapshot_id == operation.path.split("/")[2]
+            )
+            return (
+                super()
+                .read(operation, [fixed])
+                .model_copy(
+                    update={
+                        "evidence_id": fixed.snapshot_id,
+                        "level": EvidenceLevel.DIRECT_EXCERPT,
+                    }
+                )
+            )
+
+    app, _ = service(tmp_path)
+    app.data = ExperimentData()
+    snapshots = ["first-opendb", "first-opensta" if same_run else "second-opensta"]
+    state = app.create("Which constraint changed the path delay?", snapshots)
+    app.apply(
+        state,
+        InvestigationDecision(
+            action="read",
+            reasoning_summary="Retrieve original timing evidence",
+            reads=[
+                ReadOperation(
+                    path=f"/snapshots/{sid}/sources/report/excerpt",
+                    purpose="inspect report",
+                )
+                for sid in snapshots
+            ],
+        ),
+    )
+    decision = InvestigationDecision(
+        action="answer",
+        reasoning_summary="Compare original timing evidence",
+        answer=InvestigationAnswer(
+            summary="The changed clock constraint caused the timing difference.",
+            outcome="answered",
+            claims=[
+                AnswerClaim(
+                    text="The changed clock constraint caused the timing difference.",
+                    kind="causal",
+                    certainty=certainty,
+                    evidence_ids=snapshots,
+                )
+            ],
+        ),
+    )
+    if same_run:
+        with pytest.raises(InvestigationPolicyError, match="distinct experiment runs"):
+            app.apply(state, decision)
+    else:
+        assert app.apply(state, decision).status == InvestigationStatus.ANSWERED
+
+
+def test_failed_supplement_preserves_supported_professional_handoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, _ = service(tmp_path)
+    app.data = Inputs()
+    client = EdaAiClient("http://df")
+    execution = Mock(spec=SnapshotExecutionClient, base_url="http://ef")
+    execution.run.return_value = {"status": "failed"}
+    execution.logs.return_value = {"stderr": "STA failed"}
+    analysis = ToolkitAnalysis(
+        client, execution, ScopedDataReads(client, tmp_path / "evidence")
+    )
+    request = AnalysisRequest(snapshot_id="s", question_to_verify="Check setup again")
+    monkeypatch.setattr(
+        analysis,
+        "submit",
+        Mock(
+            return_value=AnalysisTicket(
+                run_id="run-sta",
+                snapshot_id="failed-supplement",
+                parent_snapshot_id="s",
+                request=request,
+                status="running",
+            )
+        ),
+    )
+    app.analysis = analysis
+    state = app.create("What is setup slack?", ["s"])
+    app.apply(
+        state,
+        InvestigationDecision(
+            action="analyze",
+            reasoning_summary="Try supplemental STA",
+            analysis=request,
+        ),
+    )
+    app.poll(state)
+    failure = state.pending_analyses[0].failure_evidence
+    assert failure is not None and failure.scope.design_id == state.scopes[0].design_id
+    assert failure in state.evidence
+    app.apply(state, setup_read())
+    app.apply(state, setup_answer())
+
+    package = app.export_handoff(
+        state,
+        snapshot_id="s",
+        role="code",
+        objective="Review setup timing",
+        permissions=[],
+    )
+    packet = professional_context(state, package)
+    assert [ref.evidence_id for ref in packet.evidence] == ["ev-page"]
+    assert all(ref.scope.design_id == "gcd" for ref in packet.evidence)
 
 
 @pytest.mark.parametrize("hosted", [False, True])

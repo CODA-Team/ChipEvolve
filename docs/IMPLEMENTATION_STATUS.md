@@ -6,6 +6,18 @@ Current slice: 0.2 SDK → Data Foundation → typed objects/timing/experiment e
 
 Overall state: IN PROGRESS
 
+## Wave 0C
+
+- Completed-answer exports use the remaining read and time budgets after the
+  final model step. Causal comparisons require distinct experiment runs.
+- Supplemental STA failure records retain their source design. Handoff
+  pointers carry cited evidence with a design, run, snapshot and source hash.
+- Seven targeted tests pass against the checkout and the installed wheel. The
+  root `DiagnosisContextRef` loader accepts the final-step CLI export.
+- Ruff, Pyright and all three import contracts pass. The complete pytest run
+  records 193 passes and 47 HTTP fixture errors because the sandbox blocks
+  loopback sockets. Business acceptance is pending.
+
 ## 2026-10-08 independently verified slice
 
 - Public SDK wheel connects exact instance/net/pin identity, WNS/TNS and timing paths.

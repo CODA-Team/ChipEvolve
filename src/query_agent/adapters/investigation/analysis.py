@@ -87,7 +87,9 @@ class ToolkitAnalysis:
             status=result["status"],
         )
 
-    def poll(self, ticket: AnalysisTicket) -> tuple[AnalysisTicket, FixedScope | None]:
+    def poll(
+        self, ticket: AnalysisTicket, parent_scope: FixedScope
+    ) -> tuple[AnalysisTicket, FixedScope | None]:
         run = self.execution.run(ticket.run_id)
         updated = ticket.model_copy(update={"status": run["status"]})
         if run["status"] in ("failed", "timed_out", "cancelled", "lost"):
@@ -105,7 +107,9 @@ class ToolkitAnalysis:
                 level=EvidenceLevel.RUN_RECORD,
                 content=content,
                 scope=EvidenceScope(
-                    snapshot_id=ticket.snapshot_id, run_id=ticket.run_id
+                    snapshot_id=ticket.snapshot_id,
+                    run_id=ticket.run_id,
+                    design_id=parent_scope.design_id,
                 ),
                 locator=EvidenceLocator(
                     uri=self.execution.base_url + "/kernel/runs/" + ticket.run_id

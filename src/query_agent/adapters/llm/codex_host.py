@@ -11,6 +11,7 @@ import subprocess
 import time
 import uuid
 from collections.abc import Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, cast
 
@@ -27,6 +28,53 @@ class HostOutcome(BaseModel):
     model_config = ConfigDict(extra="forbid")
     investigation_id: str
     status: str
+
+
+def _reap_host(process: subprocess.Popen[str]) -> None:
+    try:
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGTERM)
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=3)
+    finally:
+        try:
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+        finally:
+            process.wait()
+            if process.stdin is not None:
+                with suppress(BrokenPipeError):
+                    process.stdin.close()
+
+
+def _read_events(
+    path: Path, *, timed_out: bool
+) -> tuple[dict[str, Any], list[dict[str, Any]], str | None]:
+    usage: dict[str, Any] = {}
+    actions: list[dict[str, Any]] = []
+    model_error: str | None = None
+    for line in path.read_text(
+        encoding="utf-8", errors="replace" if timed_out else "strict"
+    ).splitlines():
+        try:
+            event = cast(dict[str, Any], json.loads(line))
+        except json.JSONDecodeError:
+            if timed_out:
+                break  # Termination can interrupt the final event; keep the raw trace.
+            raise
+        if event.get("type") == "turn.completed":
+            usage = event.get("usage", {})
+            model_error = None
+        elif event.get("type") == "error":
+            model_error = event.get("message") or model_error
+        elif event.get("type") == "turn.failed":
+            model_error = event.get("error", {}).get("message") or model_error
+        if (
+            event.get("type") == "item.completed"
+            and event.get("item", {}).get("type") == "command_execution"
+        ):
+            actions.append(event["item"])
+    return usage, actions, model_error
 
 
 class CodexInvestigationHost:
@@ -59,8 +107,33 @@ class CodexInvestigationHost:
         self, application: InvestigationService, state: InvestigationState
     ) -> InvestigationState:
         initial_active = state.active_seconds
-        application.begin_host_session(state)
         folder = self.trace_root / uuid.uuid4().hex
+        started = time.monotonic()
+        failed = True
+        failure_reason = None
+        application.begin_host_session(state)
+        try:
+            failed, failure_reason = self._run_turn(application, state, folder, started)
+        except BaseException as exc:
+            failure_reason = f"Codex host turn failed: {exc}; trace={folder}"
+            raise
+        finally:
+            finished = application.finish_host_session(
+                state.investigation_id,
+                initial_active_seconds=initial_active,
+                wall_seconds=time.monotonic() - started,
+                failed=failed,
+                failure_reason=failure_reason,
+            )
+        return finished
+
+    def _run_turn(
+        self,
+        application: InvestigationService,
+        state: InvestigationState,
+        folder: Path,
+        started: float,
+    ) -> tuple[bool, str | None]:
         folder.mkdir(parents=True)
         schema = folder / "host-schema.json"
         schema.write_text(json.dumps(strict_schema(HostOutcome.model_json_schema())))
@@ -159,10 +232,14 @@ class CodexInvestigationHost:
             "-",
         ]
         (folder / "invocation.json").write_text(json.dumps(command, indent=2))
-        started = time.monotonic()
+        failed = True
         timed_out = False
+        usage: dict[str, Any] = {}
+        actions: list[dict[str, Any]] = []
+        model_error: str | None = None
+        event_path = folder / "events.jsonl"
         with (
-            (folder / "events.jsonl").open("w") as events,
+            event_path.open("w") as events,
             (folder / "stderr.txt").open("w") as errors,
         ):
             process = subprocess.Popen(
@@ -174,37 +251,25 @@ class CodexInvestigationHost:
                 start_new_session=True,
             )
             try:
-                process.communicate(
-                    prompt,
-                    timeout=max(0.1, state.budget.max_seconds - initial_active - 2),
-                )
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                os.killpg(process.pid, signal.SIGTERM)
                 try:
-                    process.wait(timeout=3)
+                    remaining = state.budget.max_seconds - state.active_seconds
+                    process.communicate(
+                        prompt,
+                        timeout=max(0.1, remaining - (time.monotonic() - started) - 2),
+                    )
                 except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.wait()
-        usage: dict[str, Any] = {}
-        actions: list[dict[str, Any]] = []
-        model_error: str | None = None
-        for line in (folder / "events.jsonl").read_text().splitlines():
-            event = cast(dict[str, Any], json.loads(line))
-            if event.get("type") == "turn.completed":
-                usage = event.get("usage", {})
-                model_error = None
-            elif event.get("type") == "error":
-                model_error = event.get("message") or model_error
-            elif event.get("type") == "turn.failed":
-                model_error = event.get("error", {}).get("message") or model_error
-            if (
-                event.get("type") == "item.completed"
-                and event.get("item", {}).get("type") == "command_execution"
-            ):
-                actions.append(event["item"])
+                    timed_out = True
+                else:
+                    usage, actions, model_error = _read_events(
+                        event_path, timed_out=False
+                    )
+                    failed = process.returncode != 0 or model_error is not None
+            finally:
+                if failed:
+                    _reap_host(process)
+        if timed_out:
+            usage, actions, model_error = _read_events(event_path, timed_out=True)
         elapsed = time.monotonic() - started
-        failed = timed_out or process.returncode != 0 or model_error is not None
         failure_reason = None
         if failed:
             detail = model_error or (
@@ -227,10 +292,4 @@ class CodexInvestigationHost:
             "trace": str(folder),
         }
         (folder / "receipt.json").write_text(json.dumps(receipt, indent=2))
-        return application.finish_host_session(
-            state.investigation_id,
-            initial_active_seconds=initial_active,
-            wall_seconds=elapsed,
-            failed=failed,
-            failure_reason=failure_reason,
-        )
+        return failed, failure_reason

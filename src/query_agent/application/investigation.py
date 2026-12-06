@@ -19,6 +19,7 @@ from query_agent.domain.investigation import (
     InvestigationDecision,
     InvestigationState,
     InvestigationStatus,
+    OperationArgument,
     OperationReceipt,
     ReadOperation,
 )
@@ -422,10 +423,8 @@ If fewer than 30 seconds remain, deliver the supported partial answer and gaps."
         objective: str,
         permissions: list[BufferPermission],
     ) -> HandoffPackage:
-        self._budget(state, reads=1)
-        self.data.set_timeout(min(30, state.budget.max_seconds - state.active_seconds))
-        from query_agent.domain.investigation import OperationArgument, ReadOperation
-
+        self._io_budget(state, tool_calls=1)
+        started = time.monotonic()
         operation = ReadOperation(
             path="/snapshots/" + snapshot_id + "/summary",
             purpose="freeze original input identities for downstream handoff",
@@ -433,11 +432,20 @@ If fewer than 30 seconds remain, deliver the supported partial answer and gaps."
                 OperationArgument(name="fields", value="snapshot.source_artifacts")
             ],
         )
-        evidence = (
-            self._evidence_page(state, operation)
-            if operation.path.startswith("/evidence/")
-            else self.data.read(operation, state.scopes)
-        )
+        try:
+            self.data.set_timeout(min(30, self._remaining(state, started)))
+            state.tool_calls_used += 1
+            evidence = self.data.read(operation, state.scopes)
+            state.read_bytes_used += len(evidence.model_dump_json().encode())
+            if state.read_bytes_used > state.budget.max_read_bytes:
+                raise InvestigationBudgetExceeded(
+                    "handoff source response exceeds remaining read budget"
+                )
+            self._remaining(state, started)
+            state.evidence.append(evidence)
+        finally:
+            state.active_seconds += time.monotonic() - started
+            self._save(state)
         content = evidence.content
         if not isinstance(content, dict):
             raise InvestigationPolicyError(
@@ -451,11 +459,6 @@ If fewer than 30 seconds remain, deliver the supported partial answer and gaps."
             raise InvestigationPolicyError(
                 "handoff needs registered original input sources"
             )
-        state.evidence.append(evidence)
-        state.tool_calls_used += 1
-        state.read_bytes_used += len(evidence.model_dump_json().encode())
-        self._save(state)
-        self._budget(state)
         package = create_handoff(
             state,
             snapshot_id=snapshot_id,
@@ -573,17 +576,20 @@ If fewer than 30 seconds remain, deliver the supported partial answer and gaps."
     def _budget(
         self, state: InvestigationState, *, reads: int = 0, analyses: int = 0
     ) -> None:
+        if state.steps_used >= state.budget.max_steps:
+            raise InvestigationBudgetExceeded("step budget exhausted")
+        if state.analyses_used + analyses > state.budget.max_analyses:
+            raise InvestigationBudgetExceeded("analysis budget exhausted")
+        self._io_budget(state, tool_calls=reads + analyses)
+
+    def _io_budget(self, state: InvestigationState, *, tool_calls: int) -> None:
         if (
             state.external_deadline is not None
             and datetime.now(UTC) >= state.external_deadline
         ):
             raise InvestigationBudgetExceeded("host wall time budget exhausted")
-        if state.steps_used >= state.budget.max_steps:
-            raise InvestigationBudgetExceeded("step budget exhausted")
-        if state.tool_calls_used + reads + analyses > state.budget.max_tool_calls:
+        if state.tool_calls_used + tool_calls > state.budget.max_tool_calls:
             raise InvestigationBudgetExceeded("tool call budget exhausted")
-        if state.analyses_used + analyses > state.budget.max_analyses:
-            raise InvestigationBudgetExceeded("analysis budget exhausted")
         if state.read_bytes_used >= state.budget.max_read_bytes:
             raise InvestigationBudgetExceeded("read budget exhausted")
         if state.active_seconds >= state.budget.max_seconds:
@@ -1037,7 +1043,12 @@ If fewer than 30 seconds remain, deliver the supported partial answer and gaps."
                 continue
             self._budget(state, reads=1)
             state.tool_calls_used += 1
-            updated, scope = self.analysis.poll(ticket)
+            parent_scope = next(
+                scope
+                for scope in state.scopes
+                if scope.snapshot_id == ticket.parent_snapshot_id
+            )
+            updated, scope = self.analysis.poll(ticket, parent_scope)
             state.operations.append(
                 OperationReceipt(
                     operation_id="poll-" + uuid.uuid4().hex,
@@ -1098,9 +1109,9 @@ If fewer than 30 seconds remain, deliver the supported partial answer and gaps."
                     "unavailable or conflicting data cannot support a definite fact"
                 )
             if claim.kind == "causal" and claim.certainty in ("observed", "supported"):
-                if len({ref.scope.snapshot_id for ref in refs}) < 2:
+                if len({ref.scope.run_id for ref in refs if ref.scope.run_id}) < 2:
                     raise InvestigationPolicyError(
-                        "causal comparison needs evidence from both fixed experiments"
+                        "causal comparison needs evidence from distinct experiment runs"
                     )
                 if not any(
                     ref.level is not None and ref.level.value == "direct_excerpt"

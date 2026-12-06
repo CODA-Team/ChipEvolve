@@ -28,7 +28,8 @@ read byte budgets can also be set explicitly for larger investigations. Snapshot
 of one run all have the `subject` role. For a comparison across runs of one design,
 every snapshot of the first run is `baseline` and every other snapshot is `candidate`.
 Regression checks cover multi-view scope assignment and hosted actions reaching
-the persisted step limit.
+the persisted step limit. Observed or supported causal claims need evidence
+from two distinct run IDs and at least one original source excerpt.
 
 An existing host can retrieve the current `act --decision` format without an
 investigation, service connection or model call:
@@ -67,9 +68,11 @@ to the main reasoner. Default adoption requires measured whole-task benefit;
 classification accuracy alone is insufficient.
 
 `export-professional-context` removes exact duplicate claims. Explicit hypotheses
-and possible/unknown claims remain hypotheses; limitation claims remain in the
-limitations with their citations. It preserves original inputs and evidence and
-does not rewrite existing context files.
+and possible/unknown claims remain hypotheses. Limitation claims retain their
+citations. Both exports read fixed inputs within the remaining time, tool-call
+and byte budgets, including after an answer consumes the final model step.
+Exported evidence pointers cover cited, scoped evidence with a source hash.
+Uncited supplemental analysis failures stay in the investigation history.
 
 `export-handoff` freezes input hashes, facts, unconfirmed hypotheses, evidence,
 allowed actions and success criteria. ECO grants come from the operator and are

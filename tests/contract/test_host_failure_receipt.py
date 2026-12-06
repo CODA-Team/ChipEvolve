@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import signal
+import subprocess
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import pytest
 from tests.contract.test_investigation import service
@@ -26,7 +28,7 @@ def test_native_capacity_failure_retains_reason_exit_and_trace(
     )
     app, _ = service(tmp_path / "states")
     state = app.create("why?", ["s"])
-    process = Mock(returncode=1)
+    process = Mock(returncode=1, pid=1234)
 
     def communicate(*args: object, **kwargs: object) -> None:
         events = next((tmp_path / "traces").glob("*/events.jsonl"))
@@ -35,6 +37,7 @@ def test_native_capacity_failure_retains_reason_exit_and_trace(
     process.communicate.side_effect = communicate
     with (
         patch("query_agent.adapters.llm.codex_host.shutil.which", return_value="codex"),
+        patch("query_agent.adapters.llm.codex_host.os.killpg"),
         patch(
             "query_agent.adapters.llm.codex_host.subprocess.Popen", return_value=process
         ) as popen,
@@ -56,6 +59,66 @@ def test_native_capacity_failure_retains_reason_exit_and_trace(
     assert receipt["failure_reason"] == finished.stop_reason
     assert not finished.evidence and finished.steps_used == 0
     assert popen.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "failure", ["launch", "communicate", "invalid_json", "timeout"]
+)
+def test_failed_host_turn_reaps_process_and_releases_saved_session(
+    tmp_path: Path, failure: str
+) -> None:
+    app, _ = service(tmp_path / "states")
+    state = app.create("why?", ["s"])
+    trace_root = tmp_path / "traces"
+    process = Mock(returncode=0, pid=1234)
+
+    def communicate(*args: object, **kwargs: object) -> None:
+        if failure == "communicate":
+            raise OSError("host I/O failed")
+        next(trace_root.glob("*/events.jsonl")).write_text('{"truncated":')
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired("codex", 1)
+
+    process.communicate.side_effect = communicate
+    if failure == "timeout":
+        process.wait.side_effect = [subprocess.TimeoutExpired("codex", 3), -9]
+        process.returncode = -9
+    with (
+        patch("query_agent.adapters.llm.codex_host.shutil.which", return_value="codex"),
+        patch(
+            "query_agent.adapters.llm.codex_host.subprocess.Popen", return_value=process
+        ) as popen,
+        patch("query_agent.adapters.llm.codex_host.os.killpg") as killpg,
+    ):
+        host = CodexInvestigationHost(
+            trace_root=trace_root,
+            program=["python", "-m", "query_agent"],
+            action_options=[],
+            state_root=tmp_path / "states",
+        )
+        if failure == "launch":
+            popen.side_effect = FileNotFoundError("codex disappeared")
+        if failure == "timeout":
+            host.run(app, state)
+            receipt = json.loads(next(trace_root.glob("*/receipt.json")).read_text())
+            assert receipt["timed_out"] and receipt["exit_code"] == -9
+        else:
+            error = json.JSONDecodeError if failure == "invalid_json" else OSError
+            with pytest.raises(error):
+                host.run(app, state)
+
+    if failure == "launch":
+        killpg.assert_not_called()
+    else:
+        assert killpg.call_args_list == [
+            call(process.pid, signal.SIGTERM),
+            call(process.pid, signal.SIGKILL),
+        ]
+        assert process.wait.call_args_list == [call(timeout=3), call()]
+    restored = app.store.load(state.investigation_id)
+    assert restored.external_deadline is None
+    assert restored.status == InvestigationStatus.PAUSED
+    app.begin_host_session(restored)
 
 
 def test_completed_turn_clears_transient_error(tmp_path: Path) -> None:

@@ -55,6 +55,13 @@ def create_handoff(
         for ref in source_artifacts
         if ref.get("category") in INPUT_CATEGORIES
     ]
+    claims = state.confirmed_facts + (state.answer.claims if state.answer else [])
+    cited = {evidence_id for claim in claims for evidence_id in claim.evidence_ids}
+    cited.update(
+        evidence_id
+        for hypothesis in state.hypotheses
+        for evidence_id in hypothesis.supports + hypothesis.counterevidence
+    )
     return HandoffPackage(
         handoff_id="handoff-" + uuid.uuid4().hex,
         investigation_id=state.investigation_id,
@@ -73,6 +80,11 @@ def create_handoff(
                 status=item.status,
             )
             for item in state.evidence
+            if item.evidence_id in cited
+            and item.scope.design_id == scope.design_id
+            and item.scope.run_id is not None
+            and item.scope.snapshot_id is not None
+            and item.provenance.source_hash is not None
         ],
         buffer_permissions=buffer_permissions,
         evaluation_conditions=[
