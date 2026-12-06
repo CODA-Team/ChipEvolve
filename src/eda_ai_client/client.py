@@ -16,11 +16,16 @@ every method here:
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
+import os
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 __all__ = ["EdaAiClient", "EdaAiError", "DEFAULT_DATA_URL"]
@@ -31,9 +36,10 @@ DEFAULT_DATA_URL = "http://127.0.0.1:18924"
 class EdaAiError(RuntimeError):
     """The service rejected a query, or answered with something unusable."""
 
-    def __init__(self, message: str, *, status: int | None = None):
+    def __init__(self, message: str, *, status: int | None = None, payload: Any = None):
         super().__init__(message)
         self.status = status
+        self.payload = payload
 
 
 @dataclass
@@ -42,7 +48,7 @@ class EdaAiClient:
 
     ``data_url`` serves facts (CONTRACT tools 1-12).  ``kernel_url`` is the
     execution foundation, and is only needed for ``list_runs``,
-    ``list_artifacts`` and ``artifact_bytes`` - a caller that only wants design
+    ``list_artifacts``, ``artifact_bytes`` and ``materialize_artifact`` - a caller that only wants design
     facts can leave it unset.
     """
 
@@ -99,28 +105,17 @@ class EdaAiClient:
     def get_native_query(self, run_id: str, *, offset: int = 0,
                          max_bytes: int = 8192, wait_seconds: float = 0) -> dict[str, Any]:
         """Read/wait for a previously submitted query; does not submit work."""
+        wait = float(wait_seconds)
         return self._get(self.data_url, "/native-queries/" + _segment(run_id),
-                         {"offset": offset, "max_bytes": max_bytes, "wait_seconds": wait_seconds})
+                         {"offset": offset, "max_bytes": max_bytes,
+                          "wait_seconds": int(wait) if wait.is_integer() else wait_seconds},
+                         timeout=max(self.timeout, wait + 15.0))
 
     def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         body = json.dumps(payload).encode()
         request = urllib.request.Request(self.data_url + path, data=body,
             headers={"Content-Type": "application/json", "Accept": "application/json"})
-        host = urllib.parse.urlsplit(self.data_url).hostname
-        opener = (urllib.request.build_opener(urllib.request.ProxyHandler({}))
-                  if host in {"localhost", "127.0.0.1", "::1"} else urllib.request.build_opener())
-        try:
-            with opener.open(request, timeout=self.timeout) as response:
-                result = json.load(response)
-        except urllib.error.HTTPError as exc:
-            raise EdaAiError(f"HTTP {exc.code}: {exc.read().decode(errors='replace')[:500]}", status=exc.code) from exc
-        except urllib.error.URLError as exc:
-            raise EdaAiError(f"cannot reach data service: {exc.reason}") from exc
-        except (ValueError, UnicodeError) as exc:
-            raise EdaAiError("service returned invalid JSON") from exc
-        if not isinstance(result, dict):
-            raise EdaAiError("service response must be a JSON object")
-        return result
+        return _json_object(self._request_bytes(request, self.timeout))
 
     # ------------------------------------------------------- tool 1: designs
 
@@ -350,6 +345,52 @@ class EdaAiClient:
                                f"/kernel/runs/{_segment(run_id)}/artifacts/"
                                f"{_segment(artifact_id)}/download")
 
+    def materialize_artifact(self, run_id: str, artifact_id: str, destination: Path | str,
+                             *, chunk_size: int = 256 * 1024) -> dict[str, Any]:
+        """Stream a registered artifact to disk and publish it after verification."""
+        self._require_kernel("materialize_artifact")
+        if type(chunk_size) is not int or chunk_size <= 0:
+            raise ValueError("chunk_size must be a positive integer")
+        # The kernel's chunk endpoint accepts at most 64 KiB per request.
+        request_size = min(chunk_size, 64 * 1024)
+        path = f"/kernel/runs/{_segment(run_id)}/artifacts/{_segment(artifact_id)}/chunk"
+        destination = Path(destination)
+        digest = hashlib.sha256()
+        offset = 0
+        expected = None
+        output = tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".artifact-", delete=False)
+        temporary = Path(output.name)
+        try:
+            with output:
+                while True:
+                    page = self._get(self.kernel_url, path, {"offset": offset, "max_bytes": request_size})
+                    try:
+                        data = base64.b64decode(page["data_base64"], validate=True)
+                        size, sha256, truncated = page["size_bytes"], page["sha256"], page["truncated"]
+                    except (KeyError, TypeError, ValueError) as exc:
+                        raise EdaAiError("service returned an invalid artifact chunk") from exc
+                    if truncated and not data:
+                        raise EdaAiError("artifact download stalled: empty chunk before end of artifact")
+                    metadata = (size, sha256)
+                    if expected is None:
+                        expected = metadata
+                    if metadata != expected:
+                        raise EdaAiError("artifact metadata changed during download")
+                    output.write(data)
+                    digest.update(data)
+                    offset += len(data)
+                    if not truncated:
+                        break
+            measured = digest.hexdigest()
+            if type(size) is not int or offset != size:
+                raise EdaAiError("downloaded artifact failed size verification")
+            if measured != sha256:
+                raise EdaAiError("downloaded artifact failed SHA-256 verification")
+            os.replace(temporary, destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+        return {"path": str(destination), "size_bytes": offset, "sha256": measured}
+
     # ------------------------------------------------------------------ plumbing
 
     def _require_kernel(self, tool: str) -> None:
@@ -359,17 +400,11 @@ class EdaAiClient:
                 "kernel_url to use it")
 
     def _get(self, base: str, path: str,
-             params: dict[str, Any] | None = None) -> dict[str, Any]:
-        try:
-            result = json.loads(self._get_bytes(base, path, params))
-        except (ValueError, UnicodeError) as exc:
-            raise EdaAiError("service returned invalid JSON") from exc
-        if not isinstance(result, dict):
-            raise EdaAiError("service response must be a JSON object")
-        return result
+             params: dict[str, Any] | None = None, *, timeout: float | None = None) -> dict[str, Any]:
+        return _json_object(self._get_bytes(base, path, params, timeout=timeout))
 
     def _get_bytes(self, base: str, path: str,
-                   params: dict[str, Any] | None = None) -> bytes:
+                   params: dict[str, Any] | None = None, *, timeout: float | None = None) -> bytes:
         url = base + path
         if params:
             query = urllib.parse.urlencode({key: value for key, value in params.items()
@@ -377,19 +412,34 @@ class EdaAiClient:
             if query:
                 url = f"{url}?{query}"
         request = urllib.request.Request(url, headers={"Accept": "application/json"})
+        return self._request_bytes(request, self.timeout if timeout is None else timeout)
+
+    @staticmethod
+    def _request_bytes(request: urllib.request.Request, timeout: float) -> bytes:
+        url = request.full_url
+        host = urllib.parse.urlsplit(url).hostname
+        opener = (urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                  if host in {"localhost", "127.0.0.1", "::1"} else urllib.request.build_opener())
         try:
-            host = urllib.parse.urlsplit(url).hostname
-            opener = (urllib.request.build_opener(urllib.request.ProxyHandler({}))
-                      if host in {"localhost", "127.0.0.1", "::1"}
-                      else urllib.request.build_opener())
-            with opener.open(request, timeout=self.timeout) as response:
-                return response.read()
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")[:500]
-            raise EdaAiError(f"HTTP {exc.code} from {url}: {detail}",
-                             status=exc.code) from exc
-        except urllib.error.URLError as exc:
-            raise EdaAiError(f"cannot reach {url}: {exc.reason}") from exc
+            try:
+                with opener.open(request, timeout=timeout) as response:
+                    return response.read()
+            except urllib.error.HTTPError as exc:
+                with exc:
+                    body = exc.read()
+                try:
+                    payload = json.loads(body)
+                except (ValueError, UnicodeError):
+                    payload = None
+                detail = body.decode("utf-8", errors="replace")[:500]
+                raise EdaAiError(f"HTTP {exc.code} from {url}: {detail}",
+                                 status=exc.code, payload=payload) from exc
+            except urllib.error.URLError as exc:
+                if isinstance(exc.reason, TimeoutError):
+                    raise exc.reason from exc
+                raise EdaAiError(f"cannot reach {url}: {exc.reason}") from exc
+        except TimeoutError as exc:
+            raise EdaAiError(f"request timed out for {url}") from exc
 
     def close(self) -> None:  # pragma: no cover - symmetry for context managers
         """No persistent connection is held; provided for ``with`` symmetry."""
@@ -403,3 +453,13 @@ class EdaAiClient:
 
 def _segment(value: str) -> str:
     return urllib.parse.quote(str(value), safe="")
+
+
+def _json_object(body: bytes) -> dict[str, Any]:
+    try:
+        result = json.loads(body)
+    except (ValueError, UnicodeError) as exc:
+        raise EdaAiError("service returned invalid JSON") from exc
+    if not isinstance(result, dict):
+        raise EdaAiError("service response must be a JSON object")
+    return result

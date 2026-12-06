@@ -4,7 +4,7 @@ Breaking changes from 0.1: all Data Foundation SDK methods return the service en
 
 New tools: resolve_scope and get_object_context (15 published tools total). resolve_scope accepts snapshot/design/revision/run/stage and origin=flow|query|all. Zero matches is not_found; multiple matches is partial with candidates and missing=[unique_snapshot]. Selection is never implicit latest. Exact object resolution is at /snapshots/{id}/resolve-object. Metrics at /snapshots/{id}/metrics enforce the owning run in one request.
 
-Data Foundation responds with contract_version=0.2, tool, scope, status, missing, data, evidence, limitations. Missing/ambiguous targets are not substituted. HTTP errors raise EdaAiError with status; business partial/not_found with HTTP 200 pass through unchanged. Consumers must inspect status before using data. SDK requires the 0.2 Data Foundation; services need not import the SDK.
+Data Foundation responds with contract_version=0.2, tool, scope, status, missing, data, evidence, limitations. Missing/ambiguous targets are not substituted. HTTP errors raise `EdaAiError` with the HTTP `status` and the decoded JSON `payload` when present. Business partial/not_found with HTTP 200 pass through unchanged. Consumers must inspect status before using data. SDK requires the 0.2 Data Foundation; services need not import the SDK.
 
 Execution methods list_runs/list_artifacts retain their execution catalog shape; raw artifacts are bytes. HTTP encoding and these documented transport projections belong here. Execution and data are distinct catalogs: a queued execution may have no imported snapshot.
 
@@ -59,9 +59,9 @@ Data Foundation 只回答 **结构化 EDA 事实**。它不诊断、不建议、
 
 **两个已声明的取回限制**（不是"能取回"的反例，而是**取回通道**的限制）：
 
-1. **超过 4 MiB 的 artifact 无法通过 API 下载**：Execution Foundation 的下载接口上限为 4 MiB，
-   ibex 的 `inputs/design.odb`（26.8 MB）等超过上限 → 下载返回 HTTP 413。原始字节仍在 run 工作区里，
-   但**不能通过这个 API 取回**；相应地，那些 evidence 指针**在 API 层面无法兑现**。
+1. **整件下载上限为 4 MiB**。对于更大的 artifact，`materialize_artifact(run_id, artifact_id, destination)`
+   通过 Execution Foundation 的分块接口写入目标路径旁的临时文件。核对 `size_bytes` 和 `sha256` 后，
+   SDK 原子替换目标文件并返回 `path`、`size_bytes` 和 `sha256`。
 2. **模型/调用方不应把"指针存在"当成"事实已验证"**：验证要真的按指针取字节、核对 sha256、再找事实
    （本仓库的 `evidence/B/check_evidence_recoverable.py` 就是这么做的，且**无法验证时返回"无法验证"而不是通过**）。
 
@@ -298,8 +298,7 @@ run 级的 `design_id`/`status` 目前只在 `snapshot`/`run_summary` 里，见 
 
 给一条记录的 evidence，**返回它指的那一小片原始内容**，而不是整份 artifact。
 
-**为什么需要它**：Execution Foundation 的下载接口上限 4 MiB（ibex 的 `dbnetwork_map.json` 10.29 MB、
-`design.odb` 25.54 MB 都取不回），而"为了一个 pin 下载 25 MB"本身也不是对的答案。
+该接口适合查询单条事实的来源，例如从 ibex 的 `dbnetwork_map.json` 中查一个 pin。
 接口在导入时**保留 bundle 里本来就有**的 JSON 成员（`timing_report.json`、`timing_report_hold.json`、
 `dbnetwork_map.json`），于是切片**不需要任何下载**，4 MiB 上限对它不适用。
 
