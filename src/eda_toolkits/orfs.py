@@ -12,16 +12,19 @@ class OrfsToolkit:
         self.client, self.config = client, dict(config)
         self.assets_root = Path(assets_root).resolve()
 
-    def submit_flow(self, design='gcd', platform='nangate45', revision=None):
-        if (platform, design) != ('nangate45', 'gcd'):
-            raise ValueError('this release supports the verified Nangate45/GCD ORFS profile')
+    def submit_flow(self, design='gcd', platform='nangate45', revision=None, *,
+                    design_config=None, threads=8):
+        if type(threads) is not int or not 1 <= threads <= 128:
+            raise ValueError('threads must be 1..128')
+        if design_config is None:
+            design_config = f'designs/{platform}/{design}/config.mk'
         revision = revision or 'flow-' + uuid.uuid4().hex[:12]
         task = {'schema_version':3, 'task_id':revision, 'project_id':'orfs-flow',
                 'design_id':design, 'plugin_id':'openroad-data',
-                'inputs':{**self.config, 'adapter':'orfs_flow', 'threads':8,
-                          'revision_id':revision, 'design_config':f'designs/{platform}/{design}/config.mk'},
+                'inputs':{**self.config, 'adapter':'orfs_flow', 'threads':threads,
+                          'revision_id':revision, 'design_config':design_config},
                 'labels':{'memory_approval':'manual'},
-                'resources':{'cpu_cores':8, 'memory_bytes':24*1024**3, 'processes':256},
+                'resources':{'cpu_cores':threads, 'memory_bytes':24*1024**3, 'processes':256},
                 'timeout_seconds':3600, 'max_attempts':1, 'expected_artifacts':['flow_archive']}
         return self.client.submit(task)
 

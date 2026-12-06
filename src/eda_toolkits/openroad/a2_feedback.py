@@ -6,6 +6,8 @@ import json
 def write_feedback(workspace, receipt):
     stage = receipt['stage']
     observations = receipt['observations']
+    with (workspace / 'extractor.log').open('rb') as source:
+        log_sha256 = hashlib.file_digest(source, 'sha256').hexdigest()
     payload = {
         'metrics': {
             stage + '__timing__setup__tns': observations['tns']['value'],
@@ -17,8 +19,7 @@ def write_feedback(workspace, receipt):
         'parasitic_mode': receipt['parasitic_mode'],
         'profile': receipt['profile'],
         'profile_sha256': receipt['profile_sha256'],
-        'source_log': {'path': 'extractor.log', 'sha256': hashlib.sha256(
-            (workspace / 'extractor.log').read_bytes()).hexdigest()},
+        'source_log': {'path': 'extractor.log', 'sha256': log_sha256},
         'observations': observations,
         'metric_context': {
             'authoritative_source': 'a2_cp0_evaluator',

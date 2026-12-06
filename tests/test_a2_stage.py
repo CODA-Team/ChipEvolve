@@ -3,6 +3,7 @@ import hashlib
 import json
 import stat
 import zipfile
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -51,6 +52,13 @@ $(RESULTS_DIR)/3_place.sdc: $(RESULTS_DIR)/missing_floorplan.sdc
         archive.writestr('flow/results/4_cts.odb', b'stale-downstream-must-be-removed')
         archive.writestr('flow/objects/copyright.txt', b'native-license')
         archive.writestr('flow/combined.log', 'inherited-placement-history\n')
+    read_text = Path.read_text
+
+    def read_small_file_only(path, *args, **kwargs):
+        assert path.name != 'extractor.log'
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'read_text', read_small_file_only)
     result = workspace / 'result.json'
     assert run_stage(result, '2026-10-10T00:00:00Z', workspace, {
         'stage': 'cts', 'threads': 2, 'profile_path': 'profile.json',
@@ -62,7 +70,8 @@ $(RESULTS_DIR)/3_place.sdc: $(RESULTS_DIR)/missing_floorplan.sdc
     assert (workspace / 'candidate.mk').read_bytes() == original_config
     with zipfile.ZipFile(workspace / 'flow-artifacts.zip') as archive:
         assert archive.read('flow/objects/copyright.txt') == b'native-license'
-        assert archive.read('flow/combined.log').startswith(b'inherited-placement-history\n')
+        assert archive.read('flow/combined.log') == (
+            b'inherited-placement-history\n' + (workspace / 'extractor.log').read_bytes())
     receipt = json.loads((workspace / 'extractor_receipt.json').read_text())
     assert receipt['config_sha256'] == hashlib.sha256(original_config).hexdigest()
     if container:

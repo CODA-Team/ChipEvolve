@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from ..eco import _PREVIEW_FLAGS
-from ..environment import require_eda_memory
+from ..environment import memory_bytes_from_gib, require_eda_memory
 from .sta_inputs import library_paths
 
 from .opendb_adapter import prepare as prepare_opendb
@@ -54,19 +54,22 @@ def main() -> int:
     try:
         request = json.loads(Path(args.request).read_text(encoding="utf-8"))
         task = request["task"]
-        os.environ["EDA_TASK_MEMORY_BYTES"] = str(
-            (task.get("resources") or {}).get("memory_bytes") or 16 * 1024**3
-        )
         inputs = task.get("inputs", {})
         mode = inputs.get("adapter", "command")
-        if mode in {"opendb", "openroad", "opensta", "report", "orfs_flow", "a2_stage"}:
+        reservation = (task.get("resources") or {}).get("memory_bytes")
+        if reservation is None and inputs.get("memory_gib") is not None:
+            reservation = memory_bytes_from_gib(inputs["memory_gib"])
+        if reservation is not None:
+            # The native activity lease rechecks the same budget after acquiring the lock.
+            os.environ["EDA_TASK_MEMORY_BYTES"] = str(reservation)
+        if mode == "orfs_flow":
+            from .flow import run_flow
+            return run_flow(result_path, started, workspace, inputs)
+        if mode in {"opendb", "openroad", "opensta", "report", "a2_stage"}:
             require_eda_memory()
         if mode == "a2_stage":
             from .a2_stage import run_stage
             return run_stage(result_path, started, workspace, inputs)
-        elif mode == "orfs_flow":
-            from .flow import run_flow
-            return run_flow(result_path, started, workspace, inputs)
         elif mode == "opendb":
             plans = [prepare_opendb(inputs, workspace)]
         elif mode == "opensta":

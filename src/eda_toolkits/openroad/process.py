@@ -4,8 +4,8 @@ import subprocess
 from ..activity import native_activity
 
 
-def run_logged(command, workspace, *, environment=None, append=False):
-    with native_activity(environment) as active_environment:
+def run_logged(command, workspace, *, environment=None, append=False, memory_gib=None):
+    with native_activity(environment, memory_gib=memory_gib) as active_environment:
         return _run_logged(command, workspace, active_environment, append)
 
 

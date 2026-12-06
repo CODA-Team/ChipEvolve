@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 
 from .a2_checkpoint import clear_downstream, required_checkpoint, restore_checkpoint
@@ -115,8 +116,8 @@ def run_stage(result_path, started, workspace, inputs):
                     failure = {'category': 'a2_stage_output_missing',
                         'message': f'native {stage} did not produce {path.name}', 'retryable': False}
                     break
-    with (flow / 'combined.log').open('a') as log:
-        log.write((workspace / 'extractor.log').read_text())
+    with (workspace / 'extractor.log').open('rb') as source, (flow / 'combined.log').open('ab') as log:
+        shutil.copyfileobj(source, log)
     receipt = {'stage': stage, 'command': command, 'profile': profile,
                'profile_sha256': fingerprint(profile_path), 'returncode': returncode,
                'started_at': started, 'ended_at': now(), 'observations': observations}

@@ -7,8 +7,8 @@ def native_command(inputs, script):
     threads = inputs.get('threads', 2)
     if not isinstance(binary, str) or not binary:
         raise ValueError('inputs.openroad_bin must be a non-empty string')
-    if type(threads) is not int or not 1 <= threads <= 8:
-        raise ValueError('native OpenROAD threads must be 1..8')
+    if type(threads) is not int or not 1 <= threads <= 128:
+        raise ValueError('native OpenROAD threads must be 1..128')
     return [binary, '-threads', str(threads), '-no_init', '-no_splash', '-exit', str(script)]
 
 

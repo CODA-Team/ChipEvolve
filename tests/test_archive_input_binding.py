@@ -84,6 +84,8 @@ def test_low_memory_submission_defers_admission_to_execution_foundation():
 def test_native_thread_limit_cannot_expand_past_server_budget():
     from eda_toolkits.openroad.sta_inputs import native_command
     assert native_command({}, 'test.tcl')[1:3] == ['-threads', '2']
-    for invalid in (0, 9, True, '8'):
+    for allowed in (9, 128):
+        assert native_command({'threads': allowed}, 'test.tcl')[1:3] == ['-threads', str(allowed)]
+    for invalid in (0, 129, True, '8'):
         with pytest.raises(ValueError, match='threads'):
             native_command({'threads': invalid}, 'test.tcl')

@@ -11,7 +11,8 @@ from .process import run_logged
 
 
 def run_flow(result_path, started, workspace, inputs):
-    require_eda_memory()
+    memory_gib = inputs.get('memory_gib')
+    require_eda_memory(memory_gib=memory_gib)
     image = Path(inputs['orfs_image']).resolve()
     runtime = shutil.which(inputs.get('container_runtime', 'apptainer'))
     if not runtime or not image.is_file():
@@ -20,8 +21,8 @@ def run_flow(result_path, started, workspace, inputs):
     if not isinstance(config, str) or Path(config).is_absolute() or '..' in Path(config).parts:
         raise ValueError('design_config must be a relative ORFS configuration path')
     threads = inputs.get('threads', 8)
-    if type(threads) is not int or not 1 <= threads <= 8:
-        raise ValueError('threads must be 1..8')
+    if type(threads) is not int or not 1 <= threads <= 128:
+        raise ValueError('threads must be 1..128')
     variant = inputs['revision_id']
     if not isinstance(variant, str) or not variant.replace('-', '').replace('_', '').isalnum():
         raise ValueError('revision_id must be an alphanumeric ORFS variant')
@@ -48,7 +49,7 @@ def run_flow(result_path, started, workspace, inputs):
             libraries.append('/work/' + path.relative_to(workspace).as_posix())
         command.append('LIB_FILES=' + ' '.join(libraries))
     progress('orfs', 'started')
-    result = subprocess.CompletedProcess(command, run_logged(command, workspace))
+    result = subprocess.CompletedProcess(command, run_logged(command, workspace, memory_gib=memory_gib))
     ended = now()
     (workspace / 'extractor_receipt.json').write_text(json.dumps({
         'command': command, 'started_at': started, 'ended_at': ended,
