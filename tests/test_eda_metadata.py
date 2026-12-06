@@ -33,6 +33,16 @@ def test_time_units_are_normalized_without_assuming_missing_path_units():
     assert 'slack_ns' not in timing_values({'path_id': 'p', 'slack': -.2, 'unit': 'unknown'})
 
 
+def test_timing_point_uses_declared_time_and_load_units():
+    from openroad_app_data_foundation.metadata import timing_values
+
+    fact = {'arrival': 80, 'time_unit': 'ps', 'unit': 'ns', 'load': 4, 'load_unit': 'fF'}
+    result = timing_values(fact, default_time_unit='s')
+    assert result['arrival_ns'] == pytest.approx(0.08)
+    assert result['load_ff'] == 4.0
+    assert 'load_ff' not in timing_values({**fact, 'load_unit': 'unknown'})
+
+
 def test_clock_engineering_units_preserve_native_values_and_ignore_library_display_units():
     from copy import deepcopy
     from openroad_app_data_foundation.metadata import clock_context

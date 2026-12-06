@@ -34,6 +34,11 @@ source_fingerprint 覆盖服务及已安装公共包；外部 producer 的溯源
 
 ## Read and analysis boundaries (0.2.1)
 
+Timing point queries derive nanoseconds and femtofarads from the declared point
+units. Legacy points can use the existing SI defaults. Unknown load units omit
+the derived `load_ff` field. HTTP requests and portable snapshot imports reject
+non-finite JSON numbers. Snapshot storage and HTTP responses enforce finite JSON.
+
 GET and `POST /query` are read-only. `resolve=1`, native pin inventory/geometry,
 analysis setup, native area comparison and instance power no longer execute via GET.
 Use `POST /snapshots/{id}/analyses/{operation}` for these explicit operations;

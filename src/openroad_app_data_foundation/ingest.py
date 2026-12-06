@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from math import isfinite
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,21 @@ FILES = (
 #: RSS.  Reading them in batches is what makes the resident set track the batch
 #: instead of the design, without changing one record that reaches the store.
 BATCH_ROWS = 10000
+
+
+def _reject_nonfinite(constant: str) -> None:
+    raise ValueError(f"non-finite JSON number: {constant}")
+
+
+def _finite_float(token: str) -> float:
+    value = float(token)
+    if not isfinite(value):
+        _reject_nonfinite(token)
+    return value
+
+
+def load_finite_json(document: str | bytes) -> Any:
+    return json.loads(document, parse_constant=_reject_nonfinite, parse_float=_finite_float)
 
 
 class JsonlRows(Sequence):
@@ -54,7 +70,7 @@ class JsonlRows(Sequence):
         for line_number, line in enumerate(self._handle, 1):
             if not line.strip():
                 continue
-            value = json.loads(line)
+            value = load_finite_json(line)
             if not isinstance(value, dict):
                 raise ContractError(f"{self._path.name}:{line_number} "
                                     f"must contain an object")
@@ -240,7 +256,7 @@ def _read_object(path: Path, *, required: bool) -> dict[str, Any]:
         if required:
             raise ContractError(f"required snapshot file is missing: {path.name}")
         return {}
-    value = json.loads(path.read_text(encoding="utf-8"))
+    value = load_finite_json(path.read_text(encoding="utf-8"))
     if not isinstance(value, dict):
         raise ContractError(f"snapshot file must contain an object: {path.name}")
     return value
@@ -253,7 +269,7 @@ def _read_lines(path: Path) -> list[dict[str, Any]]:
     for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip():
             continue
-        value = json.loads(line)
+        value = load_finite_json(line)
         if not isinstance(value, dict):
             raise ContractError(f"{path.name}:{line_number} must contain an object")
         result.append(value)

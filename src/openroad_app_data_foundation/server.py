@@ -18,6 +18,7 @@ from openroad_platform_contracts import ContractError
 from .artifacts import (DEFAULT_NATIVE_ROOT, artifact_manifest, native_files,
                         violations, native_excerpt, run_inventory)
 from .bundle import import_ready_bundles, import_bundle
+from .ingest import load_finite_json
 from .context import net_context, object_context, timing_path_context
 from .catalog import design_catalog, resolve_scope, named_context, snapshot_metrics
 from .metric_queries import compare_metric
@@ -599,13 +600,14 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0 or length > 32 * 1024 * 1024:
             raise ValueError("request body must be a non-empty JSON object")
-        payload = json.loads(self.rfile.read(length))
+        payload = load_finite_json(self.rfile.read(length))
         if not isinstance(payload, dict):
             raise ValueError("request body must be a JSON object")
         return payload
 
     def _send(self, status: int, payload: Any) -> None:
-        body = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode("utf-8")
+        body = json.dumps(payload, ensure_ascii=False, separators=(',', ':'),
+                          allow_nan=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))

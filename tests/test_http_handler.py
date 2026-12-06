@@ -4,6 +4,8 @@ import json
 import threading
 from io import BytesIO
 
+import pytest
+
 from openroad_app_data_foundation.envelope import error_envelope
 from openroad_app_data_foundation.repository import DataStore
 from openroad_app_data_foundation.server import Handler
@@ -14,7 +16,7 @@ def exchange(handler, method, path, body=None):
     headers = f'{method} {path} HTTP/1.1\r\nHost: localhost\r\n'
     payload = b''
     if body is not None:
-        payload = json.dumps(body).encode()
+        payload = body if isinstance(body, bytes) else json.dumps(body).encode()
         headers += f'Content-Type: application/json\r\nContent-Length: {len(payload)}\r\n'
     handler.rfile = BytesIO((headers + '\r\n').encode() + payload)
     handler.wfile = BytesIO()
@@ -35,6 +37,28 @@ def test_unexpected_get_exception_returns_json_envelope(monkeypatch):
     status, payload = exchange(handler, 'GET', path + '?detail=full')
     assert status == 500
     assert payload == error_envelope(path, 'unavailable', 'RuntimeError: unexpected read failure')
+
+
+@pytest.mark.parametrize('token', ['NaN', 'Infinity', '-Infinity', '1e400'])
+def test_post_rejects_nonfinite_json_numbers(tmp_path, token):
+    handler = Handler.__new__(Handler)
+    handler.store = DataStore(tmp_path / 'store.sqlite')
+    handler.request_lock = threading.Lock()
+    try:
+        status, payload = exchange(handler, 'POST', '/snapshots',
+                                   ('{"value": ' + token + '}').encode())
+        assert status == 400
+        assert payload == {'error': f'non-finite JSON number: {token}'}
+    finally:
+        handler.store.close()
+
+
+def test_send_rejects_nonfinite_values_before_writing_response():
+    handler = Handler.__new__(Handler)
+    handler.wfile = BytesIO()
+    with pytest.raises(ValueError):
+        handler._send(200, {'value': float('nan')})
+    assert handler.wfile.getvalue() == b''
 
 
 def test_read_only_post_query_accepts_query_string(tmp_path):

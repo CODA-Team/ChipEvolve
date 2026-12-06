@@ -430,7 +430,8 @@ class DataStore:
             with self.connection:
                 self.connection.execute(
                     "INSERT INTO main.snapshots(snapshot_id, payload) VALUES (?, ?)",
-                    (snapshot_id, json.dumps(snapshot, ensure_ascii=False, sort_keys=True)),
+                    (snapshot_id, json.dumps(snapshot, ensure_ascii=False, sort_keys=True,
+                                             allow_nan=False)),
                 )
                 for record_type in RECORD_TYPES:
                     if record_type == "physical_context" and paired:
@@ -443,7 +444,8 @@ class DataStore:
                 snapshot = {**snapshot, "record_counts": counts}
                 self.connection.execute(
                     "UPDATE main.snapshots SET payload = ? WHERE snapshot_id = ?",
-                    (json.dumps(snapshot, ensure_ascii=False, sort_keys=True), snapshot_id))
+                    (json.dumps(snapshot, ensure_ascii=False, sort_keys=True,
+                                allow_nan=False), snapshot_id))
                 if artifact_id is not None:
                     # Same transaction as the snapshot: either both are visible or
                     # neither is, so a retry after a crash is always well defined.
@@ -533,7 +535,8 @@ class DataStore:
         rows = list(enrich(batch))
         self.connection.executemany(insert, [
             (snapshot_id, record_type, _record_id(record_type, row, ordinal + offset),
-             ordinal + offset, json.dumps(row, ensure_ascii=False, sort_keys=True))
+             ordinal + offset, json.dumps(row, ensure_ascii=False, sort_keys=True,
+                                          allow_nan=False))
             for offset, row in enumerate(rows)
         ])
         return ordinal + len(rows)

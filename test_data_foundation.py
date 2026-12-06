@@ -472,6 +472,35 @@ def test_portable_objects_and_manifest_artifacts_are_indexed(tmp_path: Path) -> 
         store.close()
 
 
+@pytest.mark.parametrize(('member', 'token'), [
+    ('summary.json', 'NaN'), ('artifacts.jsonl', 'Infinity'),
+    ('timing_points.jsonl', '-Infinity'), ('timing_points.jsonl', '1e400'),
+])
+def test_portable_snapshot_rejects_nonfinite_json(tmp_path: Path, member: str, token: str) -> None:
+    (tmp_path / 'manifest.json').write_text(json.dumps(pack()['snapshot']), encoding='utf-8')
+    (tmp_path / member).write_text('{"value": ' + token + '}\n', encoding='utf-8')
+    store = DataStore(tmp_path / 'data.db')
+    try:
+        with pytest.raises(ValueError, match=f'non-finite JSON number: {token}'):
+            store.register(load_snapshot_directory(tmp_path))
+        assert store.snapshots() == []
+    finally:
+        store.close()
+
+
+def test_register_rolls_back_nonfinite_python_records(tmp_path: Path) -> None:
+    value = pack()
+    value['timing_points'][0]['slew'] = math.nan
+    store = DataStore(tmp_path / 'data.db')
+    try:
+        with pytest.raises(ValueError, match='Out of range float values'):
+            store.register(value)
+        assert store.snapshots() == []
+        assert store.register(pack())['record_counts']['timing_points'] == 1
+    finally:
+        store.close()
+
+
 def test_completed_snapshot_artifact_is_imported_once(tmp_path: Path) -> None:
     import zipfile
 

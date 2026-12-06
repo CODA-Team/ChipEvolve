@@ -144,20 +144,21 @@ def placement_geometry(fact, scale, orientation=None):
 def timing_values(fact, *, default_time_unit=None):
     """Normalize declared time units; native point callers may declare SI defaults."""
     result = dict(fact)
+    time_unit = fact.get('time_unit') or fact.get('unit') or default_time_unit
     time_scale = {'s': 1e9, 'ms': 1e6, 'us': 1e3, 'ns': 1, 'ps': 1e-3,
-                  'fs': 1e-6}.get(fact.get('unit') or default_time_unit)
-    fields = [('slack', 'slack_ns', 1e9), ('arrival', 'arrival_ns', 1e9),
-              ('data_arrival_time', 'arrival_ns', 1e9), ('required_time', 'required_ns', 1e9),
-              ('slew', 'slew_ns', 1e9), ('load', 'load_ff', 1e15),
-              ('margin', 'margin_ns', 1e9), ('crpr', 'crpr_ns', 1e9),
-              ('source_clock_edge', 'source_clock_edge_ns', 1e9),
-              ('target_clock_edge', 'target_clock_edge_ns', 1e9), ('period', 'period_ns', 1e9)]
-    for source, target, factor in fields:
+                  'fs': 1e-6}.get(time_unit)
+    load_scale = {'F': 1e15, 'mF': 1e12, 'uF': 1e9, 'nF': 1e6, 'pF': 1e3,
+                  'fF': 1.0, 'aF': 1e-3}.get(fact.get('load_unit', 'F'))
+    fields = [('slack', 'slack_ns'), ('arrival', 'arrival_ns'),
+              ('data_arrival_time', 'arrival_ns'), ('required_time', 'required_ns'),
+              ('slew', 'slew_ns'), ('load', 'load_ff'), ('margin', 'margin_ns'),
+              ('crpr', 'crpr_ns'), ('source_clock_edge', 'source_clock_edge_ns'),
+              ('target_clock_edge', 'target_clock_edge_ns'), ('period', 'period_ns')]
+    for source, target in fields:
+        factor = load_scale if source == 'load' else time_scale
+        if factor is None:
+            continue
         value = fact.get(source)
-        if source != 'load':
-            if time_scale is None:
-                continue
-            factor = time_scale
         if source in fact and value is None:
             # A declared-but-missing observation has the same optional engineering
             # field as a measured row. Preserve null, never manufacture zero.
