@@ -21,33 +21,38 @@ def submit_timing_query(store, client, snapshot_id, query):
 
 
 def timing_query_status(store, client, run_id, wait_seconds=0, *, import_results=True):
+    status, design_id, artifact_ids = timing_query_execution(client, run_id, wait_seconds)
+    for artifact_id in artifact_ids:
+        if import_results and not store.imported(artifact_id):
+            store.register_import(artifact_id, load_run_bundle(client, run_id, artifact_id))
+    status['snapshot_ids'] = timing_query_snapshots(store, design_id, artifact_ids)
+    return status
+
+
+def timing_query_execution(client, run_id, wait_seconds):
     run = wait_query_run(client, run_id, wait_seconds)
     if run["project_id"] != "eda-ai-timing-query":
         raise KeyError("run is not a timing query")
-    snapshots = []
+    design_id, artifact_ids = None, []
     if run["status"] == "succeeded":
-        for artifact in client.artifacts(run_id):
-            if artifact["kind"] != "data_snapshot":
-                continue
-            if import_results and not store.imported(artifact["artifact_id"]):
-                store.register_import(
-                    artifact["artifact_id"],
-                    load_run_bundle(client, run_id, artifact["artifact_id"]),
-                )
-            snapshots = [
-                s["snapshot_id"]
-                for s in store.snapshots(design_id=run["design_id"])
-                if any(
-                    r.get("artifact_id") == artifact["artifact_id"]
-                    for r in s["source_artifacts"]
-                )
-            ]
+        artifact_ids = [artifact['artifact_id'] for artifact in client.artifacts(run_id)
+                        if artifact['kind'] == 'data_snapshot']
+        if artifact_ids:
+            design_id = run['design_id']
     return {
         "run_id": run_id,
         "status": run["status"],
-        "snapshot_ids": snapshots,
+        "snapshot_ids": [],
         "terminal_reason": run.get("terminal_reason"),
-    }
+    }, design_id, artifact_ids
+
+
+def timing_query_snapshots(store, design_id, artifact_ids):
+    if not artifact_ids:
+        return []
+    # The status view reports snapshots attached to the last result artifact.
+    return [s['snapshot_id'] for s in store.snapshots(design_id=design_id)
+            if any(ref.get('artifact_id') == artifact_ids[-1] for ref in s['source_artifacts'])]
 
 
 def wait_query_run(client, run_id, wait_seconds):

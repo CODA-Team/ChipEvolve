@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import sys
-
 import tempfile
 import zipfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -25,17 +26,24 @@ SCRATCH_DIR = os.environ.get("DF_SCRATCH_DIR") or None
 
 def load_run_bundle(client: KernelClient, run_id: str, artifact_id: str) -> dict[str, Any]:
     """Download one registered bundle, verify it through the client, then import it."""
-    with tempfile.TemporaryDirectory(prefix="context-import-", dir=SCRATCH_DIR) as directory:
+    artifacts = client.artifacts(run_id)
+    matches = [item for item in artifacts if item.get("artifact_id") == artifact_id]
+    if len(matches) != 1:
+        raise ContractError(f"bundle artifact not found: {artifact_id}")
+    artifact = _bundle_ref(matches[0], run_id, artifact_id)
+    scratch_root = Path(SCRATCH_DIR or tempfile.gettempdir())
+    _require_scratch_space(scratch_root, artifact["size_bytes"], "download")
+    with tempfile.TemporaryDirectory(prefix="context-import-", dir=scratch_root) as directory:
         archive = Path(directory) / "run.zip"
         client.download_artifact_to(run_id, artifact_id, str(archive))
         with zipfile.ZipFile(archive) as source:
-            _check_members(source, Path(directory))
+            _check_members(source, scratch_root)
             source.extractall(directory)
         for nested in sorted(Path(directory).rglob("*.zip")):
             if nested == archive:
                 continue
             with zipfile.ZipFile(nested) as source:
-                _check_members(source, Path(directory))
+                _check_members(source, scratch_root)
                 target = nested.with_suffix("")
                 target.mkdir(exist_ok=True)
                 source.extractall(target)
@@ -50,15 +58,28 @@ def load_run_bundle(client: KernelClient, run_id: str, artifact_id: str) -> dict
             if labels.get('run_type') != 'analysis' or labels.get('analysis_of_run_id') != subject:
                 raise ContractError('snapshot run_id is neither artifact owner nor declared analysis parent')
         pack['snapshot']['producer_run_id'] = run_id
-        artifact = _bundle_ref(client, run_id, artifact_id)
         refs = list(pack["snapshot"].get("source_artifacts", []))
         known = {item.get("artifact_id") for item in refs if isinstance(item, dict)}
-        for item in (*_run_artifact_refs(client, run_id, excluded={artifact_id}), artifact):
+        for item in (*_run_artifact_refs(artifacts, run_id, excluded={artifact_id}), artifact):
             if item["artifact_id"] not in known:
                 refs.append(item)
                 known.add(item["artifact_id"])
         pack["snapshot"]["source_artifacts"] = refs
         return pack
+
+
+def _authoritative_attempt_ids(run: Mapping[str, Any]) -> set[str] | None:
+    if 'stages' not in run:
+        return None
+    attempt_ids = set()
+    for stage in run['stages']:
+        successful_id = stage.get('successful_attempt_id')
+        if successful_id:
+            attempt_ids.add(successful_id)
+        else:
+            attempt_ids.update(attempt['attempt_id'] for attempt in stage.get('attempts', [])
+                               if attempt.get('status') == 'succeeded')
+    return attempt_ids
 
 
 def import_bundle(store: DataStore, client: KernelClient,
@@ -79,9 +100,15 @@ def import_bundle(store: DataStore, client: KernelClient,
                          if item.get('artifact_id') == artifact_id), None)
         if artifact is None or artifact.get('kind') != 'data_snapshot':
             raise ContractError('specified artifact is not a producer data snapshot')
+        attempt_ids = _authoritative_attempt_ids(run)
+        attempt_id = artifact.get('attempt_id')
+        if attempt_ids and attempt_id is not None and attempt_id not in attempt_ids:
+            raise ContractError('specified artifact does not belong to a succeeded attempt')
         result = store.register_import(artifact_id, load_run_bundle(client, run_id, artifact_id))
     except (ContractError, KernelError, OSError, ValueError, zipfile.BadZipFile) as exc:
-        store.record_import_failure(artifact_id, run_id, f'{type(exc).__name__}: {exc}')
+        receipt = store.import_receipt(artifact_id)
+        if receipt is None or receipt['status'] != 'imported':
+            store.record_import_failure(artifact_id, run_id, f'{type(exc).__name__}: {exc}')
         raise
     return {**result, 'import_receipt': store.import_receipt(artifact_id)}
 
@@ -93,6 +120,7 @@ def import_ready_bundles(store: DataStore, client: KernelClient) -> int:
         page = client.runs(status='succeeded', limit=100, offset=offset)
         for run in page:
             run_id = str(run['run_id'])
+            producer = run if 'stages' in run else None
             for artifact in client.artifacts(run_id):
                 artifact_id = artifact.get('artifact_id')
                 if artifact.get('kind') != 'data_snapshot' or not isinstance(artifact_id, str):
@@ -103,10 +131,16 @@ def import_ready_bundles(store: DataStore, client: KernelClient) -> int:
                 if receipt is not None and receipt['attempts'] >= 3:
                     continue
                 try:
+                    attempt_id = artifact.get('attempt_id')
+                    if attempt_id is not None:
+                        if producer is None:
+                            producer = client.run(run_id)
+                        attempt_ids = _authoritative_attempt_ids(producer)
+                        if attempt_ids and attempt_id not in attempt_ids:
+                            continue
                     import_bundle(store, client, run_id, artifact_id)
-                except ContractError as exc:
-                    print(f'import_ready_bundles: failed {artifact_id} ({exc}); '
-                          'receipt retained for retry', file=sys.stderr)
+                except (ContractError, KernelError, OSError, ValueError, zipfile.BadZipFile) as exc:
+                    print(f'import_ready_bundles: failed {artifact_id} ({exc})', file=sys.stderr)
                     continue
                 imported += 1
         if len(page) < 100:
@@ -127,7 +161,7 @@ MAX_BUNDLE_BYTES = int(os.environ.get("DF_MAX_BUNDLE_BYTES", 64 * 1024**3))
 MAX_MEMBERS = 20000
 MAX_COMPRESSION_RATIO = 500
 #: Refuse to start an extraction that would leave less than this much headroom.
-MIN_FREE_AFTER_BYTES = 1024**3
+MIN_FREE_AFTER_BYTES = 64 * 1024**2
 
 
 def _check_members(source: zipfile.ZipFile, directory: Path) -> None:
@@ -149,22 +183,18 @@ def _check_members(source: zipfile.ZipFile, directory: Path) -> None:
                                 f"{member.file_size // max(member.compress_size, 1)}x")
     if total > MAX_BUNDLE_BYTES:
         raise ContractError(f"bundle expands to {total} bytes, over the limit")
-    # The declared sizes are the only thing known before extracting, and a wrong
-    # declaration fills the disk rather than raising.  Refuse *before* writing:
-    # a bundle that cannot fit with headroom left over is a preflight failure, not
-    # a half-ingested snapshot.
+    _require_scratch_space(directory, total, "extract")
+
+
+def _require_scratch_space(directory: Path, size: int, operation: str) -> None:
     free = shutil.disk_usage(directory).free
-    if total + MIN_FREE_AFTER_BYTES > free:
-        raise ContractError(
-            f"bundle expands to {total} bytes but only {free} bytes are free in "
-            f"{directory}; refusing to start an extraction that cannot finish")
+    if size + MIN_FREE_AFTER_BYTES > free:
+        raise OSError(errno.ENOSPC, f"insufficient scratch space to {operation} bundle: "
+                      f"need {size} bytes plus {MIN_FREE_AFTER_BYTES} bytes of headroom, "
+                      f"have {free} bytes free", directory)
 
 
-def _bundle_ref(client: KernelClient, run_id: str, artifact_id: str) -> dict[str, Any]:
-    matches = [item for item in client.artifacts(run_id) if item.get("artifact_id") == artifact_id]
-    if len(matches) != 1:
-        raise ContractError(f"bundle artifact not found: {artifact_id}")
-    item = matches[0]
+def _bundle_ref(item: Mapping[str, Any], run_id: str, artifact_id: str) -> dict[str, Any]:
     return {
         "schema_version": 3,
         "artifact_id": artifact_id,
@@ -175,11 +205,11 @@ def _bundle_ref(client: KernelClient, run_id: str, artifact_id: str) -> dict[str
         "category": item.get("kind", "bundle"),
         "stage": item.get("stage_key", "run"),
         "format": "zip",
-        "size_bytes": item.get("size_bytes", 0),
+        "size_bytes": item["size_bytes"],
     }
 
 
-def _run_artifact_refs(client: KernelClient, run_id: str,
+def _run_artifact_refs(artifacts: list[dict[str, Any]], run_id: str,
                        *, excluded: set[str]) -> list[dict[str, Any]]:
     """Expose registered run artifacts as individual source references.
 
@@ -190,7 +220,7 @@ def _run_artifact_refs(client: KernelClient, run_id: str,
     bundle or guessing a path.
     """
     result: list[dict[str, Any]] = []
-    for item in client.artifacts(run_id):
+    for item in artifacts:
         artifact_id = item.get("artifact_id")
         if not isinstance(artifact_id, str) or artifact_id in excluded:
             continue

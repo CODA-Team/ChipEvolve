@@ -1,14 +1,15 @@
 """Compact engineering joins over the existing facts, with complete aggregations."""
-from collections import Counter
+from collections import Counter, defaultdict
 from urllib.parse import urlencode
 
 from .identity import snapshot_identity
 from .queries import _limit, _offset, _page, list_timing_paths, timing_path
-from .discovery import BATCH_ID_LIMIT, object_filter, list_objects, query_boolean
+from .discovery import object_filter, list_objects, query_boolean
 from .metadata import placement_geometry, timing_values
 from .timing_facts import timing_fact_snapshot, fact_source
 from .pin_summary import pin_type_summary
 from .path_increments import data_path_increments
+from .repository import RECORD_ID_BATCH_SIZE
 
 
 def _entity(store, snapshot_id, identifier, kind):
@@ -181,17 +182,28 @@ def compare_inventory(store, left_id, right_id, query, root, client=None):
     if include_area == '1' and client is None:
         raise ValueError('native area comparison requires an execution service')
     metric_names = tuple(query.get('metrics', '').split(',')) if query.get('metrics') else ()
-    sides = []
-    for sid in (left_id, right_id):
+    sides, missing = [], []
+    for label, sid in zip(('from', 'to'), (left_id, right_id)):
         snapshot = store.snapshot(sid)
-        instances = object_statistics(store, sid, {'kind': 'instance', 'group_by': 'kind'})
-        nets = object_statistics(store, sid, {'kind': 'net', 'group_by': 'signal_type'})
-        groups = {row['value']: row['count'] for row in nets['groups']}
-        side = {'snapshot': snapshot_identity(snapshot), 'instance_count': instances['object_count'],
-                'net_count': nets['object_count'], 'signal_net_count': groups.get('SIGNAL', 0),
-                'count_basis': 'complete native object inventory; instances include fillers; SIGNAL excludes CLOCK/POWER/GROUND',
+        side = {'snapshot': snapshot_identity(snapshot),
                 'evidence': [ref for ref in snapshot.get('source_artifacts', [])
                              if ref.get('category') == 'raw_design_database']}
+        instances = object_statistics(store, sid, {'kind': 'instance', 'group_by': 'kind'})
+        nets = object_statistics(store, sid, {'kind': 'net', 'group_by': 'signal_type'})
+        instance_count, net_count = instances['object_count'], nets['object_count']
+        summary, coverage = snapshot.get('run_summary', {}), snapshot.get('coverage', {})
+        declared = summary.get('instance_count'), summary.get('net_count')
+        counts = instance_count, net_count
+        empty_inventory = declared == (0, 0) and coverage.get('instances') == coverage.get('nets') == 'parsed'
+        counts_match = all(native is None or native == indexed for native, indexed in zip(declared, counts))
+        coverage_complete = all(coverage.get(kind, 'parsed') == 'parsed' for kind in ('instances', 'nets'))
+        if coverage_complete and counts_match and (any(counts) or empty_inventory):
+            groups = {row['value']: row['count'] for row in nets['groups']}
+            side.update(instance_count=instance_count, net_count=net_count,
+                        signal_net_count=groups.get('SIGNAL', 0),
+                        count_basis='complete native object inventory; instances include fillers; SIGNAL excludes CLOCK/POWER/GROUND')
+        else:
+            missing.append(label + '.entity_inventory')
         if metric_names:
             inventory = run_inventory(store, sid, root, stage=snapshot['stage'], metric_names=metric_names)
             side['original_metric_reports'] = [{'source': report['relative_path'],
@@ -202,17 +214,25 @@ def compare_inventory(store, left_id, right_id, query, root, client=None):
             side['native_area'] = design_area(store, client, sid, root)
         sides.append(side)
     result = {'from': sides[0], 'to': sides[1],
-            'deltas': {key: sides[1][key] - sides[0][key] for key in
-                       ('instance_count', 'net_count', 'signal_net_count')},
+            'deltas': {},
             'metric_basis': 'original reports retain substage/source identity; no earlier report is silently relabeled as final',
             'evidence': sides[0]['evidence'] + sides[1]['evidence']}
+    if missing:
+        result.update(resolution_status='partial', missing_fields=missing,
+                      limitations=[{'field': field, 'status': 'unavailable',
+                                    'reason': 'snapshot lacks complete indexed instance and net inventory'}
+                                   for field in missing])
+    else:
+        result['deltas'].update({key: sides[1][key] - sides[0][key] for key in
+                                ('instance_count', 'net_count', 'signal_net_count')})
     if include_area == '1':
         if all(side['native_area']['status'] == 'succeeded' for side in sides):
             result['deltas']['native_area_um2'] = sides[1]['native_area']['value'] - sides[0]['native_area']['value']
         else:
             result['availability'] = {'native_area_delta': {'status': 'unavailable',
                 'reason': 'one or both actual native area queries did not succeed; inspect their reports'}}
-    if query_boolean(query, 'include_instance_changes') if 'include_instance_changes' in query else False:
+    include_changes = 'include_instance_changes' in query and query_boolean(query, 'include_instance_changes')
+    if include_changes and not missing:
         from .instance_changes import instance_changes
         result['instance_changes'] = instance_changes(store, left_id, right_id, query)
     return result
@@ -447,20 +467,24 @@ def routing_totals(store, snapshot_id):
                          if r.get('category') == 'raw_design_database']}
 
 
-def _path_instance_classification(store, snapshot_id, ids, incomplete):
-    counts, matched = Counter(), 0
-    for offset in range(0, len(ids), BATCH_ID_LIMIT):
-        statistics = object_statistics(store, snapshot_id, {'kind': 'instance',
-            'ids': ','.join(ids[offset:offset+BATCH_ID_LIMIT]), 'group_by': 'is_macro', 'limit': '10000'})
-        counts.update({row['value']: row['count'] for row in statistics['groups']})
-        matched += statistics['object_count']
-    missing = len(ids) - matched
-    unknown = sum(count for value, count in counts.items() if value not in (0, 1))
+def _path_instance_classification(entities, ids, incomplete):
+    classified = Counter()
+    missing, unknown = 0, 0
+    for oid in ids:
+        entity = entities.get(oid)
+        if entity is None or entity['kind'] != 'instance':
+            missing += 1
+            continue
+        is_macro = (entity.get('attributes') or {}).get('is_macro')
+        if is_macro in (0, 1):
+            classified[is_macro] += 1
+        else:
+            unknown += 1
     complete = not (incomplete or missing or unknown)
-    return {'macro_count': counts.get(1, 0) if complete else None,
-            'standard_cell_count': counts.get(0, 0) if complete else None,
+    return {'macro_count': classified[1] if complete else None,
+            'standard_cell_count': classified[0] if complete else None,
             'instance_classification_coverage': {'status': 'complete' if complete else 'partial',
-                'classified_instance_count': counts.get(0, 0) + counts.get(1, 0),
+                'classified_instance_count': sum(classified.values()),
                 'unclassified_instance_count': unknown, 'missing_instance_count': missing}}
 
 
@@ -474,18 +498,36 @@ def path_engineering_detail(store, snapshot_id, detail, query):
     """Join the points of one explicitly selected report to its original objects."""
     snapshot = store.snapshot(snapshot_id)
     facts = timing_fact_snapshot(store, snapshot)
-    facts_id = facts['snapshot_id']
-    path = detail['timing_path']
     points = [p for p in detail['timing_points'] if p.get('path_section') == 'source_path']
+    entities, physical_rows = _path_objects(store, facts['snapshot_id'], points)
+    return _path_engineering(store, snapshot, facts, detail['timing_path'], points,
+                             query, entities, physical_rows)
+
+
+def _path_objects(store, facts_id, points):
+    instance_ids, net_ids = set(), set()
+    for point in points:
+        if point.get('instance_id'):
+            instance_ids.add(point['instance_id'])
+        if point.get('net_id'):
+            net_ids.add(point['net_id'])
+    entities = {row['object_id']: row for row in store.entities_by_ids(facts_id, [*instance_ids, *net_ids])}
+    physical_rows = {row['object_id']: row for row in store.physical_by_ids(facts_id, list(instance_ids))}
+    return entities, physical_rows
+
+
+def _path_engineering(store, snapshot, facts, path, points, query, entities, physical_rows):
+    snapshot_id, facts_id = snapshot['snapshot_id'], facts['snapshot_id']
     ids = list(dict.fromkeys(p['instance_id'] for p in points if p.get('instance_id')))
     instances, unmapped = [], []
-    entities = {row['object_id']: row for row in store.entities_by_ids(facts_id, ids)}
     for oid in ids:
         entity = entities.get(oid)
         if entity is None:
             unmapped.append(oid)
             continue
-        physical = store.physical(facts_id, oid, routing_limit=1)
+        if oid not in physical_rows:
+            raise KeyError(f'physical context not found: {oid}')
+        physical = physical_rows[oid]
         attr = entity.get('attributes') or {}
         instances.append({'object_id': oid, 'name': entity['name'], 'master': attr.get('master'),
                           'is_macro': attr.get('is_macro'), 'bbox': physical.get('bbox'),
@@ -493,7 +535,10 @@ def path_engineering_detail(store, snapshot_id, detail, query):
                                         'orientation': attr.get('orientation')}})
     net_ids = list(dict.fromkeys(p['net_id'] for p in points if p.get('net_id')))
     nets = []
-    for entity in store.entities_by_ids(facts_id, net_ids):
+    for oid in net_ids:
+        entity = entities.get(oid)
+        if entity is None:
+            continue
         attr = entity.get('attributes') or {}
         nets.append({'net_id': entity['object_id'], 'name': entity['name'],
                      'fanout': attr.get('fanout'), 'driver_count': attr.get('driver_count'),
@@ -501,7 +546,10 @@ def path_engineering_detail(store, snapshot_id, detail, query):
     found_nets = {n['net_id'] for n in nets}
     if query.get('signal_type'):
         nets = [n for n in nets if n['signal_type'] == query['signal_type']]
-    nets.sort(key=lambda n: (-(n['fanout'] if n['fanout'] is not None else -1), n['name']))
+    # Ties keep the order of records in the prior per-path ID batches.
+    net_batch = {oid: index // RECORD_ID_BATCH_SIZE for index, oid in enumerate(net_ids)}
+    nets.sort(key=lambda n: (-(n['fanout'] if n['fanout'] is not None else -1),
+                            n['name'], net_batch[n['net_id']], n['net_id']))
     unresolved_points = [p.get('point_id') or p.get('pin_name') for p in points
                          if p.get('mapping_status') == 'unmapped'
                          or (p.get('net_name') and not p.get('net_id'))
@@ -512,7 +560,6 @@ def path_engineering_detail(store, snapshot_id, detail, query):
                        ('point_id', 'path_id', 'pin_id', 'pin_name', 'instance_id', 'instance_name', 'cell_name', 'net_id', 'net_name', 'slew', 'load', 'arrival')}, default_time_unit='s')
                       for p in points]
     masters = Counter(item['master'] for item in instances)
-    snapshot = store.snapshot(snapshot_id)
     result = {'snapshot_id': snapshot_id, 'snapshot': snapshot_identity(snapshot),
               'path': timing_values({key: path.get(key) for key in
                        ('path_id', 'startpoint', 'endpoint', 'check', 'group', 'slack',
@@ -542,7 +589,7 @@ def path_engineering_detail(store, snapshot_id, detail, query):
     scale = facts.get('run_summary', {}).get('dbu_per_micron')
     result['instance_bbox_union_um'] = placement_geometry(
         {'bbox': result['instance_bbox_union']}, scale)['bbox_um'] if scale else None
-    result.update(_path_instance_classification(store, facts_id, ids, incomplete))
+    result.update(_path_instance_classification(entities, ids, incomplete))
     if incomplete:
         result['availability'] = {'complete_association_aggregates': {'status': 'unavailable',
             'reason': 'some point/object associations are missing; resolved-subset counts and rankings are not full-domain results',
@@ -590,17 +637,34 @@ def timing_overview(store, snapshot_id, query):
                 'reason': 'some selected checks have unresolved associations; inspect each check coverage'}}
         return result
     options = {**{key: value for key, value in query.items() if key not in ('fields', 'include_physical', 'tie_rule')},
-               'sort': 'slack', 'order': 'worst', 'offset': '0'}
+               'sort': 'slack', 'order': 'worst', 'offset': '0',
+               'detail': 'full' if query.get('detail', 'summary') == 'summary' else query['detail']}
     rows = list_timing_paths(store, snapshot_id, options)
-    facts = timing_fact_snapshot(store, store.snapshot(snapshot_id))
+    snapshot = store.snapshot(snapshot_id)
+    facts = timing_fact_snapshot(store, snapshot)
     facts_id = facts['snapshot_id']
+    path_ids = [path['path_id'] for path in rows['timing_paths']]
+    points_by_path = defaultdict(list)
+    for start in range(0, len(path_ids), RECORD_ID_BATCH_SIZE):
+        chunk = path_ids[start:start + RECORD_ID_BATCH_SIZE]
+        marks = ','.join('?' for _ in chunk)
+        for point in store.filtered(snapshot_id, 'timing_points',
+                where=f"json_extract(payload, '$.path_id') IN ({marks}) "
+                      "AND json_extract(payload, '$.path_section') = 'source_path'",
+                params=chunk):
+            points_by_path[point['path_id']].append(timing_values(point, default_time_unit='s'))
+    entities, physical_rows = _path_objects(store, facts_id,
+        (point for points in points_by_path.values() for point in points))
+    detail_query = {'limit': '10000', 'tie_rule': query.get('tie_rule', 'name_desc'),
+                    'signal_type': query.get('signal_type')}
     instance_paths, master_occurrences, net_ids = Counter(), Counter(), set()
     paths, data_points, extrema_sources, incomplete_paths = [], [], {}, []
     path_details, instance_details = [], {}
     for path in rows['timing_paths']:
-        detail = path_engineering(store, snapshot_id, path['path_id'],
-                                  {'limit': '10000', 'tie_rule': query.get('tie_rule', 'name_desc'), **({'signal_type': query['signal_type']} if query.get('signal_type') else {})})
-        path_details.append(detail)
+        points = sorted(points_by_path[path['path_id']], key=lambda point: point.get('ordinal', 0))
+        detail = _path_engineering(store, snapshot, facts, path, points, detail_query, entities, physical_rows)
+        if query.get('include_path_details') == '1':
+            path_details.append(detail)
         instance_details.update((item['object_id'], item) for item in detail['instances'])
         instance_paths.update(item['name'] for item in detail['instances'])
         master_occurrences.update(detail['master_counts'])
@@ -614,7 +678,8 @@ def timing_overview(store, snapshot_id, query):
             incomplete_paths.append(path['path_id'])
         paths.append(detail['path'])
     nets = []
-    for item in store.entities_by_ids(facts_id, sorted(net_ids)):
+    for net_id in sorted(net_ids):
+        item = entities[net_id]
         attr = item.get('attributes') or {}
         if query.get('signal_type') and attr.get('signal_type') != query['signal_type']:
             continue
@@ -655,7 +720,7 @@ def timing_overview(store, snapshot_id, query):
                                      'incomplete_path_ids': incomplete_paths}}
     if query.get('include_path_details') == '1':
         result['path_details'] = path_details
-    result.update(_path_instance_classification(store, facts_id, list(instance_details), bool(incomplete_paths)))
+    result.update(_path_instance_classification(entities, instance_details, bool(incomplete_paths)))
     if query.get('include_physical') == '1':
         result['instances'] = sorted(instance_details.values(), key=lambda item: item['name'])
         result['instance_bbox_union'] = _bbox_union([item['bbox'] for item in instance_details.values() if item['bbox']])

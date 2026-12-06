@@ -13,6 +13,7 @@ import sqlite3
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import closing
 from functools import partial
 from pathlib import Path
 from typing import Any, TypeVar
@@ -42,6 +43,7 @@ from .evidence import materialize
 #: per-statement overhead disappears, small enough that a 189k-instance
 #: routing stage never holds its whole serialised form in memory.
 IMPORT_BATCH_ROWS = 20000
+RECORD_ID_BATCH_SIZE = 250
 
 
 #: How many neighbours one net context expands.  Power nets in a large design have
@@ -612,7 +614,8 @@ class DataStore:
                 " VALUES (?,?,'failed',1,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
                 " ON CONFLICT(artifact_id) DO UPDATE SET status='failed',"
                 " attempts=artifact_import_receipts.attempts+1,error=excluded.error,"
-                " updated_at=excluded.updated_at",
+                " updated_at=excluded.updated_at"
+                " WHERE artifact_import_receipts.status <> 'imported'",
                 (artifact_id, run_id, error))
 
     def register_import(self, artifact_id: str, pack: Mapping[str, Any]) -> dict[str, Any]:
@@ -649,7 +652,7 @@ class DataStore:
             raise KeyError(f"snapshot not found: {snapshot_id}")
         return json.loads(row["payload"])
 
-    def manifest_fingerprint(self) -> dict[str, Any]:
+    def manifest_fingerprint(self, snapshots: Iterable[dict[str, Any]] | None = None) -> dict[str, Any]:
         """A hash over what this store contains, independent of how it is stored.
 
         The file's sha256 pins exactly which bytes a run read, but it moves when
@@ -660,7 +663,7 @@ class DataStore:
         they answer different questions.
         """
         entries = []
-        for snapshot in self.snapshots():
+        for snapshot in self.snapshots() if snapshots is None else snapshots:
             artifacts = sorted(
                 (str(a.get("logical_path")), str(a.get("sha256")), str(a.get("artifact_id")))
                 for a in (snapshot.get("source_artifacts") or [])
@@ -696,13 +699,23 @@ class DataStore:
         """
         path = Path(self.path)
         stat = path.stat() if path.exists() else None
+        # Read only catalog rows on independent connections so a health request
+        # sees committed facts even during an import or when all pool slots are busy.
+        if stat is not None:
+            snapshots = []
+            for source in (path, *map(Path, self.archives)):
+                with closing(sqlite3.connect(source.resolve().as_uri() + '?mode=ro', uri=True)) as reader:
+                    snapshots.extend(json.loads(row[0]) for row in reader.execute('SELECT payload FROM snapshots'))
+            fingerprint = self.manifest_fingerprint(snapshots)
+        else:
+            fingerprint = self.manifest_fingerprint()
         return {
-            "path": str(path.resolve()) if path.exists() else str(path),
+            "path": str(path.resolve()) if stat else str(path),
             "bytes": stat.st_size if stat else None,
             "mtime_ns": stat.st_mtime_ns if stat else None,
             "read_only": self.read_only,
             "archives": [{'path': path, 'read_only': True} for path in self.archives],
-            **self.manifest_fingerprint(),
+            **fingerprint,
         }
 
     def run_summary(self, snapshot_id: str) -> dict[str, Any]:
@@ -798,7 +811,7 @@ class DataStore:
             related_ids = related_ids[:CONNECTED_ENTITY_LIMIT]
         connected = self.entities_by_ids(snapshot_id, related_ids)
         result["connected_entities"] = connected
-        result["physical_context"] = self._physical_for_ids(
+        result["physical_context"] = self.physical_by_ids(
             snapshot_id, [net_id, *[item["object_id"] for item in connected]])
         return result
 
@@ -998,9 +1011,8 @@ class DataStore:
         if not ids:
             return []
         result: list[dict[str, Any]] = []
-        # ponytail: chunk at 250 IDs to stay far below SQLite's variable limit.
-        for start in range(0, len(ids), 250):
-            chunk = ids[start:start + 250]
+        for start in range(0, len(ids), RECORD_ID_BATCH_SIZE):
+            chunk = ids[start:start + RECORD_ID_BATCH_SIZE]
             marks = ", ".join("?" for _ in chunk)
             result.extend(self.filtered(snapshot_id, "entities",
                                         where=f"record_id IN ({marks})",
@@ -1023,8 +1035,8 @@ class DataStore:
         # ponytail: chunk at 250 IDs to stay far below SQLite's variable limit.
         # A relation whose two ends land in different chunks would otherwise be
         # returned twice, so de-duplicate by relation_id.
-        for start in range(0, len(ids), 250):
-            chunk = ids[start:start + 250]
+        for start in range(0, len(ids), RECORD_ID_BATCH_SIZE):
+            chunk = ids[start:start + RECORD_ID_BATCH_SIZE]
             marks = ", ".join("?" for _ in chunk)
             # Two index searches rather than one OR, for two measured reasons:
             #
@@ -1177,8 +1189,8 @@ class DataStore:
                 ids.append(str(relation.get("subject_id")))
         return list(dict.fromkeys(ids))
 
-    def _physical_for_ids(self, snapshot_id: str,
-                          object_ids: list[str]) -> list[dict[str, Any]]:
+    def physical_by_ids(self, snapshot_id: str,
+                        object_ids: Sequence[str]) -> list[dict[str, Any]]:
         """Physical rows for many objects, in batches rather than one query each.
 
         A net context asks for the physical row of every neighbour.  Issued one at

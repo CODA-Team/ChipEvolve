@@ -9,10 +9,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from openroad_platform_contracts import ContractError
 from openroad_app_data_foundation.bundle import import_bundle, import_ready_bundles
 from openroad_app_data_foundation.repository import DataStore
 from openroad_app_data_foundation.server import Handler, ThreadingHTTPServer
+from openroad_platform_client import KernelError
+from openroad_platform_contracts import ContractError
 
 
 class ProducerClient:
@@ -119,6 +120,90 @@ def test_automatic_retry_is_bounded_but_explicit_retry_still_works(tmp_path):
         client.fail = False
         result = import_bundle(store, client, 'run-0', 'artifact-0')
         assert result['import_receipt']['attempts'] == 4
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize('explicit_id', [True, False], ids=['stage-id', 'attempt-status'])
+def test_retry_import_uses_only_the_successful_attempt(tmp_path, monkeypatch, explicit_id):
+    client = ProducerClient(tmp_path)
+    stage = {'attempts': [{'attempt_id': 'attempt-1', 'status': 'failed'},
+                          {'attempt_id': 'attempt-2', 'status': 'succeeded'}]}
+    if explicit_id:
+        stage['successful_attempt_id'] = 'attempt-2'
+    artifact = client.artifacts('run-0')[0]
+    failed = {**artifact, 'attempt_id': 'attempt-1'}
+    succeeded = {**artifact, 'artifact_id': 'artifact-retry', 'attempt_id': 'attempt-2'}
+    monkeypatch.setattr(client, 'run', lambda run_id: {'status': 'succeeded', 'stages': [stage]})
+    monkeypatch.setattr(client, 'artifacts', lambda run_id: [failed, succeeded])
+    store = DataStore(tmp_path / 'facts.sqlite')
+    try:
+        assert import_ready_bundles(store, client) == 1
+        assert store.import_receipt('artifact-0') is None
+        assert store.import_receipt('artifact-retry')['snapshot_id'] == 'snap-0'
+        with pytest.raises(ContractError, match='does not belong to a succeeded attempt'):
+            import_bundle(store, client, 'run-0', 'artifact-0')
+        assert client.downloads == 1
+        assert len(store.snapshots()) == 1
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize('commit_during', ['download', 'failure-write'])
+def test_concurrent_duplicate_failure_preserves_imported_receipt(tmp_path, monkeypatch,
+                                                                commit_during):
+    client = ProducerClient(tmp_path)
+    failed_client = ProducerClient(tmp_path)
+    db = tmp_path / 'facts.sqlite'
+    store = DataStore(db)
+    failed_store = DataStore(db)
+    waiting, committed = threading.Event(), threading.Event()
+    record_failure = failed_store.record_import_failure
+
+    def wait_for_commit():
+        waiting.set()
+        assert committed.wait(5)
+
+    def fail_download(*args):
+        if commit_during == 'download':
+            wait_for_commit()
+        raise KernelError('duplicate download failed')
+
+    def record_after_concurrent_import(*args):
+        assert commit_during == 'failure-write'
+        wait_for_commit()
+        record_failure(*args)
+
+    monkeypatch.setattr(failed_client, 'download_artifact_to', fail_download)
+    monkeypatch.setattr(failed_store, 'record_import_failure', record_after_concurrent_import)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(import_bundle, failed_store, failed_client, 'run-0', 'artifact-0')
+            try:
+                assert waiting.wait(5)
+                result = import_bundle(store, client, 'run-0', 'artifact-0')
+            finally:
+                committed.set()
+            with pytest.raises(KernelError, match='duplicate download failed'):
+                pending.result(timeout=5)
+        assert failed_store.import_receipt('artifact-0') == result['import_receipt']
+        assert len(store.snapshots()) == 1
+    finally:
+        failed_store.close()
+        store.close()
+
+
+def test_corrupt_bundle_does_not_block_later_imports(tmp_path, capsys):
+    client = ProducerClient(tmp_path, count=2)
+    (tmp_path / '0.zip').write_bytes(b'invalid ZIP bytes')
+    store = DataStore(tmp_path / 'facts.sqlite')
+    try:
+        assert import_ready_bundles(store, client) == 1
+        receipt = store.import_receipt('artifact-0')
+        assert receipt['status'] == 'failed'
+        assert receipt['error'].startswith('BadZipFile:')
+        assert 'import_ready_bundles: failed artifact-0' in capsys.readouterr().err
+        assert store.import_receipt('artifact-1')['status'] == 'imported'
     finally:
         store.close()
 

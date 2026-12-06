@@ -64,7 +64,8 @@ def test_health_reads_committed_identity_during_open_writer_transaction(
 
     try:
         assert writer_started.wait(2)
-        during = health()
+        with pool.connection():
+            during = health()
         assert not release_writer.is_set()
         assert during["status"] == "ok"
         assert during["database"]["snapshots"] == 1

@@ -32,9 +32,7 @@ def store(tmp_path):
     db.close()
 
 
-def test_complete_path_and_union_counts_ignore_pin_duplication_clocks_and_paging(store, monkeypatch):
-    from openroad_app_data_foundation import engineering
-    monkeypatch.setattr(engineering, 'BATCH_ID_LIMIT', 1)
+def test_complete_path_and_union_counts_ignore_pin_duplication_clocks_and_paging(store):
     path = path_engineering(store, 's', 'p', {'limit': '1'})
     overview = timing_overview(store, 's', {'check': 'setup', 'limit': '2', 'net_limit': '1'})
     assert path['instances_page']['truncated'] and len(path['instances']) == 1

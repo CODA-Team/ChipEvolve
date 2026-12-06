@@ -14,6 +14,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Design Data Foundation")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8860)
+    parser.add_argument("--cors-origin", action="append", default=[],
+                        help="allow this exact browser origin; repeat for multiple origins (default: disabled)")
     parser.add_argument("--db", default="data-foundation.db")
     parser.add_argument("--archive-db", action="append", default=[],
                         help="explicit historical DB exposed read-only; writes stay in --db")
@@ -35,7 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         serve(host=args.host, port=args.port, store=store, kernel_url=args.kernel_url,
               kernel_token=args.kernel_token, archive_kernel_url=args.archive_kernel_url, auto_import=not args.no_auto_import,
-              native_root=args.native_root)
+              native_root=args.native_root, cors_origins=tuple(args.cors_origin))
     finally:
         store.close()
     return 0

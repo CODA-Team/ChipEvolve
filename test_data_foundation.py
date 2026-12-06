@@ -547,6 +547,10 @@ def test_bundle_rejects_unrelated_subject_run(tmp_path: Path, labels: dict) -> N
         output.writestr('manifest.json', json.dumps(pack()['snapshot']))
 
     class Client:
+        def artifacts(self, run_id):
+            return [{'artifact_id': 'bundle-1', 'size_bytes': archive.stat().st_size,
+                     'sha256': 'a' * 64}]
+
         def download_artifact_to(self, run_id, artifact_id, destination):
             Path(destination).write_bytes(archive.read_bytes())
 

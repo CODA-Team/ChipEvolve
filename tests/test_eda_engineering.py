@@ -1,6 +1,5 @@
 """Engineering regressions: positive slack, clock exclusion and original-source access."""
 import json
-from pathlib import Path
 
 import pytest
 from openroad_app_data_foundation.constraints import constraint_context
@@ -485,6 +484,72 @@ def test_inventory_comparison_keeps_native_counts_and_original_substage_values_s
         assert result['from']['original_metric_reports'][0]['metric_values'][0]['value'] == 85
         assert result['from']['original_metric_reports'][1]['metric_values'] == []
         assert result['to']['original_metric_reports'][0]['metric_values'][0]['value'] == 86
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize('missing_side', ['from', 'to'])
+@pytest.mark.parametrize('coverage', ['timing-only', 'partial', 'count-mismatch'])
+def test_inventory_comparison_with_incomplete_coverage_is_partial(tmp_path, missing_side, coverage):
+    from openroad_app_data_foundation.engineering import compare_inventory
+    from openroad_app_data_foundation.envelope import envelope
+
+    pack = sample()
+    incomplete = {key: pack[key] for key in ('timing_paths', 'timing_points')}
+    incomplete['snapshot'] = {**pack['snapshot'], 'snapshot_id': 'incomplete'}
+    incomplete['coverage'] = {'source': 'opensta', 'timing': 'parsed'}
+    if coverage != 'timing-only':
+        incomplete['entities'] = pack['entities']
+        incomplete['coverage'] = {'instances': 'partial' if coverage == 'partial' else 'parsed',
+                                  'nets': 'parsed'}
+    if coverage == 'count-mismatch':
+        incomplete['run_summary'] = {'instance_count': 10}
+    left, right = ('incomplete', 's') if missing_side == 'from' else ('s', 'incomplete')
+    store = DataStore(tmp_path / 'inventory.sqlite')
+    try:
+        store.register(pack)
+        store.register(incomplete)
+        payload = compare_inventory(store, left, right, {'include_instance_changes': '1'}, tmp_path)
+        result = envelope(f'/snapshots/{left}/compare/{right}/inventory', {}, payload)
+        assert result['status'] == 'partial'
+        assert result['missing'] == [f'{missing_side}.entity_inventory']
+        assert result['data']['deltas'] == {}
+        assert 'instance_count' not in result['data'][missing_side]
+        assert 'instance_changes' not in result['data']
+    finally:
+        store.close()
+
+
+def test_large_timing_overview_batches_paths_and_objects(tmp_path):
+    pack = sample()
+    count = 501
+    for index in range(1, count):
+        instance = f'i{index:04}'
+        path = f'p{index:04}'
+        pack['entities'].append({'object_id': instance, 'kind': 'instance', 'name': instance,
+                                 'attributes': {'master': 'BUF', 'is_macro': False}})
+        pack['physical_context'].append({'object_id': instance, 'x': index, 'y': index})
+        pack['timing_paths'].append({**pack['timing_paths'][0], 'path_id': path, 'slack': -index})
+        pack['timing_points'].append({**pack['timing_points'][1], 'path_id': path,
+                                      'point_id': path, 'instance_id': instance})
+    store = DataStore(tmp_path / 'overview.sqlite')
+    try:
+        store.register(pack)
+        statements = []
+        store.connection.set_trace_callback(statements.append)
+        result = timing_overview(store, 's', {'limit': str(count), 'include_path_details': '1'})
+        store.connection.set_trace_callback(None)
+        assert len(statements) < 35
+        assert sum("record_type = 'timing_points'" in sql for sql in statements) == 3
+        assert all(sql.count(',') < 505 for sql in statements if ' IN (' in sql)
+        assert [path['path_id'] for path in result['paths']] == [
+            *(f'p{index:04}' for index in range(500, 0, -1)), 'p']
+        assert result['selected_path_count'] == result['standard_cell_count'] == count
+        assert result['master_occurrences'] == {'BUF': count}
+        assert result['nets'][0]['net_id'] == 'n'
+        for row in result['path_details']:
+            assert row['instances'][0]['object_id'] == row['points'][0]['instance_id']
+            assert row['standard_cell_count'] == 1
     finally:
         store.close()
 

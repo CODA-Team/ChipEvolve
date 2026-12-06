@@ -109,16 +109,20 @@ def list_timing_paths(store: DataStore, snapshot_id: str, query: dict[str, str])
     total = store.count_records(snapshot_id, "timing_paths", where=where, params=params)
     limit, offset = _limit(query), _offset(query)
     clause, ranking = _order("timing_paths", query)
-    rows = store.filtered(snapshot_id, "timing_paths", where=where, params=params,
-                          limit=limit, offset=offset, order_by=clause)
-    rows = [_path_fields(store, snapshot_id, row) for row in rows]
+    @lru_cache(maxsize=None)
+    def fragment_source(logical_path):
+        return store.fragment_source(snapshot_id, logical_path)
+
     clock_filters = {key: query[key] for key in ('source_clock', 'target_clock') if query.get(key)}
     if clock_filters:
-        candidates = [_path_fields(store, snapshot_id, row) for row in store.filtered(
+        candidates = [_path_fields(store, snapshot_id, row, fragment_source=fragment_source) for row in store.filtered(
             snapshot_id, 'timing_paths', where=where, params=params, order_by=clause)]
         candidates = [row for row in candidates if all(row.get(k) == v for k, v in clock_filters.items())]
         total, rows = len(candidates), candidates[offset:offset + limit]
         filters.update(clock_filters)
+    else:
+        rows = [_path_fields(store, snapshot_id, row, fragment_source=fragment_source) for row in store.filtered(
+            snapshot_id, "timing_paths", where=where, params=params, limit=limit, offset=offset, order_by=clause)]
     sources = projected_sources(snapshot_id, 'timing_paths', 'path_id', rows, query.get('source_detail', 'compact'))
     if query.get('fields'):
         columns = query['fields'].split(',')
@@ -395,13 +399,15 @@ def _timing_document(payload: bytes):
     return json.loads(payload)
 
 
-def original_timing_path(store, snapshot_id, row):
+def original_timing_path(store, snapshot_id, row, *, fragment_source=None):
     """Recover the exact native report entry identified by this stored path."""
     for ref in row.get('evidence', []):
         index = (ref.get('detail') or {}).get('path_index')
         if not isinstance(index, int):
             continue
-        source = store.fragment_source(snapshot_id, ref.get('logical_path'))
+        logical_path = ref.get('logical_path')
+        source = (store.fragment_source(snapshot_id, logical_path) if fragment_source is None
+                  else fragment_source(logical_path))
         if source is not None:
             paths = _timing_document(source['payload']).get('checks', [])
             if 0 <= index < len(paths):
@@ -409,13 +415,13 @@ def original_timing_path(store, snapshot_id, row):
     return None
 
 
-def _path_fields(store, snapshot_id, row):
+def _path_fields(store, snapshot_id, row, *, fragment_source=None):
     """Expose native clock/arrival facts from the row's own original report."""
     fields = ('data_arrival_time', 'crpr', 'source_clock', 'target_clock',
               'source_clock_edge', 'target_clock_edge')
     if all(key in row for key in fields):
         return timing_values(row)
-    report = original_timing_path(store, snapshot_id, row)
+    report = original_timing_path(store, snapshot_id, row, fragment_source=fragment_source)
     return timing_values({**row, **{key: report.get(key) for key in fields}} if report is not None else row)
 
 

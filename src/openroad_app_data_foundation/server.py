@@ -48,7 +48,8 @@ from .timing_reports import timing_report_paths
 from .global_routing import global_route_summary
 from .native_queries import submit_native_query, native_query_result
 from .instance_power import instance_power
-from .timing_queries import submit_timing_query, timing_query_status
+from .timing_queries import (submit_timing_query, timing_query_execution,
+                             timing_query_snapshots, timing_query_status)
 from .identity import snapshot_identity, is_query_snapshot
 from .metadata import metadata_view, placement_geometry, recovery_path
 from .envelope import envelope, error_envelope
@@ -96,6 +97,8 @@ def _routing_offset(query: dict[str, str]) -> int:
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "design-data-foundation/0.1"
+    timeout = 30.0
+    cors_origins: tuple[str, ...] = ()
     store: DataStore
     execution_client: KernelClient | None = None
     archive_client: KernelClient | None = None
@@ -113,17 +116,29 @@ class Handler(BaseHTTPRequestHandler):
     #: store directly, in which case reads fall back to that store.
     read_pool: "ReadPool | None" = None
 
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        origin = self._allowed_origin()
+        if origin is None:
+            self.send_response(405)
+            self.send_header("Allow", "GET, POST, OPTIONS")
+            self.send_header("Content-Length", "0")
+        else:
+            self.send_response(204)
+            self._send_cors_headers(origin)
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.end_headers()
+
     def do_GET(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
         query = {key: values[0] for key, values in urllib.parse.parse_qs(parsed.query).items()}
         try:
-            if self.read_pool is not None:
-                # One borrowed read-only connection for this request; no request
-                # lock, so a slow query no longer blocks every other caller.
-                with self.read_pool.connection() as store:
-                    payload = self._get(parsed.path, query, store)
-            else:
+            if (self.read_pool is None or parsed.path == "/health"
+                    or parsed.path.startswith(('/native-queries/', '/timing-queries/'))):
                 payload = self._get(parsed.path, query)
+            else:
+                with self._read_store() as store:
+                    payload = self._get(parsed.path, query, store)
             if parsed.path == "/health":
                 self._send(200, payload)
                 return
@@ -153,8 +168,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             parts = [urllib.parse.unquote(item) for item in parsed_path.split('/') if item]
             if len(parts) == 4 and parts[0] == 'snapshots' and parts[2] == 'analyses':
+                body = self._read_body()
                 with self.request_lock:
-                    payload = self._execute_analysis(parts[1], parts[3], self._read_body())
+                    payload = self._execute_analysis(parts[1], parts[3], body)
                 self._send(200, envelope(parsed_path, {}, payload))
                 return
             if len(parts) == 3 and parts[0] == 'timing-queries' and parts[2] == 'import':
@@ -197,8 +213,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if parsed_path == "/query":
                 body = self._read_body()
-                with (self.read_pool.connection() if self.read_pool is not None
-                      else nullcontext(self.store)) as store:
+                with self._read_store() as store:
                     result = read_batch(body, lambda path, query: self._get(path, query, store))
                 self._send(200, result)
                 return
@@ -217,8 +232,9 @@ class Handler(BaseHTTPRequestHandler):
             if parsed_path != "/snapshots":
                 self._send(404, error_envelope(parsed_path, "not_found", "not found"))
                 return
+            body = self._read_body()
             with self.request_lock:
-                result = self.store.register(self._read_body())
+                result = self.store.register(body)
             self._send(201, result)
         except KeyError as exc:
             self._send(404, error_envelope(parsed_path, "not_found", str(exc)))
@@ -235,6 +251,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(500, error_envelope(parsed_path, "unavailable",
                                            f"{type(exc).__name__}: {exc}"))
 
+    def _read_store(self):
+        return self.read_pool.connection() if self.read_pool is not None else nullcontext(self.store)
+
     def _get(self, path: str, query: dict[str, str],
              store: "DataStore | None" = None) -> dict[str, Any]:
         if path == "/health":
@@ -242,9 +261,7 @@ class Handler(BaseHTTPRequestHandler):
             # that build opened.  A service restarted against the wrong path answers
             # every request perfectly from the wrong store, so the identity travels
             # with the health answer and a caller can refuse to use it.
-            database = (store if store is not None else self.store).identity()
-            # A pooled reader describes committed facts, while write mode is a
-            # property of the served store, not of this borrowed connection.
+            database = self.store.identity()
             database["read_only"] = self.store.read_only
             return {"app": "data_foundation", "status": "ok",
                     "source_fingerprint": STARTUP_FINGERPRINT,
@@ -258,8 +275,13 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith('/timing-queries/'):
             if self.execution_client is None:
                 raise KernelUnavailable('execution service is not configured')
-            return _timing_query_outcome(store, timing_query_status(
-                store, self.execution_client, path.split('/')[-1], _int_param(query, 'wait_seconds', 0), import_results=False))
+            status, design_id, artifact_ids = timing_query_execution(
+                self.execution_client, path.split('/')[-1], _int_param(query, 'wait_seconds', 0))
+            if not artifact_ids:
+                return _timing_query_outcome(store, status)
+            with self._read_store() as reader:
+                status['snapshot_ids'] = timing_query_snapshots(reader, design_id, artifact_ids)
+                return _timing_query_outcome(reader, status)
         if path == "/designs":
             return design_catalog(store)
         if path.startswith('/imports/'):
@@ -611,8 +633,19 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        origin = self._allowed_origin()
+        if origin is not None:
+            self._send_cors_headers(origin)
         self.end_headers()
         self.wfile.write(body)
+
+    def _allowed_origin(self) -> str | None:
+        origin = self.headers.get("Origin")
+        return origin if origin and origin != "*" and origin in self.cors_origins else None
+
+    def _send_cors_headers(self, origin: str) -> None:
+        self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Vary", "Origin")
 
     def log_message(self, format: str, *args: Any) -> None:
         pass
@@ -622,7 +655,8 @@ def serve(*, host: str, port: int, store: DataStore,
           kernel_url: str | None = None, kernel_token: str | None = None,
           archive_kernel_url: str | None = None,
           auto_import: bool = False,
-          native_root: str | Path = DEFAULT_NATIVE_ROOT) -> None:
+          native_root: str | Path = DEFAULT_NATIVE_ROOT,
+          cors_origins: tuple[str, ...] = ()) -> None:
     if auto_import:
         if store.read_only:
             raise ValueError('read-only serving cannot auto-import')
@@ -631,6 +665,7 @@ def serve(*, host: str, port: int, store: DataStore,
     handler = type("BoundHandler", (Handler,), {
         "store": store, "auto_import": auto_import,
         "native_root": Path(native_root),
+        "cors_origins": cors_origins,
         # A reader per request thread; the writable store above stays for imports.
         "read_pool": ReadPool(store.path, archives=store.archives) if hasattr(store, "path") else None,
         "archive_client": (KernelClient(archive_kernel_url) if archive_kernel_url else None),
