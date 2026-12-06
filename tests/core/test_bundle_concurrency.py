@@ -4,17 +4,21 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
 import pytest
-from openroad_platform_contracts import TaskSpec
-from openroad_platform_runtime import RuntimeStore, export_run_bundle
+from openroad_platform_contracts import AttemptStatus, RuntimeStatus, TaskSpec
+from openroad_platform_runtime import RuntimeStore, RuntimeStoreError, export_run_bundle
 from openroad_platform_runtime.bundle import _register_bytes
 
 
-def start(store, root, name):
-    run = store.submit_run(
+def submit(store, name):
+    return store.submit_run(
         TaskSpec(task_id=name, project_id="p", design_id="d", plugin_id="fake"),
         stage_key="main",
         plugin_version="1",
     )
+
+
+def start(store, root, name, *, terminal=False):
+    run = submit(store, name)
     stage = store.list_stages(run.run_id)[0]
     attempt = store.start_attempt(
         stage.stage_run_id,
@@ -22,13 +26,24 @@ def start(store, root, name):
         workspace=root / name,
         lease_seconds=30,
     )
+    if terminal:
+        store.finish_attempt(attempt.attempt_id, AttemptStatus.SUCCEEDED,
+                             run_status=RuntimeStatus.SUCCEEDED)
     return run, attempt
+
+
+@pytest.mark.parametrize("running", [False, True], ids=["queued", "running"])
+def test_live_run_bundle_export_is_rejected(tmp_path, running):
+    with RuntimeStore(tmp_path / "runtime.sqlite") as store:
+        run = start(store, tmp_path, "publisher")[0] if running else submit(store, "publisher")
+        with pytest.raises(RuntimeStoreError, match="requires a terminal run"):
+            export_run_bundle(store, run.run_id)
 
 
 @pytest.mark.parametrize("custody", ["file", "bytes"])
 def test_bundle_custody_does_not_block_other_heartbeat(tmp_path, monkeypatch, custody):
     with RuntimeStore(tmp_path / "runtime.sqlite") as store:
-        publisher, owner = start(store, tmp_path, "publisher")
+        publisher, owner = start(store, tmp_path, "publisher", terminal=custody == "file")
         _, other = start(store, tmp_path, "other")
         entered, release, renewed = Event(), Event(), Event()
         method = "_store_object" if custody == "file" else "_store_bytes"
@@ -75,7 +90,7 @@ def test_bundle_custody_does_not_block_other_heartbeat(tmp_path, monkeypatch, cu
 
 def test_concurrent_bundle_exports_keep_one_registered_identity(tmp_path):
     with RuntimeStore(tmp_path / "runtime.sqlite") as store:
-        run, _ = start(store, tmp_path, "publisher")
+        run, _ = start(store, tmp_path, "publisher", terminal=True)
         with ThreadPoolExecutor(max_workers=4) as pool:
             futures = [
                 pool.submit(export_run_bundle, store, run.run_id) for _ in range(4)
@@ -90,7 +105,7 @@ def test_concurrent_bundle_exports_keep_one_registered_identity(tmp_path):
 
 def test_failed_bundle_custody_does_not_register_artifact(tmp_path, monkeypatch):
     with RuntimeStore(tmp_path / "runtime.sqlite") as store:
-        run, _ = start(store, tmp_path, "publisher")
+        run, _ = start(store, tmp_path, "publisher", terminal=True)
 
         def fail(*args):
             raise OSError("custody write failed")

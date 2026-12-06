@@ -19,9 +19,9 @@ Two things this layer is for:
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-import json
 from typing import Any
 
 from openroad_platform_contracts import RuntimeStatus
@@ -259,13 +259,25 @@ class EvidenceIndex:
             None,
         )
 
-    def timeline(self, run_id: str) -> list[dict[str, Any]]:
+    def timeline(
+        self, run_id: str, *, after_event_id: str | None = None, limit: int | None = None
+    ) -> list[dict[str, Any]]:
         """The run's events in order -- what happened, produced by whom."""
+        if limit is not None and not 1 <= limit <= 1000:
+            raise ValueError("limit must be between 1 and 1000")
+        events = self.store.list_events(run_id)
+        if after_event_id is not None:
+            for i, event in enumerate(events):
+                if event.event_id == after_event_id:
+                    events = events[i + 1 :]
+                    break
+            else:
+                raise ValueError(f"unknown after_event_id: {after_event_id}")
         return [
-            {"event_type": e.event_type, "occurred_at": e.occurred_at,
+            {"event_id": e.event_id, "event_type": e.event_type, "occurred_at": e.occurred_at,
              "producer": e.producer, "payload": e.payload,
              "stage_run_id": e.stage_run_id, "attempt_id": e.attempt_id}
-            for e in self.store.list_events(run_id)
+            for e in events[:limit]
         ]
 
     def artifact_graph(self, run_ids: Iterable[str]) -> ArtifactGraph:

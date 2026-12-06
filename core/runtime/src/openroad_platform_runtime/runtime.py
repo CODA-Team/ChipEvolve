@@ -22,7 +22,9 @@ from pathlib import Path
 from typing import Any, Protocol, cast
 
 from openroad_platform_contracts import (
-    EXECUTION_RUN_ID_ENV, EXECUTION_ATTEMPT_ID_ENV, EXECUTION_TASK_ID_ENV,
+    EXECUTION_ATTEMPT_ID_ENV,
+    EXECUTION_RUN_ID_ENV,
+    EXECUTION_TASK_ID_ENV,
     INPUT_MANIFEST_FILENAME,
     INPUT_MANIFEST_KIND,
     SCHEMA_VERSION,
@@ -566,7 +568,7 @@ class WorkflowRuntime:
             try:
                 workspace.mkdir(parents=True, exist_ok=True)
             except OSError as exc:
-                self._record_runtime_failure(run, attempt, exc)
+                self._record_runtime_failure(attempt, exc)
                 return self.store.get_run(run_id), True
         except InvalidTransition:
             return self.store.get_run(run_id), False
@@ -593,10 +595,10 @@ class WorkflowRuntime:
         try:
             with pulse:
                 self._run_attempt(
-                    run, stage, attempt, manifest, workspace, pulse, observer,
+                    run, attempt, manifest, workspace, pulse, observer,
                 )
         except Exception as exc:  # noqa: BLE001 - terminalize runtime failures
-            self._record_runtime_failure(run, attempt, exc)
+            self._record_runtime_failure(attempt, exc)
         finally:
             observer.record_summary()
             touch_worker(self.store, self.config.worker_id)
@@ -605,7 +607,6 @@ class WorkflowRuntime:
     def _run_attempt(
         self,
         run: RunRecord,
-        stage: StageRun,
         attempt: Attempt,
         manifest: PluginManifest,
         workspace: Path,
@@ -692,6 +693,7 @@ class WorkflowRuntime:
             )
 
         retry = self._should_retry(run, attempt, execution)
+        reason = _terminal_reason(execution.result)
         pulse.check()
         self.store.finish_attempt(
             attempt.attempt_id,
@@ -701,16 +703,9 @@ class WorkflowRuntime:
             cpu_seconds=execution.outcome.cpu_seconds,
             peak_memory_bytes=execution.outcome.peak_memory_bytes,
             peak_processes=execution.outcome.peak_processes,
-            run_status=None if retry else execution.result.status,
-            run_reason=_terminal_reason(execution.result),
+            run_status=RuntimeStatus.RETRY_WAIT if retry else execution.result.status,
+            run_reason=f"retrying: {reason}" if retry else reason,
         )
-        if retry:
-            self.store.schedule_retry(
-                run.run_id,
-                stage.stage_run_id,
-                reason=f"retrying: {_terminal_reason(execution.result)}",
-            )
-            return
 
     @staticmethod
     def _collect_manifest_artifacts(workspace: Path, manifest: PluginManifest,
@@ -891,13 +886,8 @@ class WorkflowRuntime:
             metrics.append(Metric(**item))
         self.store.register_metrics(attempt.attempt_id, metrics)
 
-    def _record_runtime_failure(self, run: RunRecord, attempt: Attempt, exc: Exception) -> None:
-        """Terminate both the attempt and the run.
-
-        Failing only the attempt leaves the run stuck in RUNNING forever, which
-        is worse than a wrong answer: it is a run nothing will ever finish and
-        nobody will ever see fail.
-        """
+    def _record_runtime_failure(self, attempt: Attempt, exc: Exception) -> None:
+        """Record the failure while the attempt still owns its lease."""
         failure = {
             "category": "runtime_error",
             "message": f"{type(exc).__name__}: {exc}",
@@ -911,21 +901,13 @@ class WorkflowRuntime:
                 AttemptStatus.FAILED,
                 exit_code=1,
                 failure=failure,
+                run_status=RuntimeStatus.FAILED,
+                run_reason=failure["category"],
+                cancel_on_request=True,
             )
         except InvalidTransition:
-            # A lease monitor may already have moved RUNNING to LOST.  LOST is
-            # authoritative evidence; do not overwrite it and do not crash.
-            pass
-        try:
-            current = self.store.get_run(run.run_id)
-            if current.status is RuntimeStatus.RUNNING:
-                self.store.transition_run(
-                    run.run_id,
-                    RuntimeStatus.FAILED,
-                    reason=failure["category"],
-                )
-        except InvalidTransition:
-            pass
+            # A revoked attempt can no longer settle its run.
+            return
 
     def _register_failure_evidence(self, attempt: Attempt) -> str | None:
         declarations = []

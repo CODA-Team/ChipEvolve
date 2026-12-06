@@ -221,6 +221,7 @@ class StageRun:
     plugin_id: str
     plugin_version: str
     status: RuntimeStatus
+    successful_attempt_id: str | None = None
 @dataclass(frozen=True)
 class Attempt:
     attempt_id: str
@@ -274,7 +275,6 @@ class RuntimeStore:
         self._read_lock = threading.RLock()
         self._reader = sqlite3.connect(self.db_path.resolve().as_uri() + "?mode=ro", uri=True, check_same_thread=False, isolation_level=None, timeout=30)
         self._reader.row_factory = sqlite3.Row
-    # -- lifecycle ---------------------------------------------------------
     def resource_totals(self) -> tuple[int, int]:
         """Return currently reserved CPU cores and memory bytes."""
         with self._read_lock:
@@ -485,6 +485,7 @@ class RuntimeStore:
                 plugin_id=r["plugin_id"],
                 plugin_version=r["plugin_version"],
                 status=RuntimeStatus(r["status"]),
+                successful_attempt_id=r["successful_attempt_id"],
             )
             for r in rows
         ]
@@ -515,25 +516,17 @@ class RuntimeStore:
         ]
     # -- state machine -----------------------------------------------------
     def transition_run(self, run_id: str, target: RuntimeStatus, *, reason: str | None = None) -> None:
-        """Move a run's status, or refuse.
-        An illegal transition is an error.  v1 learned this the hard way: a
-        lease monitor could already have moved RUNNING to LOST, and a worker
-        overwriting that would destroy the only evidence of what happened.
-        """
-        with self._lock:
+        """Move a run's status, or refuse an illegal transition."""
+        with self._lock, self._connection:
             self._connection.execute("BEGIN IMMEDIATE")
-            try:
-                self._transition_run(run_id, target, reason=reason)
-                self._connection.execute("COMMIT")
-            except Exception:
-                self._connection.execute("ROLLBACK")
-                raise
-    def _transition_run(self, run_id: str, target: RuntimeStatus, *, reason: str | None) -> None:
-        """Apply a run transition inside the caller's existing write transaction."""
+            self._transition_run(run_id, self._run_status(run_id), target, reason=reason)
+    def _run_status(self, run_id: str) -> RuntimeStatus:
         row = self._connection.execute("SELECT status FROM runtime_runs WHERE run_id = ?", (run_id,)).fetchone()
         if row is None:
-            raise RuntimeStoreError(f"unknown run {run_id!r}")
-        current = RuntimeStatus(row["status"])
+            raise RuntimeStoreError(f"run not found: {run_id}")
+        return RuntimeStatus(row["status"])
+    def _transition_run(self, run_id: str, current: RuntimeStatus, target: RuntimeStatus, *, reason: str | None) -> None:
+        """Apply a run transition inside the caller's write transaction."""
         if current == target:
             return
         if not run_transition_allowed(current, target):
@@ -558,14 +551,12 @@ class RuntimeStore:
             (target.value, run_id),
         )
     def request_cancel(self, run_id: str) -> None:
-        """Record a cancellation request.
-        This records intent; it does not claim the process stopped.  Only the
-        normal lease path may move the run to ``cancelled``.
-        """
-        run = self.get_run(run_id)
-        if is_terminal(run.status) or run.status is RuntimeStatus.CANCEL_REQUESTED:
-            return
-        self.transition_run(run_id, RuntimeStatus.CANCEL_REQUESTED, reason="cancellation requested")
+        """Record cancellation intent for an active run."""
+        with self._lock, self._connection:
+            self._connection.execute("BEGIN IMMEDIATE")
+            current = self._run_status(run_id)
+            if not is_terminal(current):
+                self._transition_run(run_id, current, RuntimeStatus.CANCEL_REQUESTED, reason="cancellation requested")
     def fail_queued_run(self, run_id: str, *, category: str, message: str) -> bool:
         """Make a pre-attempt failure visible instead of retrying it forever."""
         if not category or not message:
@@ -696,7 +687,7 @@ class RuntimeStore:
             self._connection.execute("BEGIN IMMEDIATE")
             now = datetime.now(timezone.utc)
             row = self._connection.execute(
-                "SELECT worker_id, status FROM runtime_attempts WHERE attempt_id = ?",
+                "SELECT worker_id, status, lease_expires_at FROM runtime_attempts WHERE attempt_id = ?",
                 (attempt_id,),
             ).fetchone()
             if row is None:
@@ -705,6 +696,8 @@ class RuntimeStore:
                 raise RuntimeStoreError(f"attempt {attempt_id!r} is leased by {row['worker_id']!r}")
             if row["status"] != AttemptStatus.RUNNING.value:
                 raise InvalidTransition(f"cannot heartbeat a {row['status']} attempt")
+            if row["lease_expires_at"] is None:
+                raise InvalidTransition(f"lease revoked for attempt {attempt_id!r}")
             self._connection.execute(
                 "UPDATE runtime_attempts SET heartbeat_at = ?, lease_expires_at = ? WHERE attempt_id = ? AND worker_id = ? AND status = 'running'",
                 (now.isoformat(), (now + timedelta(seconds=lease_seconds)).isoformat(), attempt_id, worker_id),
@@ -724,7 +717,7 @@ class RuntimeStore:
             raise RuntimeStoreError("process identifiers must be positive")
         with self._lock:
             updated = self._connection.execute(
-                "UPDATE runtime_attempts SET process_id = ?, process_group_id = ?, process_start_ticks = ? WHERE attempt_id = ? AND worker_id = ? AND status = 'running'",
+                "UPDATE runtime_attempts SET process_id = ?, process_group_id = ?, process_start_ticks = ? WHERE attempt_id = ? AND worker_id = ? AND status = 'running' AND lease_expires_at IS NOT NULL",
                 (
                     process_id,
                     process_group_id,
@@ -747,186 +740,112 @@ class RuntimeStore:
         peak_processes: int | None = None,
         run_status: RuntimeStatus | None = None,
         run_reason: str | None = None,
+        cancel_on_request: bool = False,
     ) -> None:
-        if run_status is not None and not is_terminal(run_status):
-            raise RuntimeStoreError("finishing an attempt requires a terminal run outcome")
-        with self._lock:
+        """Finish the attempt and apply its run outcome in the same transaction."""
+        retry = run_status is RuntimeStatus.RETRY_WAIT and status is AttemptStatus.FAILED
+        if run_status is not None and not (is_terminal(run_status) or retry):
+            raise RuntimeStoreError("finishing an attempt requires a terminal run outcome or a failed attempt to retry")
+        with self._lock, self._connection:
             self._connection.execute("BEGIN IMMEDIATE")
-            try:
-                row = self._connection.execute(
-                    "SELECT * FROM runtime_attempts WHERE attempt_id = ?",
-                    (attempt_id,),
-                ).fetchone()
-                if row is None:
-                    raise RuntimeStoreError(f"unknown attempt {attempt_id!r}")
-                current = AttemptStatus(row["status"])
-                if not attempt_transition_allowed(current, status):
-                    raise InvalidTransition(f"invalid attempt transition {current.value} -> {status.value}")
-                if run_status is not None:
-                    run_id = self._connection.execute("SELECT run_id FROM runtime_stage_runs WHERE stage_run_id = ?", (row["stage_run_id"],)).fetchone()["run_id"]
-                    run_state = self._connection.execute("SELECT status FROM runtime_runs WHERE run_id = ?", (run_id,)).fetchone()["status"]
-                    if run_state == RuntimeStatus.CANCEL_REQUESTED.value and run_status in {RuntimeStatus.SUCCEEDED, RuntimeStatus.TIMED_OUT}:
+            row = self._connection.execute(
+                "SELECT * FROM runtime_attempts WHERE attempt_id = ?",
+                (attempt_id,),
+            ).fetchone()
+            if row is None:
+                raise RuntimeStoreError(f"unknown attempt {attempt_id!r}")
+            current = AttemptStatus(row["status"])
+            if not attempt_transition_allowed(current, status):
+                raise InvalidTransition(f"invalid attempt transition {current.value} -> {status.value}")
+            if current is AttemptStatus.RUNNING and row["lease_expires_at"] is None:
+                raise InvalidTransition(f"lease revoked for attempt {attempt_id!r}")
+            if run_status is not None:
+                run_id = self._connection.execute("SELECT run_id FROM runtime_stage_runs WHERE stage_run_id = ?", (row["stage_run_id"],)).fetchone()["run_id"]
+                run_state = self._run_status(run_id)
+                if run_state is RuntimeStatus.CANCEL_REQUESTED:
+                    if retry or cancel_on_request:
+                        run_status, run_reason = RuntimeStatus.CANCELLED, "cancellation requested"
+                    elif run_status in {RuntimeStatus.SUCCEEDED, RuntimeStatus.TIMED_OUT}:
                         run_status = RuntimeStatus.CANCELLED
                         run_reason = "cancellation requested after process completion; attempt outcome preserved"
-                    self._transition_run(run_id, run_status, reason=run_reason)
-                self._connection.execute(
-                    "UPDATE runtime_attempts SET status = ?, ended_at = ?, exit_code = ?, failure_json = ?, cpu_seconds = ?, peak_memory_bytes = ?, peak_processes = ?, lease_expires_at = NULL WHERE attempt_id = ?",
-                    (
-                        status.value,
-                        _now(),
-                        exit_code,
-                        json.dumps(dict(failure), sort_keys=True) if failure else None,
-                        cpu_seconds,
-                        peak_memory_bytes,
-                        peak_processes,
-                        attempt_id,
-                    ),
-                )
-                if status == AttemptStatus.SUCCEEDED:
-                    self._connection.execute("UPDATE runtime_stage_runs SET successful_attempt_id = ? WHERE stage_run_id = ?", (attempt_id, row["stage_run_id"]))
-                self._connection.execute(
-                    "DELETE FROM runtime_resource_reservations WHERE attempt_id = ?", (attempt_id,),
-                )
-                self._connection.execute("COMMIT")
-            except Exception:
-                self._connection.execute("ROLLBACK")
-                raise
-    def schedule_retry(
-        self,
-        run_id: str,
-        stage_run_id: str,
-        *,
-        reason: str,
-    ) -> None:
-        """Return a failed stage, and its run, to the queue for another attempt.
-        Both move, because a worker's claim query requires both: a run left in
-        ``retry_wait`` with a ``running`` stage is a retry nothing can ever pick
-        up, and the caller would wait forever for something that cannot happen.
-        The attempt that just failed stays FAILED.  It did fail, and that is
-        evidence; the retry is a new attempt, not an erasure of the old one.
-        """
-        with self._lock:
+                if run_status is RuntimeStatus.RETRY_WAIT:
+                    self._schedule_retry(run_id, row["stage_run_id"], run_state, run_reason or "retrying failed attempt")
+                else:
+                    self._transition_run(run_id, run_state, run_status, reason=run_reason)
+            self._connection.execute(
+                "UPDATE runtime_attempts SET status = ?, ended_at = ?, exit_code = ?, failure_json = ?, cpu_seconds = ?, peak_memory_bytes = ?, peak_processes = ?, lease_expires_at = NULL WHERE attempt_id = ?",
+                (
+                    status.value,
+                    _now(),
+                    exit_code,
+                    json.dumps(dict(failure), sort_keys=True) if failure else None,
+                    cpu_seconds,
+                    peak_memory_bytes,
+                    peak_processes,
+                    attempt_id,
+                ),
+            )
+            if status == AttemptStatus.SUCCEEDED:
+                self._connection.execute("UPDATE runtime_stage_runs SET successful_attempt_id = ? WHERE stage_run_id = ?", (attempt_id, row["stage_run_id"]))
+            self._connection.execute(
+                "DELETE FROM runtime_resource_reservations WHERE attempt_id = ?", (attempt_id,),
+            )
+    def schedule_retry(self, run_id: str, stage_run_id: str, *, reason: str) -> None:
+        """Requeue a running stage while preserving its failed attempt."""
+        with self._lock, self._connection:
             self._connection.execute("BEGIN IMMEDIATE")
-            try:
-                stage = self._connection.execute(
-                    "SELECT * FROM runtime_stage_runs WHERE stage_run_id = ?",
-                    (stage_run_id,),
-                ).fetchone()
-                if stage is None:
-                    raise RuntimeStoreError(f"unknown stage {stage_run_id!r}")
-                stage_status = RuntimeStatus(stage["status"])
-                if stage_status is not RuntimeStatus.RUNNING:
-                    raise InvalidTransition(f"only a running stage can be retried, not {stage_status.value}")
-                row = self._connection.execute("SELECT status FROM runtime_runs WHERE run_id = ?", (run_id,)).fetchone()
-                if row is None:
-                    raise RuntimeStoreError(f"unknown run {run_id!r}")
-                current = RuntimeStatus(row["status"])
-                # The rule for which run transitions are legal lives in one
-                # place, so a retry cannot invent a path the state machine
-                # would refuse elsewhere.
-                if not run_transition_allowed(current, RuntimeStatus.RETRY_WAIT):
-                    raise InvalidTransition(f"invalid run transition {current.value} -> retry_wait")
-                self._connection.execute(
-                    "UPDATE runtime_stage_runs SET status = ? WHERE stage_run_id = ?",
-                    (RuntimeStatus.RETRY_WAIT.value, stage_run_id),
-                )
-                self._connection.execute(
-                    "UPDATE runtime_runs SET status = ?, terminal_reason = ? WHERE run_id = ?",
-                    (RuntimeStatus.RETRY_WAIT.value, reason, run_id),
-                )
-                self._connection.execute("COMMIT")
-            except Exception:
-                self._connection.execute("ROLLBACK")
-                raise
+            self._schedule_retry(run_id, stage_run_id, self._run_status(run_id), reason)
+    def _schedule_retry(self, run_id: str, stage_run_id: str, current: RuntimeStatus, reason: str) -> None:
+        stage = self._connection.execute(
+            "SELECT status FROM runtime_stage_runs WHERE stage_run_id = ? AND run_id = ?",
+            (stage_run_id, run_id),
+        ).fetchone()
+        if stage is None:
+            raise RuntimeStoreError(f"unknown stage {stage_run_id!r}")
+        if stage["status"] != RuntimeStatus.RUNNING.value:
+            raise InvalidTransition(f"only a running stage can be retried, not {stage['status']}")
+        if not run_transition_allowed(current, RuntimeStatus.RETRY_WAIT):
+            raise InvalidTransition(f"invalid run transition {current.value} -> retry_wait")
+        self._queue_retry(run_id, stage_run_id, reason)
+    def _queue_retry(self, run_id: str, stage_run_id: str, reason: str) -> None:
+        """Requeue the run and its selected stage in the caller's transaction."""
+        self._connection.execute(
+            "UPDATE runtime_runs SET status = ?, terminal_reason = ? WHERE run_id = ?",
+            (RuntimeStatus.RETRY_WAIT.value, reason, run_id),
+        )
+        self._connection.execute(
+            "UPDATE runtime_stage_runs SET status = ? WHERE stage_run_id = ?",
+            (RuntimeStatus.RETRY_WAIT.value, stage_run_id),
+        )
     def request_retry(self, run_id: str, *, requester: str, reason: str) -> dict[str, Any]:
         """Queue a completed retryable run without changing its immutable task."""
         if not reason.strip() or not requester.strip():
             raise RuntimeStoreError("retry reason and requester are required")
-        with self._lock:
+        with self._lock, self._connection:
             self._connection.execute("BEGIN IMMEDIATE")
-            try:
-                run = self._connection.execute("SELECT * FROM runtime_runs WHERE run_id = ?", (run_id,)).fetchone()
-                if run is None:
-                    raise RuntimeStoreError(f"unknown run {run_id!r}")
-                task = TaskSpec.from_dict(json.loads(run["task_spec_json"]))
-                stage = self._connection.execute("SELECT * FROM runtime_stage_runs WHERE run_id = ?", (run_id,)).fetchone()
-                attempt = (
-                    self._connection.execute(
-                        "SELECT * FROM runtime_attempts WHERE stage_run_id = ? ORDER BY attempt_number DESC LIMIT 1",
-                        (stage["stage_run_id"],),
-                    ).fetchone()
-                    if stage
-                    else None
-                )
-                failure = _optional_json_object(attempt["failure_json"]) if attempt else None
-                if run["status"] != RuntimeStatus.FAILED.value:
-                    raise InvalidTransition("only failed runs may be retried")
-                if attempt is None or not failure or not failure.get("retryable"):
-                    raise RuntimeStoreError("the latest failure is not retryable")
-                if attempt["attempt_number"] >= task.max_attempts:
-                    raise RuntimeStoreError("retry budget exhausted")
-                now = _now()
+            run = self._connection.execute("SELECT status, task_spec_json FROM runtime_runs WHERE run_id = ?", (run_id,)).fetchone()
+            if run is None:
+                raise RuntimeStoreError(f"unknown run {run_id!r}")
+            if run["status"] != RuntimeStatus.FAILED.value:
+                raise InvalidTransition("only failed runs may be retried")
+            stage = self._connection.execute("SELECT stage_run_id FROM runtime_stage_runs WHERE run_id = ?", (run_id,)).fetchone()
+            attempt = (
                 self._connection.execute(
-                    "UPDATE runtime_runs SET status = ?, terminal_reason = ? WHERE run_id = ?",
-                    (
-                        RuntimeStatus.RETRY_WAIT.value,
-                        f"retry requested by {requester}: {reason}",
-                        run_id,
-                    ),
-                )
-                self._connection.execute(
-                    "UPDATE runtime_stage_runs SET status = ? WHERE stage_run_id = ?",
-                    (RuntimeStatus.RETRY_WAIT.value, stage["stage_run_id"]),
-                )
-                self._connection.execute(
-                    "INSERT INTO runtime_events (event_id,run_id,stage_run_id,attempt_id,event_type,producer,payload_json,occurred_at) VALUES (?,?,?,?,?,?,?,?)",
-                    (
-                        _new_id("event"),
-                        run_id,
-                        stage["stage_run_id"],
-                        attempt["attempt_id"],
-                        "run.retry_requested",
-                        requester,
-                        json.dumps({"reason": reason}, sort_keys=True),
-                        now,
-                    ),
-                )
-                self._connection.execute("COMMIT")
-                return self.describe_run(run_id)
-            except Exception:
-                self._connection.execute("ROLLBACK")
-                raise
-    def _may_resume(self, run_id: str) -> bool:
-        """Return a lease-lost run to the queue, if it has both the right and the room.
-        Two conditions, and both are needed:
-        * the capability says it can continue in a workspace it already has.  A
-          capability that cannot would restart from nothing, which is not
-          resuming and may be five hours of work thrown away by a guess.
-        * the attempt budget has room.  A lost lease *is* an attempt -- the
-          machine really did spend that time -- so it counts against
-          ``max_attempts`` like any other.  Otherwise a host that loses its
-          worker every time would loop for ever.
-        """
-        with self._lock:
-            row = self._connection.execute(
-                "SELECT s.stage_run_id, s.resumable, r.task_spec_json, (SELECT COUNT(*) FROM runtime_attempts  WHERE stage_run_id = s.stage_run_id) AS made FROM runtime_runs r JOIN runtime_stage_runs s ON s.run_id = r.run_id WHERE r.run_id = ?",
-                (run_id,),
-            ).fetchone()
-        if row is None or not row["resumable"]:
-            return False
-        budget = TaskSpec.from_dict(json.loads(row["task_spec_json"])).max_attempts
-        if int(row["made"]) >= budget:
-            return False
-        try:
-            self.schedule_retry(
-                run_id,
-                row["stage_run_id"],
-                reason="worker lost its lease; resuming in the same workspace",
+                    "SELECT attempt_id, attempt_number, failure_json FROM runtime_attempts WHERE stage_run_id = ? ORDER BY attempt_number DESC LIMIT 1",
+                    (stage["stage_run_id"],),
+                ).fetchone()
+                if stage else None
             )
-        except InvalidTransition:
-            # Another path settled it first.  Whatever it decided stands.
-            return False
-        return True
+            failure = _optional_json_object(attempt["failure_json"]) if attempt else None
+            if attempt is None or not failure or not failure.get("retryable"):
+                raise RuntimeStoreError("the latest failure is not retryable")
+            task = TaskSpec.from_dict(json.loads(run["task_spec_json"]))
+            if attempt["attempt_number"] >= task.max_attempts:
+                raise RuntimeStoreError("retry budget exhausted")
+            self._queue_retry(run_id, stage["stage_run_id"], f"retry requested by {requester}: {reason}")
+            self.record_event(run_id, "run.retry_requested", {"reason": reason}, producer=requester,
+                              stage_run_id=stage["stage_run_id"], attempt_id=attempt["attempt_id"])
+        return self.describe_run(run_id)
     def runnable_runs(self, *, limit: int = 50, offset: int = 0) -> list[str]:
         """Run ids that have a stage a worker may claim.
         A single query rather than a scan of every run: a worker polls this on
@@ -965,67 +884,60 @@ class RuntimeStore:
                     abandoned.append(row["run_id"])
         return abandoned
     def reclaim_expired_attempts(self, *, now: str | None = None) -> list[str]:
-        """Mark attempts whose lease expired as lost, and settle their runs.
-        Returns the attempt ids reclaimed.  LOST is terminal evidence: the work
-        may or may not have happened, and the platform says so rather than
-        assuming either.
-        The run is settled too.  Marking only the attempt would leave the run in
-        ``running`` with no attempt that can ever finish it -- worse than a wrong
-        answer, because nobody would ever see it fail.
-        """
+        """Revoke expired leases, fence their processes, and settle the attempts."""
         reference = now or _now()
-        with self._lock:
+        with self._lock, self._connection:
+            self._connection.execute("BEGIN IMMEDIATE")
             rows = self._connection.execute(
-                "SELECT a.attempt_id, a.process_id, a.process_group_id, a.process_start_ticks, s.run_id FROM runtime_attempts a JOIN runtime_stage_runs s ON s.stage_run_id = a.stage_run_id WHERE a.status = 'running' AND a.lease_expires_at IS NOT NULL AND a.lease_expires_at < ?",
+                "SELECT attempt_id, stage_run_id, process_id, process_group_id, process_start_ticks "
+                "FROM runtime_attempts WHERE status = 'running' AND (lease_expires_at IS NULL OR lease_expires_at < ?)",
                 (reference,),
             ).fetchall()
-            ids: list[str] = []
-            run_ids: set[str] = set()
-            for row in rows:
-                attempt_id = str(row["attempt_id"])
-                if not fence_expired_process(row):
-                    # The old process is still alive.  Keeping the attempt and
-                    # its reservation prevents a replacement worker from
-                    # entering the same workspace or overselling capacity.
-                    continue
+            # A running attempt with no lease is awaiting fencing. Its reservation
+            # stays in place and any reaper can continue after an interrupted pass.
+            self._connection.executemany(
+                "UPDATE runtime_attempts SET lease_expires_at = NULL WHERE attempt_id = ? AND lease_expires_at IS NOT NULL",
+                ((row["attempt_id"],) for row in rows),
+            )
+        fenced = [row for row in rows if fence_expired_process(row)]
+        if not fenced:
+            return []
+        failure = json.dumps({
+            "category": "lease_expired",
+            "message": "worker stopped heartbeating; process fenced",
+            "retryable": True,
+        }, sort_keys=True)
+        reclaimed: list[str] = []
+        with self._lock, self._connection:
+            self._connection.execute("BEGIN IMMEDIATE")
+            for row in fenced:
+                attempt_id = row["attempt_id"]
                 updated = self._connection.execute(
-                    "UPDATE runtime_attempts SET status = 'lost', ended_at = ?, failure_json = ?, lease_expires_at = NULL WHERE attempt_id = ? AND status = 'running' AND lease_expires_at < ?",
-                    (
-                        reference,
-                        json.dumps(
-                            {
-                                "category": "lease_expired",
-                                "message": "worker stopped heartbeating; process fenced",
-                                "retryable": True,
-                            },
-                            sort_keys=True,
-                        ),
-                        attempt_id,
-                        reference,
-                    ),
+                    "UPDATE runtime_attempts SET status = 'lost', ended_at = ?, failure_json = ? "
+                    "WHERE attempt_id = ? AND status = 'running' AND lease_expires_at IS NULL",
+                    (reference, failure, attempt_id),
                 )
-                if updated.rowcount == 1:
-                    ids.append(attempt_id)
-                    run_ids.add(str(row["run_id"]))
-                    self._connection.execute(
-                        "DELETE FROM runtime_resource_reservations WHERE attempt_id = ?",
-                        (attempt_id,),
-                    )
-        for run_id in sorted(run_ids):
-            if self._may_resume(run_id):
-                # The work is not lost, it is unattended.  A capability that can
-                # continue in the workspace it was given gets to: the run goes
-                # back to the queue and the next attempt picks up where the
-                # lease ran out.  The attempt itself stays LOST -- it did lose
-                # its worker, and that is evidence.
-                continue
-            try:
-                self.transition_run(run_id, RuntimeStatus.LOST, reason="lease_expired")
-            except InvalidTransition:
-                # A concurrent worker settled it first.  That is the state
-                # machine working, not a failure.
-                pass
-        return ids
+                if updated.rowcount != 1:
+                    continue
+                self._connection.execute("DELETE FROM runtime_resource_reservations WHERE attempt_id = ?", (attempt_id,))
+                self._settle_reclaimed_stage(row["stage_run_id"])
+                reclaimed.append(attempt_id)
+        return reclaimed
+    def _settle_reclaimed_stage(self, stage_run_id: str) -> None:
+        stage = self._connection.execute(
+            "SELECT s.run_id, s.status, s.resumable, r.status AS run_status, r.task_spec_json, "
+            "(SELECT COUNT(*) FROM runtime_attempts WHERE stage_run_id = s.stage_run_id) AS attempts "
+            "FROM runtime_stage_runs s JOIN runtime_runs r ON r.run_id = s.run_id WHERE s.stage_run_id = ?",
+            (stage_run_id,),
+        ).fetchone()
+        run_id, current = stage["run_id"], RuntimeStatus(stage["run_status"])
+        if current is RuntimeStatus.RUNNING and stage["status"] == RuntimeStatus.RUNNING.value and stage["resumable"]:
+            task = TaskSpec.from_dict(json.loads(stage["task_spec_json"]))
+            if stage["attempts"] < task.max_attempts:
+                self._queue_retry(run_id, stage_run_id, "worker lost its lease; resuming in the same workspace")
+                return
+        if run_transition_allowed(current, RuntimeStatus.LOST):
+            self._transition_run(run_id, current, RuntimeStatus.LOST, reason="lease_expired")
     # -- artifacts and metrics --------------------------------------------
     def register_artifacts(
         self,
@@ -1318,7 +1230,6 @@ class RuntimeStore:
             )
             for r in rows
         ]
-    # -- inputs ------------------------------------------------------------
     def record_inputs(self, attempt_id: str, staged_inputs: Sequence[StagedInput]) -> None:
         now = _now()
         with self._lock:
@@ -1416,7 +1327,6 @@ class RuntimeStore:
             )
             for r in rows
         ]
-    # -- projection --------------------------------------------------------
     def _artifact_storages(self, attempt_id: str) -> dict[str, str]:
         with self._read_lock:
             rows = self._reader.execute(
@@ -1464,6 +1374,7 @@ class RuntimeStore:
                     "plugin_id": stage.plugin_id,
                     "plugin_version": stage.plugin_version,
                     "status": stage.status.value,
+                    "successful_attempt_id": stage.successful_attempt_id,
                     "attempts": attempts,
                 }
             )

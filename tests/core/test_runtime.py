@@ -627,6 +627,22 @@ def test_a_retryable_failure_returns_the_run_to_the_queue(tmp_path):
     assert attempts[0].failure["category"] == "transient_error"
 
 
+def test_cancel_during_retryable_completion_settles_without_requeue(tmp_path, monkeypatch):
+    rt = runtime(tmp_path, manifest())
+    run = rt.submit(task("fail_retryable", max_attempts=2))
+    finish = rt.store.finish_attempt
+
+    def cancel_then_finish(*args, **kwargs):
+        rt.store.request_cancel(run.run_id)
+        finish(*args, **kwargs)
+
+    monkeypatch.setattr(rt.store, "finish_attempt", cancel_then_finish)
+    assert rt.execute_once(run.run_id).status is RuntimeStatus.CANCELLED
+    stage = rt.store.list_stages(run.run_id)[0]
+    assert [attempt.status for attempt in rt.store.list_attempts(stage.stage_run_id)] == [AttemptStatus.FAILED]
+    assert run.run_id not in rt.store.runnable_runs()
+
+
 def test_a_retried_run_can_actually_be_claimed_again(tmp_path):
     """A retry that no worker can pick up is a run that waits forever.
 

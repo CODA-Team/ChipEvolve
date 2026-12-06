@@ -146,18 +146,24 @@ class Router:
         return ((r.method, r.regex.pattern) for r in self._routes)
 
 
-def make_handler(router: Router):
+def make_handler(router: Router, *, cors_origins: tuple[str, ...] = ()):
     """Build the one request handler for the platform."""
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "openroad-platform/0.2"
         protocol_version = "HTTP/1.1"
+        timeout = 30.0
 
         def do_GET(self) -> None:
             self._handle("GET")
 
         def do_POST(self) -> None:
             self._handle("POST")
+
+        def do_OPTIONS(self) -> None:
+            self._send(
+                Response(status=204 if cors_origins else 405, headers={"Connection": "close"})
+            )
 
         def _handle(self, method: str) -> None:
             parsed = urllib.parse.urlparse(self.path)
@@ -233,7 +239,17 @@ def make_handler(router: Router):
                 "Content-Type",
                 response.headers.get("Content-Type", "application/json"),
             )
-            self.send_header("Content-Length", str(len(payload)))
+            if response.status != 204:
+                self.send_header("Content-Length", str(len(payload)))
+            origin = self.headers.get("Origin")
+            if origin is not None and origin in cors_origins:
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
+                if self.command == "OPTIONS":
+                    self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                    self.send_header(
+                        "Access-Control-Allow-Headers", "Content-Type, Authorization"
+                    )
             for key, value in response.headers.items():
                 if key.lower() != "content-type":
                     self.send_header(key, value)
@@ -247,5 +263,8 @@ def make_handler(router: Router):
     return Handler
 
 
-def serve(router: Router, *, host: str, port: int) -> None:
-    LocalHTTPServer((host, port), make_handler(router)).serve_forever()
+def serve(
+    router: Router, *, host: str, port: int, cors_origins: tuple[str, ...] = ()
+) -> None:
+    handler = make_handler(router, cors_origins=cors_origins)
+    LocalHTTPServer((host, port), handler).serve_forever()

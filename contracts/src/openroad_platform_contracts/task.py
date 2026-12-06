@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 from typing import Any
 
 from .input import InputFile
@@ -100,7 +101,7 @@ class TaskSpec:
             raise ContractError("staged_inputs must contain InputFile values")
         for declaration in self.staged_inputs:
             declaration.validate()
-        destinations = [i.destination for i in self.staged_inputs]
+        destinations = [PurePosixPath(i.destination).as_posix() for i in self.staged_inputs]
         if len(set(destinations)) != len(destinations):
             raise ContractError(
                 "two staged inputs would be placed at the same destination"

@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -59,7 +60,7 @@ def test_artifact_custody_io_does_not_block_other_attempt_heartbeat(store, tmp_p
                 registered.append(store.ingest_input_file(tmp_path / "binary"))
             else:
                 registered.append(store.ingest_input(b"real-artifact"))
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - report publisher failures in the test thread
             errors.append(error)
 
     def renew():
@@ -663,6 +664,42 @@ def test_cancelling_a_finished_run_changes_nothing(store: RuntimeStore):
     assert store.get_run(run.run_id).status is RuntimeStatus.SUCCEEDED
 
 
+def test_cancel_waits_for_concurrent_completion(store, tmp_path):
+    run = submit(store)
+    stage = store.list_stages(run.run_id)[0]
+    attempt = store.start_attempt(stage.stage_run_id, worker_id="w", workspace=tmp_path, lease_seconds=30)
+    committing, cancelling, release = threading.Event(), threading.Event(), threading.Event()
+
+    def pause_finish(statement):
+        if statement == "COMMIT":
+            committing.set()
+            release.wait(5)
+
+    def watch_cancel(statement):
+        if statement == "BEGIN IMMEDIATE":
+            cancelling.set()
+
+    with RuntimeStore(store.db_path) as other, ThreadPoolExecutor(2) as pool:
+        store._connection.set_trace_callback(pause_finish)
+        other._connection.set_trace_callback(watch_cancel)
+        finished = pool.submit(store.finish_attempt, attempt.attempt_id, AttemptStatus.SUCCEEDED,
+                               run_status=RuntimeStatus.SUCCEEDED, run_reason="completed")
+        try:
+            assert committing.wait(5)
+            cancelled = pool.submit(other.request_cancel, run.run_id)
+            assert cancelling.wait(5)
+        finally:
+            release.set()
+        finished.result(timeout=5)
+        cancelled.result(timeout=5)
+        store._connection.set_trace_callback(None)
+    settled = store.get_run(run.run_id)
+    assert settled.status is RuntimeStatus.SUCCEEDED
+    assert settled.terminal_reason == "completed"
+    with pytest.raises(RuntimeStoreError, match="^run not found: absent$"):
+        store.request_cancel("absent")
+
+
 # --------------------------------------------------------------------------
 # attempts and leases
 # --------------------------------------------------------------------------
@@ -708,6 +745,56 @@ def test_expired_leases_become_lost_evidence(store: RuntimeStore):
     assert reclaimed == [attempt.attempt_id]
     attempts = store.list_attempts(stage.stage_run_id)
     assert attempts[0].status is AttemptStatus.LOST
+
+
+@pytest.mark.parametrize("resumable", [False, True])
+def test_concurrent_reclaim_keeps_reservation_until_atomic_settlement(store, tmp_path, monkeypatch, resumable):
+    run = store.submit_run(task(max_attempts=2), stage_key="main", plugin_version="1", resumable=resumable)
+    stage = store.list_stages(run.run_id)[0]
+    attempt = store.start_attempt(
+        stage.stage_run_id, worker_id="w", workspace=tmp_path, lease_seconds=30,
+        resources=ResourceRequest(cpu_cores=1, memory_bytes=1), capacity_cpu_cores=2, capacity_memory_bytes=2,
+    )
+    fencing, release = threading.Barrier(3), threading.Event()
+
+    def fence(row):
+        fencing.wait(timeout=5)
+        assert release.wait(5)
+        return True
+
+    monkeypatch.setattr("openroad_platform_runtime.store.fence_expired_process", fence)
+    with RuntimeStore(store.db_path) as other, RuntimeStore(store.db_path) as observer, ThreadPoolExecutor(2) as pool:
+        observations = []
+
+        def snapshot():
+            return (observer.get_run(run.run_id).status,
+                    observer.list_stages(run.run_id)[0].status,
+                    observer.list_attempts(stage.stage_run_id)[0].status,
+                    observer.resource_totals())
+
+        def observe_before_commit(statement):
+            if statement.startswith("DELETE FROM runtime_resource_reservations"):
+                observations.append(snapshot())
+
+        for reaper in (store, other):
+            reaper._connection.set_trace_callback(observe_before_commit)
+        first, second = (pool.submit(reaper.reclaim_expired_attempts, now="2999-01-01T00:00:00+00:00")
+                         for reaper in (store, other))
+        running = (RuntimeStatus.RUNNING, RuntimeStatus.RUNNING, AttemptStatus.RUNNING, (1, 1))
+        try:
+            fencing.wait(timeout=5)
+            assert snapshot() == running
+            with pytest.raises(InvalidTransition, match="lease revoked"):
+                observer.heartbeat(attempt.attempt_id, worker_id="w", lease_seconds=30)
+            with pytest.raises(InvalidTransition, match="lease revoked"):
+                observer.finish_attempt(attempt.attempt_id, AttemptStatus.SUCCEEDED, run_status=RuntimeStatus.SUCCEEDED)
+        finally:
+            release.set()
+        assert first.result(timeout=5) + second.result(timeout=5) == [attempt.attempt_id]
+        assert observations == [running]
+        expected = RuntimeStatus.RETRY_WAIT if resumable else RuntimeStatus.LOST
+        assert snapshot() == (expected, expected, AttemptStatus.LOST, (0, 0))
+        store._connection.set_trace_callback(None)
 
 
 def test_expired_lease_fences_a_recorded_adapter_before_releasing_resources(
@@ -768,6 +855,7 @@ def test_finish_attempt_records_only_successful_attempts(store, tmp_path, status
     ).fetchone()
     expected = attempt.attempt_id if status == AttemptStatus.SUCCEEDED else None
     assert row["successful_attempt_id"] == expected
+    assert store.describe_run(run.run_id)["stages"][0]["successful_attempt_id"] == expected
 
 
 def test_a_retry_gets_a_fresh_attempt_number(store: RuntimeStore):
@@ -781,6 +869,32 @@ def test_a_retry_gets_a_fresh_attempt_number(store: RuntimeStore):
     second = store.start_attempt(stage.stage_run_id, worker_id="w1",
                                  workspace=Path("/tmp/2"), lease_seconds=30)
     assert second.attempt_number == 2
+    store.finish_attempt(second.attempt_id, AttemptStatus.SUCCEEDED,
+                         run_status=RuntimeStatus.SUCCEEDED)
+    assert store.describe_run(run.run_id)["stages"][0]["successful_attempt_id"] == second.attempt_id
+
+
+def test_concurrent_retry_requests_enqueue_once(store, tmp_path):
+    run = submit(store, max_attempts=2)
+    stage = store.list_stages(run.run_id)[0]
+    attempt = store.start_attempt(stage.stage_run_id, worker_id="w", workspace=tmp_path, lease_seconds=30)
+    store.finish_attempt(attempt.attempt_id, AttemptStatus.FAILED, run_status=RuntimeStatus.FAILED,
+                         failure={"category": "transient", "retryable": True})
+    start = threading.Barrier(2)
+
+    def retry(connection):
+        start.wait(timeout=5)
+        return connection.request_retry(run.run_id, requester="operator", reason="try again")
+
+    with RuntimeStore(store.db_path) as other, ThreadPoolExecutor(2) as pool:
+        outcomes = [pool.submit(retry, connection) for connection in (store, other)]
+        errors = [outcome.exception(timeout=5) for outcome in outcomes]
+        assert sum(isinstance(error, InvalidTransition) for error in errors) == 1
+        winner, = [outcome.result() for outcome, error in zip(outcomes, errors) if error is None]
+    assert winner["status"] == "retry_wait"
+    assert store.list_stages(run.run_id)[0].status is RuntimeStatus.RETRY_WAIT
+    events = store.list_events(run.run_id)
+    assert [(event.event_type, event.attempt_id) for event in events] == [("run.retry_requested", attempt.attempt_id)]
 
 
 # --------------------------------------------------------------------------

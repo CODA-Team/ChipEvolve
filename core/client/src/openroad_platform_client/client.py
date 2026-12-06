@@ -190,7 +190,7 @@ class KernelClient:
                           payload={"reason": reason})
 
     def bundle(self, run_id: str) -> dict[str, Any]:
-        """Create a local ZIP evidence artifact for a completed or attempted run."""
+        """Create a local ZIP evidence artifact for a terminal run with attempts."""
         return self._call("POST", f"/kernel/runs/{_seg(run_id)}/bundle")["bundle"]
 
     def metrics(self, run_id: str, *, complete_only: bool = False
@@ -204,18 +204,20 @@ class KernelClient:
         return self._call("GET", f"/kernel/runs/{_seg(run_id)}/artifacts",
                           query={"category": category, "format": format, "stage": stage})["artifacts"]
 
-    def timeline(self, run_id: str) -> list[dict[str, Any]]:
-        return self._call("GET", f"/kernel/runs/{_seg(run_id)}/timeline"
-                          )["timeline"]
+    def timeline(self, run_id: str, *, after_event_id: str | None = None,
+                 limit: int | None = None) -> list[dict[str, Any]]:
+        return self._call("GET", f"/kernel/runs/{_seg(run_id)}/timeline",
+                          query={"after_event_id": after_event_id, "limit": limit})["timeline"]
 
     def resources(self, run_id: str) -> dict[str, Any]:
         """Return the platform capacity, reservations, and attempt usage view."""
         return self._call("GET", f"/kernel/runs/{_seg(run_id)}/resources")["resources"]
 
     def logs(self, run_id: str, *, offset: int = 0,
-             max_bytes: int | None = None) -> dict[str, Any]:
+             max_bytes: int | None = None, attempt_id: str | None = None) -> dict[str, Any]:
         return self._call("GET", f"/kernel/runs/{_seg(run_id)}/logs",
-                          query={"offset": offset, "max_bytes": max_bytes})["logs"]
+                          query={"offset": offset, "max_bytes": max_bytes,
+                                 "attempt_id": attempt_id})["logs"]
 
     def artifact_excerpt(self, run_id: str, artifact_id: str, *,
                          offset: int = 0, max_bytes: int = 8192
@@ -319,6 +321,8 @@ class KernelClient:
                 chunk = self.artifact_chunk(run_id, artifact_id, offset=offset,
                                             max_bytes=chunk_size)
                 data = base64.b64decode(chunk["data_base64"])
+                if chunk["truncated"] and not data:
+                    raise KernelError("artifact download stalled: empty chunk before end of artifact")
                 output.write(data)
                 hasher.update(data)
                 offset += len(data)

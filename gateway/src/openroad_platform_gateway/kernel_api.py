@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
+from _thread import LockType
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Lock
 from typing import Any
+from weakref import WeakValueDictionary
 
 from openroad_platform_contracts import ContractError, TaskSpec
 from openroad_platform_provenance import EvidenceIndex
@@ -45,6 +49,11 @@ class KernelApi:
     #: The directory every artifact path must resolve inside.  A locator that
     #: cannot prove containment refuses instead of answering.
     state_root: Path | None = None
+    _upload_guard: LockType = field(default_factory=Lock, init=False, repr=False, compare=False)
+    # Each handler holds a strong reference while waiting for or using its lock.
+    _upload_locks: WeakValueDictionary[str, LockType] = field(
+        default_factory=WeakValueDictionary, init=False, repr=False, compare=False
+    )
 
     # -- registration -----------------------------------------------------
 
@@ -59,7 +68,7 @@ class KernelApi:
         router.get("/kernel/runs", self.list_runs)
         router.get("/kernel/runs/{run_id}", self._run_handler(self.get_run))
         router.get("/kernel/designs/{design_id}/tree", self.design_tree)
-        router.post("/kernel/runs/{run_id}/cancel", self._run_handler(self.cancel_run))
+        router.post("/kernel/runs/{run_id}/cancel", self.cancel_run)
         router.post("/kernel/runs/{run_id}/retry", self._run_handler(self.retry_run))
         router.post("/kernel/runs/{run_id}/bundle", self._run_handler(self.bundle))
         router.get("/kernel/runs/{run_id}/metrics", self._run_handler(self.metrics))
@@ -142,26 +151,37 @@ class KernelApi:
             raise HttpError(400, "offset must not be negative")
         directory = self.store.objects_root / "uploads"
         path = directory / upload_id
+        # Keep the token closed after removing the bytes, including offset-zero replays.
+        completed = path.with_suffix(".done")
         directory.mkdir(parents=True, exist_ok=True)
         cutoff = time.time() - INPUT_UPLOAD_TTL_SECONDS
-        for stale in directory.iterdir():
-            if stale.is_file() and stale.stat().st_mtime < cutoff:
-                stale.unlink(missing_ok=True)
-        current = path.stat().st_size if path.is_file() else 0
-        if current != offset:
-            raise HttpError(409, f"upload offset is {current}, not {offset}")
-        if current + len(request.body) > MAX_INPUT_UPLOAD_BYTES:
-            raise HttpError(413, "input upload exceeds the 64 GiB limit")
-        with path.open("ab") as output:
-            output.write(request.body)
-        if not request.q_bool("final"):
-            return Response.json(
-                {"upload_id": upload_id, "offset": current + len(request.body)}
-            )
-        try:
-            uploaded = self.store.ingest_input_file(path)
-        finally:
-            path.unlink(missing_ok=True)
+        with self._upload_guard:
+            for stale in directory.iterdir():
+                if (
+                    stale.stem not in self._upload_locks
+                    and stale.is_file()
+                    and stale.stat().st_mtime < cutoff
+                ):
+                    stale.unlink(missing_ok=True)
+            lock = self._upload_locks.setdefault(upload_id, Lock())
+        with lock:
+            if completed.is_file():
+                raise HttpError(409, "upload is already finalized")
+            current = path.stat().st_size if path.is_file() else 0
+            if current != offset:
+                raise HttpError(409, f"upload offset is {current}, not {offset}")
+            size = current + len(request.body)
+            if size > MAX_INPUT_UPLOAD_BYTES:
+                raise HttpError(413, "input upload exceeds the 64 GiB limit")
+            with path.open("ab") as output:
+                output.write(request.body)
+            if not request.q_bool("final"):
+                return Response.json({"upload_id": upload_id, "offset": size})
+            try:
+                uploaded = self.store.ingest_input_file(path)
+                completed.touch()
+            finally:
+                path.unlink(missing_ok=True)
         return Response.json({"input": uploaded.to_dict()}, status=201)
 
     # -- runs -------------------------------------------------------------
@@ -197,7 +217,17 @@ class KernelApi:
             raise HttpError(400, str(exc)) from exc
         except RuntimeStoreError as exc:
             raise HttpError(409 if idempotency_key else 500, str(exc)) from exc
-        return Response.json({"run": self._run_detail(run.run_id)}, status=201)
+        payload = {"run": self._run_detail(run.run_id)}
+        if len(json.dumps(payload).encode("utf-8")) > MAX_RESPONSE_BYTES:
+            payload = {
+                "run": {
+                    "run_id": run.run_id,
+                    "task_id": run.task_id,
+                    "status": run.status.value,
+                    "truncated": True,
+                }
+            }
+        return Response.json(payload, status=201)
 
     def list_runs(self, request: Request) -> Response:
         limit = request.q_int("limit")
@@ -325,8 +355,15 @@ class KernelApi:
         )
 
     def timeline(self, request: Request) -> Response:
-        run_id = request.params["run_id"]
-        return Response.json({"timeline": self.index.timeline(run_id)})
+        try:
+            events = self.index.timeline(
+                request.params["run_id"],
+                after_event_id=request.q("after_event_id"),
+                limit=request.q_int("limit"),
+            )
+        except ValueError as exc:
+            raise HttpError(400, str(exc)) from exc
+        return Response.json({"timeline": events})
 
     def resources(self, request: Request) -> Response:
         run_id = request.params["run_id"]
@@ -348,6 +385,7 @@ class KernelApi:
                 run_id,
                 offset=request.q_int("offset", 0) or 0,
                 max_bytes=request.q_int("max_bytes"),
+                attempt_id=request.q("attempt_id"),
             )
         except (RuntimeStoreError, ValueError) as exc:
             raise HttpError(

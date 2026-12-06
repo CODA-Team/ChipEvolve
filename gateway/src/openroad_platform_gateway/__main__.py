@@ -49,6 +49,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8700)
+    parser.add_argument(
+        "--cors-origin", action="append", default=[], help="allowed browser origin; repeatable"
+    )
     args = parser.parse_args(argv)
 
     if args.host not in ("127.0.0.1", "::1", "localhost"):
@@ -66,7 +69,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     router = build_router(kernel)
 
-    server = LocalHTTPServer((args.host, args.port), make_handler(router))
+    handler = make_handler(router, cors_origins=tuple(args.cors_origin))
+    server = LocalHTTPServer((args.host, args.port), handler)
     stop = threading.Event()
     worker = RuntimeWorker(
         kernel.store, kernel.runtime, idle_seconds=0.1, batch=args.worker_concurrency

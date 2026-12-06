@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from openroad_platform_contracts import Artifact
+from openroad_platform_contracts import Artifact, RuntimeStatus, is_terminal
 
 from .digest import sha256
 from .store import STORAGE_OBJECT, RuntimeStore, RuntimeStoreError, _new_id, _now
@@ -105,6 +105,8 @@ def _register_file(
 def export_run_bundle(store: RuntimeStore, run_id: str) -> dict[str, Any]:
     """Create one content-addressed ZIP containing a run's evidence tree."""
     view = store.describe_run(run_id)
+    if not is_terminal(RuntimeStatus(view["status"])):
+        raise RuntimeStoreError("run bundle export requires a terminal run")
     attempts = [
         (stage, attempt) for stage in view["stages"] for attempt in stage["attempts"]
     ]

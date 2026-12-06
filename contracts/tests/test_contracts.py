@@ -394,11 +394,12 @@ def test_an_input_destination_may_not_leave_the_workspace():
             InputFile(source="/data/a.v", destination=destination).validate()
 
 
-def test_two_inputs_may_not_claim_the_same_destination():
+@pytest.mark.parametrize("destination", ["inputs/top.odb", "inputs/./top.odb"])
+def test_two_inputs_may_not_claim_the_same_destination(destination):
     with pytest.raises(ContractError, match="same destination"):
         make_task(staged_inputs=(
-            InputFile(source="/data/a.v", destination="same.v"),
-            InputFile(source="/data/b.v", destination="same.v"),
+            InputFile(source="/data/a.odb", destination="inputs/top.odb"),
+            InputFile(source="/data/b.odb", destination=destination),
         )).validate()
 
 

@@ -10,14 +10,23 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from openroad_platform_client import KernelClient, KernelError, LocalFirstKernelClient
+from openroad_platform_contracts import AttemptStatus, RuntimeStatus, TaskSpec
 from openroad_platform_gateway import Response, Router, build_router, make_handler
 from openroad_platform_gateway.bootstrap import KernelPaths, build_kernel
-from openroad_platform_gateway.router import LocalHTTPServer
+from openroad_platform_gateway.router import (
+    MAX_RESPONSE_BYTES,
+    HttpError,
+    LocalHTTPServer,
+    Request,
+)
 from openroad_platform_runtime import RuntimeWorker
+from openroad_platform_runtime.adapter import LOG_FILENAME
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -57,6 +66,236 @@ def task(task_id="t1"):
         "inputs": {"records": [1, 2, 3, 4]},
         "timeout_seconds": 30,
     }
+
+
+@pytest.fixture
+def kernel(tmp_path):
+    paths = KernelPaths.of(tmp_path / "state", ROOT / "plugins", ROOT / "admissions")
+    kernel = build_kernel(paths)
+    with kernel.store:
+        yield kernel
+
+
+@pytest.fixture
+def kernel_routes(kernel):
+    router = build_router(kernel)
+
+    def post(path, *, query=None, body=None):
+        route, params = router.match("POST", path)
+        return route.handler(Request("POST", path, params, query or {}, {}, body))
+
+    return post, kernel
+
+
+def exchange(handler, method, path, *, origin=None, body=b""):
+    request = f"{method} {path} HTTP/1.1\r\nConnection: close\r\n"
+    if origin is not None:
+        request += f"Origin: {origin}\r\n"
+    if body:
+        request += f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n"
+    connection = Mock()
+    connection.makefile.return_value = BytesIO(request.encode("ascii") + b"\r\n" + body)
+    reply = BytesIO()
+    connection.sendall.side_effect = reply.write
+    handler(connection, ("127.0.0.1", 12345), None)
+    connection.settimeout.assert_called_once_with(30.0)
+    reply.seek(0)
+    connection.makefile.return_value = reply
+    response = http.client.HTTPResponse(connection)
+    response.begin()
+    return response
+
+
+def test_log_attempt_cursor_and_run_wide_cap(kernel, tmp_path):
+    run = kernel.runtime.submit(TaskSpec.from_dict(task()))
+    stage_id = kernel.store.list_stages(run.run_id)[0].stage_run_id
+    first = kernel.store.start_attempt(
+        stage_id, worker_id="worker", workspace=tmp_path / "first", lease_seconds=30
+    )
+    kernel.store.finish_attempt(
+        first.attempt_id, AttemptStatus.FAILED, run_status=RuntimeStatus.RETRY_WAIT
+    )
+    second = kernel.store.start_attempt(
+        stage_id, worker_id="worker", workspace=tmp_path / "second", lease_seconds=30
+    )
+    handler = make_handler(build_router(kernel))
+    endpoint = f"/kernel/runs/{run.run_id}/logs"
+    cursor = f"{endpoint}?attempt_id={second.attempt_id}&max_bytes=2"
+
+    def logs(path):
+        response = exchange(handler, "GET", path)
+        assert response.status == 200
+        return json.loads(response.read())["logs"]
+
+    empty = logs(f"{cursor}&offset=1")
+    assert (empty["content"], empty["next_offset"], empty["truncated"]) == ("", 1, False)
+    for attempt, data in ((first, b"abc"), (second, b"DEFG")):
+        workspace = Path(attempt.workspace)
+        workspace.mkdir()
+        (workspace / LOG_FILENAME).write_bytes(data)
+
+    page = logs(f"{cursor}&offset=1")
+    assert page == {
+        "run": run.run_id, "attempt_id": second.attempt_id, "offset": 1,
+        "next_offset": 3, "max_bytes": 2, "truncated": True, "content": "EF",
+    }
+    tail = logs(f"{cursor}&offset={page['next_offset']}")
+    assert (tail["content"], tail["next_offset"], tail["truncated"]) == ("G", 4, False)
+    for limit, content, truncated in ((3, "abc", True), (5, "abcDE", True), (7, "abcDEFG", False)):
+        assert logs(f"{endpoint}?max_bytes={limit}") == {
+            "run": run.run_id, "offset": 0, "max_bytes": limit,
+            "content": content, "truncated": truncated,
+        }
+    unknown = exchange(handler, "GET", f"{endpoint}?attempt_id=missing")
+    assert unknown.status == 400
+    assert json.loads(unknown.read()) == {"error": "unknown attempt_id: missing"}
+
+
+def test_timeline_event_cursor_and_limit(kernel):
+    run = kernel.runtime.submit(TaskSpec.from_dict(task()))
+    event_ids = [
+        kernel.store.record_event(run.run_id, f"test.event{i}", {}, producer="test").event_id
+        for i in range(3)
+    ]
+    timeline = kernel.index.timeline
+    assert [event["event_id"] for event in timeline(run.run_id)][-3:] == event_ids
+    assert timeline(run.run_id, after_event_id=event_ids[-1]) == []
+    assert timeline(run.run_id, limit=1) == timeline(run.run_id)[:1]
+
+    handler = make_handler(build_router(kernel))
+    endpoint = f"/kernel/runs/{run.run_id}/timeline"
+    response = exchange(handler, "GET", f"{endpoint}?after_event_id={event_ids[0]}&limit=1")
+    assert response.status == 200
+    assert [event["event_id"] for event in json.loads(response.read())["timeline"]] == event_ids[1:2]
+    for query, error in (
+        ("after_event_id=missing", "unknown after_event_id: missing"),
+        ("limit=0", "limit must be between 1 and 1000"),
+        ("limit=1001", "limit must be between 1 and 1000"),
+        ("limit=bad", "limit must be an integer"),
+    ):
+        failure = exchange(handler, "GET", f"{endpoint}?{query}")
+        assert failure.status == 400
+        assert json.loads(failure.read()) == {"error": error}
+
+
+def test_client_forwards_log_and_timeline_cursors(monkeypatch):
+    client = KernelClient("http://127.0.0.1:19700")
+    call = Mock(return_value={"logs": {}, "timeline": []})
+    monkeypatch.setattr(client, "_call", call)
+    client.logs("run", attempt_id="attempt", offset=3, max_bytes=5)
+    call.assert_called_once_with(
+        "GET", "/kernel/runs/run/logs", query={"offset": 3, "max_bytes": 5, "attempt_id": "attempt"}
+    )
+    call.reset_mock()
+    client.timeline("run", after_event_id="event", limit=10)
+    call.assert_called_once_with(
+        "GET", "/kernel/runs/run/timeline", query={"after_event_id": "event", "limit": 10}
+    )
+
+
+def test_oversized_submit_returns_compact_created_response(kernel, monkeypatch):
+    original_detail = kernel.index.run_detail
+    padding = "é" * (MAX_RESPONSE_BYTES // 4)  # JSON escaping expands each character.
+    monkeypatch.setattr(
+        kernel.index, "run_detail", lambda run_id: {**original_detail(run_id), "padding": padding}
+    )
+    response = exchange(
+        make_handler(build_router(kernel)), "POST", "/kernel/runs",
+        body=json.dumps({"task": task()}).encode(),
+    )
+    assert response.status == 201
+    run = kernel.store.find_run_by_task_id(task()["task_id"])
+    assert run is not None
+    assert json.loads(response.read()) == {"run": {
+        "run_id": run.run_id, "task_id": run.task_id, "status": "queued", "truncated": True,
+    }}
+
+
+def test_cors_allows_exact_origins_and_handles_preflight():
+    router = Router()
+    router.get("/check", lambda request: Response.json({"ok": True}))
+    allowed = "http://localhost:5173"
+    handler = make_handler(router, cors_origins=(allowed,))
+    normal = exchange(handler, "GET", "/check", origin=allowed)
+    assert normal.status == 200
+    assert normal.getheader("Access-Control-Allow-Origin") == allowed
+    assert normal.getheader("Vary") == "Origin"
+    assert normal.getheader("Access-Control-Allow-Methods") is None
+    preflight = exchange(handler, "OPTIONS", "/check", origin=allowed)
+    assert preflight.status == 204
+    assert preflight.getheader("Access-Control-Allow-Origin") == allowed
+    assert preflight.getheader("Vary") == "Origin"
+    assert preflight.getheader("Access-Control-Allow-Methods") == "GET, POST, OPTIONS"
+    assert preflight.getheader("Access-Control-Allow-Headers") == "Content-Type, Authorization"
+    assert preflight.getheader("Content-Length") is None
+    assert preflight.read() == b""
+
+    for method, status in (("GET", 200), ("OPTIONS", 204)):
+        denied = exchange(handler, method, "/check", origin="http://localhost:5174")
+        assert denied.status == status
+        assert not any(name.lower().startswith("access-control-") for name, _ in denied.getheaders())
+        assert denied.getheader("Vary") is None
+    disabled = exchange(make_handler(router), "OPTIONS", "/check", origin=allowed)
+    assert disabled.status == 405
+    assert disabled.getheader("Access-Control-Allow-Origin") is None
+
+
+def test_cancel_route_returns_settled_run_and_missing_run_is_404(kernel_routes):
+    post, kernel = kernel_routes
+    submitted = post("/kernel/runs", body={"task": task("late-cancel")})
+    run_id = submitted.body["run"]["run_id"]
+    assert kernel.runtime.execute_once(run_id).status.value == "succeeded"
+
+    response = post(f"/kernel/runs/{run_id}/cancel")
+    assert response.status == 200
+    assert response.body["run"]["status"] == "succeeded"
+    with pytest.raises(HttpError) as absent:
+        post("/kernel/runs/absent/cancel")
+    assert absent.value.status == 404
+    assert str(absent.value) == "run not found: absent"
+
+
+@pytest.mark.parametrize("final", [False, True])
+def test_concurrent_upload_chunks_at_same_offset_conflict(kernel_routes, monkeypatch, tmp_path, final):
+    post, kernel = kernel_routes
+    endpoint = "/kernel/inputs/chunk"
+    upload_id = "concurrent-upload-token"
+    upload_path = kernel.store.objects_root / "uploads" / upload_id
+    data = b"first chunk"
+    query = {"upload_id": [upload_id], "offset": ["0"], "final": [str(final)]}
+    appending, release = threading.Event(), threading.Event()
+    original_open = Path.open
+
+    def pause_first_append(path, mode="r", *args, **kwargs):
+        if path == upload_path and mode == "ab" and not appending.is_set():
+            appending.set()
+            assert release.wait(5)
+        return original_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", pause_first_append)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(post, endpoint, query=query, body=data)
+        try:
+            assert appending.wait(5)
+            duplicate = pool.submit(post, endpoint, query=query, body=b"duplicate")
+            with pytest.raises(TimeoutError):
+                duplicate.result(timeout=0.3)
+        finally:
+            release.set()
+        response = first.result(timeout=5)
+        with pytest.raises(HttpError) as conflict:
+            duplicate.result(timeout=5)
+        assert conflict.value.status == 409
+
+    if not final:
+        assert response.status == 200
+        assert response.body["offset"] == len(data)
+        response = post(endpoint, query={**query, "offset": [str(len(data))], "final": ["true"]}, body=b"")
+    assert response.status == 201
+    uploaded = response.body["input"]
+    destination = tmp_path / "uploaded"
+    kernel.store.materialize_input(uploaded["input_id"], destination)
+    assert destination.read_bytes() == data
 
 
 def terminal(client, run_id):
@@ -194,6 +433,23 @@ def test_local_first_client_downloads_when_locator_cannot_be_used(
         "sha256": digest,
         "source": "download",
     }
+
+
+def test_artifact_download_rejects_empty_truncated_chunk(tmp_path, monkeypatch):
+    client = KernelClient("http://127.0.0.1:19700")
+    digest = hashlib.sha256(b"prefix and remaining bytes").hexdigest()
+    chunks = iter((b"prefix", b""))
+    offsets = []
+
+    def artifact_chunk(run_id, artifact_id, *, offset, max_bytes):
+        offsets.append(offset)
+        return {"data_base64": base64.b64encode(next(chunks)).decode(),
+                "sha256": digest, "truncated": True}
+
+    monkeypatch.setattr(client, "artifact_chunk", artifact_chunk)
+    with pytest.raises(KernelError, match="artifact download stalled: empty chunk before end of artifact"):
+        client.download_artifact_to("run", "artifact", str(tmp_path / "downloaded"))
+    assert offsets == [0, len(b"prefix")]
 
 
 @pytest.mark.parametrize("local", [False], indirect=True)
