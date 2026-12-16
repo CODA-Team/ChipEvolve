@@ -11,7 +11,7 @@ from copy import deepcopy
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
-from . import grid
+from . import grid, timing_regressions
 from .measurements import TRANSITIONS, measure_fields
 
 if TYPE_CHECKING:
@@ -38,6 +38,7 @@ TIMING = {"corner", "check", "startpoint", "endpoint", "group", "limit"}
 TASKS = {
     "measure": ({"measures", "to"}, {"measures"}),
     "stage_review": ({"to", "criteria"}, {"to"}),
+    "timing_regressions": ({"to", "check", "limit"}, {"to"}),
     "fanout_review": (set(), set()),
     "critical_review": ({"check", "group", "corner"}, {"check"}),
     "inventory_history": ({"via", "to"}, {"to"}),
@@ -335,6 +336,7 @@ def verify_facts(
             and data["selectors"] == query
             and _verified_links(data, snapshot_id, query)
             and grid.verified(data, query)
+            and timing_regressions.verified(data, query)
             and actual == data["receipt"] == response["evidence"][0]["sha256"]
             and (receipt is None or actual == receipt)
             and isinstance(data["answer"], dict)
@@ -581,7 +583,7 @@ class FactSession:
             "type": "function",
             "name": "chip_facts",
             "strict": False,
-            "description": "Read stored EDA facts. metrics needs names. critical ranks sampled paths with delay split (check defaults setup, limit 1 per check). profile adds peak reported slew/load. instance/net need name. pair adds with_instance for distance and shared SIGNAL nets. inventory counts. changes or compare (metrics with names) need to, candidate minus baseline. summary on metrics needs timing and physical aliases. review combines compare, worst paths and master changes with to, timing, physical, to_timing, to_physical. instance_links, macro_links, net_links take name. shared_links adds with_instance. All accept limit, to and optional via. pin_counts needs members. receivers, nearest need name. fanout, largest, nearest use limit. movement needs name and to, turnover needs to. path_map, peak_load (startpoint and endpoint) join physical. path_review takes check and exact endpoints. path_history adds to, optional via. path_trace takes check and exact endpoints, optional via/to and sections (timing,pins,peaks,footprint,increments). net_history takes name, to and optional via. directed needs endpoint, check and a timing supplement. measure takes comma-separated measures (names or comparisons), with to for changes. stage_review needs to for inventory, changes and destination worst paths and fanout. Optional criteria e.g. setup_slack_ns<0,max_fanout>=100 (all must match). critical_review needs check for the worst stored path. fanout_review joins the highest fanout SIGNAL net to its receivers. inventory_history needs to, optional via. grid_rank ranks overflow for comma-separated layers. hotspots adds overlapping cells and macro names. Both accept limit. stage_facts takes comma-separated sections inventory,core,clocks,max,min. region_macros adds macro names. region_counts needs bbox_um [left,bottom,right,top] with positive intersection. Respect missing fields and sample limits.",
+            "description": "Read stored EDA facts. metrics needs names. critical ranks sampled paths with delay split (check defaults setup, limit 1 per check). profile adds peak reported slew/load. instance/net need name. pair adds with_instance for distance and shared SIGNAL nets. inventory counts. changes or compare (metrics with names) need to, candidate minus baseline. summary on metrics needs timing and physical aliases. review combines compare, worst paths and master changes with to, timing, physical, to_timing, to_physical. instance_links, macro_links, net_links take name. shared_links adds with_instance. All accept limit, to and optional via. pin_counts needs members. receivers, nearest need name. fanout, largest, nearest use limit. movement needs name and to, turnover needs to. path_map, peak_load (startpoint and endpoint) join physical. path_review takes check and exact endpoints. path_history adds to, optional via. path_trace takes check and exact endpoints, optional via/to and sections (timing,pins,peaks,footprint,increments). net_history takes name, to and optional via. directed needs endpoint, check and a timing supplement. measure takes comma-separated measures (names or comparisons), with to for changes. stage_review needs to for inventory, changes and destination worst paths and fanout. Optional criteria e.g. setup_slack_ns<0,max_fanout>=100 (all must match). timing_regressions needs to for paired slack changes (check defaults both, limit per check). critical_review needs check for the worst stored path. fanout_review joins the highest fanout SIGNAL net to its receivers. inventory_history needs to, optional via. grid_rank ranks overflow for comma-separated layers. hotspots adds overlapping cells and macro names. Both accept limit. stage_facts takes comma-separated sections inventory,core,clocks,max,min. region_macros adds macro names. region_counts needs bbox_um [left,bottom,right,top] with positive intersection. Respect missing fields and sample limits.",
             "parameters": {
                 "type": "object",
                 "properties": properties,

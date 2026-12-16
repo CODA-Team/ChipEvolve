@@ -1,5 +1,13 @@
 # Data Interface contract 0.2
 
+## Paired timing regressions
+
+SDK 0.2.3.dev25 with Data Foundation 0.2.2.dev14 supports the read-only task `timing_regressions` with required `to`, optional `check` (setup, hold or both, default both) and `limit` (1 to 10 per check, default 1). Use distinct original stages of the same design, revision and run. The stage question `place to global_route timing regressions` takes no endpoint names. A ranked request such as `place to global_route hold timing regressions top 3` must specify one check. Ambiguous scope, an extra condition, an execution request or a request for causal attribution remains unresolved.
+
+The answer includes independent sample minima, unique pair counts, ambiguous and missing rows, negative slack crossings and the largest signed declines in ps. Only exact native endpoints, group, analysis, corner, check, path type, clocks and clock edges can match. Changes are target minus source. Setup uses required minus arrival and hold the reverse. Arrival changes include the first source point, cell and wire increments over the original data sequence and a residual. Slack also retains a residual. Only unique shared adjacent segments with the same classification are compared. Stage timing inputs may differ. Never infer sign-off or physical causes from this comparison.
+
+Full packets retain both timing input sets and unmatched negative samples. SDK checks include stage roles, counts, selected sequence proof presence and numerical balances. Use `StageSession.select_timing_gaps(receipt, check="setup", side="after")` to project a retained verified packet. Use `before` for the first stage. Each item gives the full key, local path ID, slack in ps and reason (`absent_endpoints`, `different_context` or `ambiguous`). Empty lists are valid for a covered check. Partial comparisons, missing checks and missing receipts are errors for this projection. Retrieve a saved packet through `session.replay` with an independently retained receipt first. No field implies permission to run additional analyses.
+
 ## Measured conditions
 
 In 0.2.3.dev20 `FactSession.ask` and `ask_many` can evaluate complete

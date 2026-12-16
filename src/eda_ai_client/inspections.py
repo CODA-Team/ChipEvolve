@@ -384,6 +384,18 @@ def _inspection(question: str, stages: Mapping[str, str]) -> dict[str, str] | No
                 opts = dict(task="net_history", name=net[1] or net[2], to=stages[end])
             elif via:
                 return None
+            elif regression := re.fullmatch(
+                rf"(?:检查|复核|review |check )?(?:({_CHECK})\s*)?(?:时序退化|时序劣化|timing regressions?)(?:\s*(?:前\s*({_COUNT})\s*条|top +({_COUNT})))?",
+                request,
+                _FLAGS,
+            ):
+                opts = dict(task="timing_regressions", to=stages[end])
+                if regression[1]:
+                    opts["check"] = _check(regression[1])
+                if regression[2] or regression[3]:
+                    if not regression[1]:
+                        return None  # A pooled rank is not a separate rank per check.
+                    opts["limit"] = regression[2] or regression[3]
             elif review := re.fullmatch(
                 r"(?:stage review|review (?:the )?stage transition|阶段体检|阶段复核|做一次阶段体检)(?:[：:,，] *(.+))?",
                 request,
@@ -842,6 +854,10 @@ class StageSession(FactSession):
                 else labels[:2]
             )
             prefix = origin + " -> " + target + " "
+            if isinstance(question, str) and re.search(
+                r"时序退化|时序劣化|timing regression", question[:4096], _FLAGS
+            ):
+                return [prefix + ("检查时序退化" if cn else "timing regressions")]
             examples.append(prefix + ("阶段体检" if cn else "stage review"))
             examples.append(
                 prefix
@@ -902,6 +918,23 @@ class StageSession(FactSession):
                 result, status="needs_investigation", reason="shared net list truncated"
             )
         return result
+
+    def select_timing_gaps(
+        self, receipt: str, *, check: str, side: str = "after"
+    ) -> list[dict[str, Any]]:
+        """List unmatched negative rows in an already verified comparison. No I/O."""
+        if side not in ("before", "after") or check not in ("setup", "hold"):
+            raise ValueError("select a side and a single timing check")
+        packet = self.proof(receipt)
+        if (
+            packet["status"] != "available"
+            or packet["data"]["selectors"]["task"] != "timing_regressions"
+            or check not in packet["data"]["answer"]["checks"]
+        ):
+            raise ValueError(
+                "expected a complete timing comparison covering this check"
+            )
+        return packet["data"]["proof"][side + ".sample"]["negative_gaps"][check]
 
     def path_reader(
         self,

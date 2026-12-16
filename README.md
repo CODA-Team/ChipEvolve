@@ -9,9 +9,33 @@ python -m pip install --no-index ./eda_ai_client-*.whl
 python examples/verify_example.py
 ```
 
+## 不知道路径名，怎么查时序退化
+
+SDK 0.2.3.dev25 和数据服务 0.2.2.dev14 支持一次读取两个阶段的已存时序样本。
+
+```bash
+chip-sheet --url "$DATA_URL" --run "$RUN" --save timing.json '从布局到全局布线，检查时序退化'
+```
+
+单独检查某一类可用 `布局 → 全局布线，setup 时序退化前 3 条`。先看每侧的负裕量有多少能配对，再看配对中新转负的样本和退化排名。两次最差记录可能来自不同端点。相同起终点也可能经过不同的数据引脚。时钟设置、约束文件或寄生参数的变化会限制结论。程序不判断原因或发起补查。
+
+```python
+from eda_ai_client import EdaAiClient, StageSession
+
+def review(url, run_id):
+    stages = StageSession.from_run(EdaAiClient(data_url=url), run_id, ["place", "global_route"])
+    result = stages.ask("从布局到全局布线，检查时序退化")
+    if result["status"] != "available":
+        return result
+    gaps = stages.select_timing_gaps(result["receipt"], check="setup")
+    return result, gaps
+```
+
+`gaps` 含后一个阶段无法配对的负裕量样本。每条都有原始名称、条件、裕量和原因。按需传入 `side="before"` 查看前一阶段。两次读取共用已经核验的证明，提取清单无需网络。详见[接口契约](CONTRACT.md#paired-timing-regressions)。
+
 ## 只有运行号，怎样一次交付多项检查
 
-安装 SDK 0.2.3.dev24。给出数据服务、流程运行号和每项的完整原话。
+安装 SDK 0.2.3.dev25。给出数据服务、流程运行号和每项的完整原话。
 
 ```bash
 chip-sheet --url "$DATA_URL" --run "$RUN" \
