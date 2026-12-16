@@ -25,6 +25,7 @@ from query_agent.domain.investigation import (
     ReadOperation,
 )
 from query_agent.ports.investigation import (
+    FactPlanner,
     InvestigationAnalysisPort,
     InvestigationDataPort,
     InvestigationModel,
@@ -44,6 +45,7 @@ from .investigation_context import (
     operation_views,
     scalar_first,
 )
+from .stored_answer import stored_answer
 
 _SKILLS = (
     "timing-degradation",
@@ -71,6 +73,7 @@ class InvestigationService:
         skills: SkillProvider,
         model: InvestigationModel | None = None,
         judgment: InvestigationJudgmentPort | None = None,
+        planner: FactPlanner | None = None,
         handoff_permissions: dict[str, list[BufferPermission]] | None = None,
     ) -> None:
         self.data, self.analysis, self.store, self.skills, self.model = (
@@ -80,6 +83,7 @@ class InvestigationService:
             skills,
             model,
         )
+        self.planner = planner
         self.judgment = judgment
         self.handoff_permissions = handoff_permissions or {}
 
@@ -90,6 +94,7 @@ class InvestigationService:
         *,
         budget: InvestigationBudget | None = None,
         use_skills: bool = True,
+        prepare_evidence: bool = False,
     ) -> InvestigationState:
         if not snapshot_ids or len(set(snapshot_ids)) != len(snapshot_ids):
             raise InvestigationPolicyError(
@@ -112,18 +117,65 @@ class InvestigationService:
                 )
                 for scope in scopes
             ]
-        quick = any(scope.fact_domains for scope in scopes) and fact_question(question)
+        limits = budget or InvestigationBudget()
+        operation = (
+            self.planner.plan(question, scopes)
+            if self.planner and self.judgment is None and limits.max_steps >= 2
+            else None
+        )
+        quick = operation is not None or (
+            any(scope.fact_domains for scope in scopes) and fact_question(question)
+        )
+        complete_request = operation is not None
+        if (
+            prepare_evidence
+            and not complete_request
+            and self.planner
+            and self.judgment is None
+            and limits.max_steps >= 2
+            and limits.max_tool_calls >= 2
+        ):
+            operation = self.planner.prepare(question, scopes)
         state = InvestigationState(
             investigation_id="inv-" + uuid.uuid4().hex,
             question=question,
             scopes=scopes,
-            budget=budget or InvestigationBudget(),
+            budget=limits,
             fact_mode=quick,
             deferred_skills=quick and use_skills,
             skills=self.skills.load(list(_SKILLS)) if use_skills and not quick else [],
         )
         self.store.save(state, 0)
         self._judge(state, "route", {"question": state.question})
+        if operation is not None:
+            try:
+                self.apply(
+                    state,
+                    InvestigationDecision(
+                        action="read",
+                        reads=[operation],
+                        reasoning_summary="Read explicitly scoped stored facts."
+                        if complete_request
+                        else "Initial evidence only. Investigate further.",
+                    ),
+                )
+                if (
+                    complete_request
+                    and state.evidence
+                    and state.status == InvestigationStatus.ACTIVE
+                ):
+                    answer = stored_answer(state.evidence[0], state.question)
+                    if answer is not None:
+                        self.apply(
+                            state,
+                            InvestigationDecision(
+                                action="answer",
+                                answer=answer,
+                                reasoning_summary="Deliver verified evidence.",
+                            ),
+                        )
+            except InvestigationBudgetExceeded as exc:
+                self.stop_for_budget(state, exc)
         return state
 
     def context(self, state: InvestigationState) -> str:

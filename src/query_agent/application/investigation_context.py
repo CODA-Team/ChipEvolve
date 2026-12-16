@@ -118,10 +118,12 @@ units, corner and limitations. Never invent facts or claim causality.
 Metrics scope: task=metrics names=WS,WNS,TNS,HOLD_WS,HOLD_WNS,HOLD_TNS,AREA,POWER_TOTAL
 (select only requested names; WS signed, WNS clipped at zero). Optional corner, scene.
 Timing: task=critical check=setup|hold|both limit=1..10 per check (default setup, 1).
-Includes endpoints, slack, arrival, required and adjacent source_path cell/wire
+Use profile instead for peak reported slew/load. Both include endpoints,
+slack, arrival, required and adjacent source_path cell/wire
 increments. Optional endpoint,startpoint,group,corner. Stored sample only. No match
 cannot establish absence. Never transfer path IDs across snapshots.
 Physical: task=inventory, task=instance name=..., task=net name=... (limit on examples).
+task=pair name=... with_instance=... compares bboxes and shared SIGNAL nets.
 Metrics scope: task=summary timing={id} physical={id} combines these domains for
 one run and database. Optional names and check. For comparisons start on baseline,
 to={candidate id}, task=compare with names, or task=changes on physical snapshots.
@@ -136,15 +138,17 @@ def fact_question(question: str) -> bool:
     """Use the smaller catalog only for recognizable fact requests."""
     return bool(
         re.search(
-            r"\b(wns|ws|tns|area|power|slack|setup|hold|fanout|instance|net|"
-            r"inventory|critical|metrics?|ppa|worst|paths?)\b|"
-            "面积|功耗|时序|路径|扇出|实例|指标|裕量|单元|网络",
+            r"(?<![a-z0-9_])((?:hold_)?(?:wns|ws|tns)|area|power|slack|setup|hold|"
+            r"fanout|instances?|nets?|macros?|inventory|critical|metrics?|ppa|worst|"
+            r"paths?|slew|capacitance)(?![a-z0-9_])|"
+            "面积|功耗|时序|路径|扇出|实例|指标|裕量|单元|网络|宏块|宏单元|电容",
             question,
             re.I,
         )
         and not re.search(
             r"why|caus|hypothes|diagnos|handoff|fail|fresh|rerun|constraint|"
-            "原因|根因|为什么|分析|故障|失败|假设|重新|约束|交接",
+            r"native|root cause|"
+            "原因|根因|为什么|为何|分析|故障|失败|假设|重新|重跑|约束|交接|原生",
             question,
             re.I,
         )

@@ -16,6 +16,7 @@ from pydantic import TypeAdapter
 
 from query_agent.adapters.investigation.analysis import ToolkitAnalysis
 from query_agent.adapters.investigation.data import ScopedDataReads
+from query_agent.adapters.investigation.questions import StoredQuestions
 from query_agent.adapters.investigation.scope import resolve_requests
 from query_agent.adapters.investigation.skills import InstalledInvestigationSkills
 from query_agent.adapters.investigation.store import JsonInvestigationStore
@@ -28,6 +29,8 @@ from query_agent.application.investigation import (
     InvestigationBudgetExceeded,
     InvestigationService,
 )
+from query_agent.application.investigation_context import fact_content
+from query_agent.application.stored_answer import stored_answer
 from query_agent.domain.handoff import BufferPermission, HandoffPackage
 from query_agent.domain.investigation import (
     InvestigationBudget,
@@ -77,6 +80,11 @@ def service(args: argparse.Namespace) -> InvestigationService:
         )
     return InvestigationService(
         data=reader,
+        planner=StoredQuestions()
+        if args.command == "investigate"
+        and not args.manual
+        and args.output != "context"
+        else None,
         analysis=ToolkitAnalysis(client, execution, reader),
         store=JsonInvestigationStore(root / "investigations"),
         skills=InstalledInvestigationSkills(),
@@ -126,7 +134,9 @@ def add_commands(commands: Any) -> None:
             "--codex-mode", choices=("hosted", "turns"), default="turns"
         )
         parser.add_argument(
-            "--output", choices=("state", "context", "observation"), default="state"
+            "--output",
+            choices=("state", "context", "observation", "answer"),
+            default="state",
         )
         if name == "investigate":
             parser.add_argument("question")
@@ -138,6 +148,17 @@ def add_commands(commands: Any) -> None:
             parser.add_argument("--max-tool-calls", type=int, default=32)
             parser.add_argument("--max-read-bytes", type=int, default=262144)
             parser.add_argument("--no-skills", action="store_true")
+            mode = parser.add_mutually_exclusive_group()
+            mode.add_argument(
+                "--prepare-evidence",
+                action="store_true",
+                help="try one stored read before deeper investigation",
+            )
+            mode.add_argument(
+                "--manual",
+                action="store_true",
+                help="skip automatic verified stored answers",
+            )
         elif name != "receive-handoff":
             parser.add_argument("investigation_id")
         if name == "act":
@@ -162,6 +183,34 @@ def add_commands(commands: Any) -> None:
             parser.add_argument("--package-sha256", required=True)
             parser.add_argument("--proposal", type=Path, required=True)
             parser.add_argument("--receiver-output", type=Path, required=True)
+
+
+def answer_view(state: InvestigationState) -> dict[str, Any]:
+    """Retain the full claim set for general investigations, omit all traces."""
+    view: dict[str, Any] = {
+        "investigation_id": state.investigation_id,
+        "status": state.status.value,
+    }
+    if state.answer is None:
+        return {
+            **view,
+            "answer": None,
+            "reason": state.stop_reason,
+            "missing": state.missing_evidence,
+            "evidence_ids": [e.evidence_id for e in state.evidence],
+        }
+    answer = state.answer
+    if answer.outcome == "answered" and len(state.evidence) == 1:
+        item = state.evidence[0]
+        facts = fact_content(item)
+        if facts and stored_answer(item, state.question) == answer:
+            return {
+                **view,
+                "answer": facts["answer"],
+                "evidence_id": item.evidence_id,
+                "receipt": facts["receipt"],
+            }
+    return {**view, "answer": answer.model_dump(mode="json")}
 
 
 def run_command(args: argparse.Namespace) -> int:
@@ -209,8 +258,13 @@ def run_command(args: argparse.Namespace) -> int:
                 max_read_bytes=args.max_read_bytes,
             ),
             use_skills=not args.no_skills,
+            prepare_evidence=args.prepare_evidence,
         )
-        if args.model != "host":
+        if args.model != "host" and state.status not in (
+            "answered",
+            "stopped",
+            "failed",
+        ):
             state = run_model(args, application, state)
     else:
         state = application.store.load(args.investigation_id)
@@ -279,6 +333,9 @@ def run_command(args: argparse.Namespace) -> int:
             args.package_output.write_text(package.model_dump_json(indent=2) + "\n")
             print(package.model_dump_json(indent=2))
             return 0
+    if args.output == "answer":
+        print(json.dumps(answer_view(state), ensure_ascii=False, separators=(",", ":")))
+        return 0 if state.status not in ("failed", "stopped") else 1
     if args.output == "observation":
         print(
             application.observation(

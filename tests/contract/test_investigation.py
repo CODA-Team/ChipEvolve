@@ -1375,3 +1375,151 @@ def test_reuse_requires_same_import_and_never_overrides_fresh(tmp_path: Path) ->
         state.operations[-1].kind == "read"
         and state.operations[-1].status == "succeeded"
     )
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "查下WNS",
+        "WNS是多少?",
+        "宏块数量是多少?",
+        "How many macros are there?",
+        "查HOLD_WS",
+    ],
+)
+def test_bilingual_fact_route(tmp_path: Path, question: str) -> None:
+    app, _ = service(tmp_path)
+    app.data = Facts()
+    assert app.create(question, ["s"]).fact_mode
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "news",
+        "internet",
+        "ghost_setup_error",
+        "为何WNS变差",
+        "重跑hold",
+        "fresh native setup",
+        "路径约束",
+    ],
+)
+def test_complex_or_unrelated_keeps_catalog(tmp_path: Path, question: str) -> None:
+    app, _ = service(tmp_path)
+    app.data = Facts()
+    assert not app.create(question, ["s"]).fact_mode
+
+
+def test_verified_question_precedes_model_and_keeps_checkpoint(tmp_path: Path) -> None:
+    from query_agent.adapters.investigation.questions import StoredQuestions
+
+    app, _ = service(tmp_path)
+    app.planner = StoredQuestions()
+    app.data = Facts()
+    state = app.create("查下WS", ["s"])
+    assert state.status == InvestigationStatus.ANSWERED and state.answer
+    assert state.answer.summary == "WS=0.25 ns"
+    view = investigation_cli.answer_view(state)
+    assert view["answer"]["WS"]["value"] == 0.25 and view["receipt"] == "a" * 64
+    assert (
+        len(json.dumps(view)) < 500
+        and view["evidence_id"] == state.evidence[0].evidence_id
+    )
+    assert state.answer.claims[0].evidence_ids == [state.evidence[0].evidence_id]
+    assert state.steps_used == 2 and state.tool_calls_used == 1
+    assert (
+        not state.skills
+        and "source-details" in app.store.load(state.investigation_id).model_dump_json()
+    )
+    assert not app.create("为什么WS变差", ["s"]).operations
+    assert not app.create("WS", ["s", "b"]).operations
+    assert not app.create(
+        "WS", ["s"], budget=InvestigationBudget(max_steps=1)
+    ).operations
+    limited = app.create("WS", ["s"], budget=InvestigationBudget(max_read_bytes=1024))
+    assert limited.status == InvestigationStatus.STOPPED and not limited.answer
+
+
+def test_automatic_incomplete_read_returns_to_investigation(tmp_path: Path) -> None:
+    from query_agent.adapters.investigation.questions import StoredQuestions
+
+    class Partial(Facts):
+        def read(self, operation: ReadOperation, scopes: list[FixedScope]) -> Evidence:
+            return (
+                super()
+                .read(operation, scopes)
+                .model_copy(update={"status": EvidenceStatus.PARTIAL})
+            )
+
+    app, _ = service(tmp_path)
+    app.planner = StoredQuestions()
+    app.data = Partial()
+    state = app.create("WS", ["s"])
+    assert not state.answer and not state.fact_mode and state.skills and state.evidence
+    assert investigation_cli.answer_view(state)["answer"] is None
+
+
+def test_planner_declines_ambiguous_and_extra_runs() -> None:
+    from query_agent.adapters.investigation.questions import StoredQuestions
+
+    planner = StoredQuestions()
+    a = scope().model_copy(update={"fact_domains": ("metrics",), "role": "baseline"})
+    b = scope("b").model_copy(
+        update={"fact_domains": ("metrics",), "role": "candidate"}
+    )
+    read = planner.plan("compare WS", [a, b])
+    assert read and read.path == "/snapshots/s/facts"
+    assert {v.name: v.value for v in read.arguments}["to"] == "b"
+    assert not planner.plan("compare WS", [a, b, b])
+    assert not planner.plan(
+        "compare WS",
+        [a, b, b.model_copy(update={"run_id": "another", "fact_domains": ("timing",)})],
+    )
+
+
+def test_initial_evidence_never_answers_a_larger_question(tmp_path: Path) -> None:
+    from query_agent.adapters.investigation.questions import StoredQuestions
+
+    class Physical(Facts):
+        def resolve_scope(self, snapshot_id: str, role: str) -> FixedScope:
+            return (
+                super()
+                .resolve_scope(snapshot_id, role)
+                .model_copy(update={"fact_domains": ("physical",)})
+            )
+
+    app, _ = service(tmp_path)
+    app.planner = StoredQuestions()
+    app.data = Physical()
+    question = "For instance U7 at finish, report bbox and analyze placement."
+    assert not app.create(question, ["s"]).operations
+    state = app.create(question, ["s"], prepare_evidence=True)
+    assert len(state.evidence) == 1 and state.status == InvestigationStatus.ACTIVE
+    assert not state.answer and state.tool_calls_used == 1 and state.steps_used == 1
+    assert not app.create(
+        question.replace("finish", "global_route"), ["s"], prepare_evidence=True
+    ).operations
+    assert not app.create(
+        question,
+        ["s"],
+        prepare_evidence=True,
+        budget=InvestigationBudget(max_tool_calls=1),
+    ).operations
+
+
+def test_preparation_checks_stage_of_target_scope_only() -> None:
+    from query_agent.adapters.investigation.questions import StoredQuestions
+
+    planner = StoredQuestions()
+    physical = scope().model_copy(update={"fact_domains": ("physical",)})
+    timing = physical.model_copy(
+        update={"stage": "timing", "snapshot_id": "t", "fact_domains": ("timing",)}
+    )
+    question = "For net _000_ at finish, report fanout and explain its impact."
+    op = planner.prepare(question, [physical, timing])
+    assert op and op.path == "/snapshots/s/facts"
+    assert (
+        planner.prepare(question.replace("finish", "timing"), [physical, timing])
+        is None
+    )

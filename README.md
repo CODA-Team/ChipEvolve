@@ -4,6 +4,30 @@ This project provides read-only evidence queries and durable, bounded timing
 investigations for ASIC physical design. Design facts come through the Data
 Interface SDK/HTTP; Toolkits owns OpenROAD commands and EF owns task execution.
 
+## Stored questions
+
+```bash
+python -m query_agent investigate 'WNS是多少？' --snapshot "$METRICS_ID" \
+  --state-root "$STATE_DIR" --data-url "$DATA_URL" --output answer
+```
+
+The investigate CLI attempts one complete stored question before invoking a model.
+The host binds one subject or two runs, baseline first. A unique snapshot is
+required for each requested domain. For `candidate review`, supply all three
+domains of each run. Full evidence and budgets remain in the normal checkpoint.
+`--output answer` emits the verified data, investigation ID, evidence ID and
+receipt on success. An active investigation can have a null answer. Retrieve
+details with `state` and the same state root. The default state output stays
+compatible. `--manual`, context output, explicit semantic judgments and budgets
+below two steps bypass automatic delivery. Failed and partial reads retain their
+evidence for investigation.
+
+For longer requests, `--prepare-evidence` can additionally make one scoped,
+budgeted initial read. An inferred starting point can never produce an automatic
+answer. Inspect the returned identifiers and complete the remaining work. This
+option requires at least two allowed tool calls. It never launches native tools.
+Application integrators opt in by injecting the StoredQuestions adapter.
+
 For stored engineering facts, an investigation on a capable Data Foundation
 can use one scoped read with path `/snapshots/{id}/facts` and separate string
 arguments such as `task=critical`, `check=both`, `limit=1`. The read verifies a

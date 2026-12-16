@@ -42,3 +42,13 @@ class SkillProvider(Protocol):
 
 class InvestigationModel(LanguageModel, Protocol):
     def set_timeout(self, seconds: float) -> None: ...
+
+
+class FactPlanner(Protocol):
+    """A pure, optional plan for one unambiguous stored question."""
+
+    def plan(self, question: str, scopes: list[FixedScope]) -> ReadOperation | None: ...
+
+    def prepare(
+        self, question: str, scopes: list[FixedScope]
+    ) -> ReadOperation | None: ...
