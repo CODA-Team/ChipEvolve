@@ -11,6 +11,7 @@ import json
 import math
 import re
 
+from . import inspections
 from .engineering import (
     instance_engineering,
     net_engineering,
@@ -28,6 +29,7 @@ from .queries import list_timing_paths
 _METRICS = {"names", "corner", "scene"}
 _TIMING = {"corner", "check", "startpoint", "endpoint", "group", "limit"}
 _TASKS = {
+    **inspections.TASKS,
     "metrics": (_METRICS, {"names"}),
     "critical": (_TIMING, set()),
     "profile": (_TIMING, set()),
@@ -112,6 +114,7 @@ class _Book:
         self.query = query
         self.missing = []
         self.proof = {}
+        self.selected_points = {}
 
     def cite(self, snapshot, label, refs, **basis):
         declared = {
@@ -238,8 +241,17 @@ class _Book:
             _pick(self.query, "corner startpoint endpoint group"), check=check
         )
         limit = self.query.get("limit", "1")
+        native = self.query["task"] in inspections.TASKS
         rows = list_timing_paths(
-            self.store, sid, dict(filters, sort="slack", limit=limit, detail="full")
+            self.store,
+            sid,
+            dict(
+                filters,
+                sort="slack",
+                limit=limit,
+                detail="full",
+                tie_break="native_names" if native else "report_order",
+            ),
         )
         result = {
             "domain": "stored sample only",
@@ -282,6 +294,7 @@ class _Book:
             data = [
                 point_si(p) for p in points if p.get("path_section") == "source_path"
             ]
+            self.selected_points[path["path_id"]] = data
             item = _pick(
                 path,
                 "path_id startpoint endpoint group corner slack_ns arrival_ns required_ns",
@@ -321,7 +334,9 @@ class _Book:
                 snapshot,
                 label,
                 path.get("evidence", []),
-                rank="minimum slack in ns, report order breaks ties",
+                rank="minimum slack in ns, native startpoint then endpoint"
+                if native
+                else "minimum slack in ns, report order breaks ties",
                 path_id=path["path_id"],
                 increments=inc["classification_basis"],
                 section=inc["scope"],
@@ -509,8 +524,12 @@ class _Book:
         timing, physical = (
             self.store.snapshot(self.query[prefix + k]) for k in ("timing", "physical")
         )
+        return timing, physical, self.database_identity(main, timing, physical)
+
+    @staticmethod
+    def database_identity(main, *others):
         hashes = []
-        for snapshot in (main, timing, physical):
+        for snapshot in (main, *others):
             if any(
                 not main.get(k) or main[k] != snapshot.get(k)
                 for k in ("design_id", "revision_id", "run_id")
@@ -522,7 +541,7 @@ class _Book:
             hashes.append(refs[0].get("sha256"))
         if len(set(hashes)) != 1 or not re.fullmatch("[0-9a-f]{64}", hashes[0] or ""):
             raise ValueError("summary needs the same design database SHA256")
-        return timing, physical, hashes[0]
+        return hashes[0]
 
     def review(self, main):
         other = self.store.snapshot(self.query["to"])
@@ -561,6 +580,8 @@ class _Book:
         }
 
     def answer(self, task, main):
+        if task in inspections.TASKS:
+            return inspections.inspect(self, main, task)
         if task in ("compare", "changes"):
             other = self.store.snapshot(self.query["to"])
             if (

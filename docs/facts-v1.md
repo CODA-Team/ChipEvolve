@@ -45,3 +45,26 @@ The source path excludes clock sections and time before the first data point. Ad
 The receipt is SHA-256 of the UTF-8 JSON object containing exactly `version`, `scope`, `snapshot_id`, `selectors` (excluding detail), `answer`, `missing_fields` and `proof`. Use Python JSON with sorted keys, compact separators, ensure_ascii=False and allow_nan=False. The full and compact variants share this receipt. The full proof maps labels to snapshot identities, registered artifact digests and available source locators and derivation details. Repeated evaluation conditions reference a full label through `same_conditions_as` within the packet. Path sequence hashes cover the available point ID, ordinal, pin, instance name and SI arrival in report order. Summary also carries the database SHA-256.
 
 The receipt secures a replay against an independently retained digest. It cannot authenticate an untrusted producer. Source checks on reads resolve registered identities. Check file bytes separately when independent verification is needed. Review proof content and access controls before sharing proprietary data. No server-side cache or retention is needed. Keep the full packet for offline use.
+
+## Whole-population and stage reports
+
+`pin_counts` uses native pin SigType and counts unconnected SIGNAL pins. `receivers` aggregates every receiving instance and the native driver and load relations. First and last examples are ordered by native name. A truncated driver list or incomplete geometry produces partial coverage.
+
+`fanout` ranks SIGNAL nets by native load count. `largest` ranks placed bbox areas, breaking ties by descending native name. `nearest` excludes the reference instance and compares Manhattan distances between box centers. Other name ties use ascending order. Rank comparisons retain integer DBUs, including twice the coordinate for centers. Invalid rows sort first so even a limit of one exposes a broken population. Verify the indexed and declared counts in the proof. Limits of 1 to 10 control only the answer size.
+
+`turnover` compares exact instance names. `movement` uses the lower-left placement location. `net_history` follows an exact native name. `path_history` matches a unique path with the same endpoints, check, group and corner at each stage. Supply `to` and optionally `via` for histories. Stages must be distinct within one design, revision and run. Differences are final minus first. Changes of constraints, parasitic estimates or clocks between stages prevent causal conclusions.
+
+`path_map`, `peak_load` and `path_review` resolve registered timing and physical sources, optionally using a named physical snapshot with the same database digest. The review joins native objects and connectivity to each ordered source_path occurrence. Clock sections are excluded. Reported maxima and adjacent increments use first occurrence for exact ties. Path slack ties use native startpoint then endpoint. Missing placement, incomplete mappings or ambiguous matches prevent a complete review.
+
+`directed` requires the parent snapshot, explicit check and endpoint, and a named timing supplement. The supplement must target that endpoint alone and match the original context and input artifact digests. A read never submits STA. A sample with the requested name is insufficient. The result is bounded by native report_checks selection and its per-endpoint limit.
+
+## Offline archive preparation
+
+When random writes to a shared disk dominate first import, build a separate archive on a fast local scratch volume. Reserve space for the database and WAL there, and a full new file on the destination volume. Prefer local SSD scratch. Use memory-backed space only after checking the user cgroup memory limit, current consumption and concurrent jobs. The command uses the same DataStore registration and normal checkpoint. It runs SQLite quick_check and checks registered counts on scratch. It then writes a private copy next to the destination, flushes it and compares its full SHA-256 with the source in a sequential read before exclusive publication. Keep active databases and live writers on separate paths. The destination must support hard links.
+
+```bash
+python -m openroad_app_data_foundation.build_archive --scratch "$FAST_VOLUME" \
+  --output "$ARCHIVES/new.sqlite" "$PLACE_EXPORT/query-data" "$ROUTE_EXPORT/query-data"
+```
+
+Save the printed SHA-256 with the input identities. The digest covers the entire archive file. A query receipt covers an individual request and its sources. Serve the archive with the usual read-only flags. This procedure leaves existing files and the normal online importer unchanged.
