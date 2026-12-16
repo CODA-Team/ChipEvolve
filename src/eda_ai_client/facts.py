@@ -38,7 +38,7 @@ TIMING = {"corner", "check", "startpoint", "endpoint", "group", "limit"}
 TASKS = {
     "measure": ({"measures", "to"}, {"measures"}),
     "stage_review": ({"to", "criteria"}, {"to"}),
-    "timing_regressions": ({"to", "check", "limit"}, {"to"}),
+    "timing_regressions": ({"to", "check", "limit", "coverage"}, {"to"}),
     "fanout_review": (set(), set()),
     "critical_review": ({"check", "group", "corner"}, {"check"}),
     "inventory_history": ({"via", "to"}, {"to"}),
@@ -136,6 +136,11 @@ def selectors(task: str, options: Mapping[str, Any]) -> dict[str, str]:
         raise ValueError(
             f"{task} requires {sorted(required)} and accepts {sorted(allowed)}"
         )
+    if (
+        task == "timing_regressions"
+        and options.get("coverage", "negative") != "negative"
+    ):
+        raise ValueError("timing coverage must be negative")
     if task == "stage_facts":
         names = (
             options["sections"].split(",")

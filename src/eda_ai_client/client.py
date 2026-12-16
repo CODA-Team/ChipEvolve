@@ -107,7 +107,7 @@ class EdaAiClient:
         performs transport only, preserving the complete response envelope.
         """
         if operation not in {"net-inventory", "analysis-setup", "timing-overview",
-                             "pin-engineering", "pin-inventory", "instance-power",
+                             "pin-engineering", "pin-inventory", "instance-power", "timing-gaps",
                              "compare-inventory"}:
             raise ValueError("unknown public analysis operation")
         path = "/snapshots/" + _segment(snapshot_id) + "/analyses/" + operation

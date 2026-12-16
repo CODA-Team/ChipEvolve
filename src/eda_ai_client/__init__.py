@@ -28,8 +28,14 @@ from .schemas import TOOL_NAMES, TOOL_SCHEMAS
 from .screen import compile_screen, screen_results, screen_text
 from .sheet import read_sheet
 from .stored_path import StoredPath
+from .timing import replay_timing, review_timing
+from .timing_review import timing_brief, timing_counts
 
 __all__ = [
+    "timing_counts",
+    "timing_brief",
+    "review_timing",
+    "replay_timing",
     "StageSession",
     "StoredPath",
     "compile_path_question",

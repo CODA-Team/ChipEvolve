@@ -9,6 +9,30 @@ python -m pip install --no-index ./eda_ai_client-*.whl
 python examples/verify_example.py
 ```
 
+## 目标阶段的负裕量有多少是新出现的
+
+使用 SDK 0.2.3.dev26、数据服务 0.2.2.dev15，补查还需要执行服务及 Toolkits 0.1.1.dev4。用同一个流程的两个原始阶段，先给基线，再给目标。无需查路径名。
+
+```bash
+chip-timing --url "$DATA_URL" --run "$RUN" --from place --to global_route --save review.json
+```
+
+默认只读。默认检查 setup 和 hold，也可用 `--check setup` 或 `--check hold`。输出的 `receipt` 是当前文件的 SHA-256，请独立保存。完整记录里有每条负裕量的原始定位、已有基线或缺失原因。只在明确允许执行原生分析后使用下面的命令。首次就允许补查时可用新文件并去掉 `--resume`。
+
+```bash
+chip-timing --url "$DATA_URL" --run "$RUN" --from place --to global_route \
+  --save review.json --resume --complete-missing
+```
+
+重复使用相同文件和参数。已保存执行号时 `--resume` 只轮询，未拿到提交响应时需再带 `--complete-missing` 以相同请求号恢复。一次只用一个进程写入可信文件。写入后保管最新摘要。可用 `--wait 0` 立即查状态，默认等 120 秒。返回码 0 表示所有目标负裕量样本都有基线，3 表示尚有未决项或作业未成功，2 表示参数或核验等错误。检查范围限于已存目标样本，不代表全设计通过。
+
+```bash
+chip-timing --save review.json --replay "$SHA256" --brief
+chip-timing --save review.json --replay "$SHA256" --columns newly_negative already_negative unresolved
+```
+
+离线核验不访问服务。短报可直接用于中文交付。指定列时每个检查一行，先 setup 后 hold，仅查一类时只返回一行。每行依次为指定的计数，始终同时核对未决数和退出码。用 `--rows` 查看逐条记录。这三个输出选项互斥，短报和计数不打印摘要。SDK 可调用 `review_timing(client, run, before, after, save, complete_missing=False)`、`replay_timing(raw, receipt)`，并把返回的 `summary` 交给 `timing_counts` 或 `timing_brief`。详见[补查契约](CONTRACT.md#timing-completion)。
+
 ## 不知道路径名，怎么查时序退化
 
 SDK 0.2.3.dev25 和数据服务 0.2.2.dev14 支持一次读取两个阶段的已存时序样本。
@@ -35,7 +59,7 @@ def review(url, run_id):
 
 ## 只有运行号，怎样一次交付多项检查
 
-安装 SDK 0.2.3.dev25。给出数据服务、流程运行号和每项的完整原话。
+安装 SDK 0.2.3.dev26。给出数据服务、流程运行号和每项的完整原话。
 
 ```bash
 chip-sheet --url "$DATA_URL" --run "$RUN" \

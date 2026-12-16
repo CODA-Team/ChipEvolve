@@ -64,7 +64,8 @@ def verified(data, query):
         rows = r["regressions"]
         new = r["worst_new_negative"]
         if (
-            n <= 0
+            n < 0
+            or (n == 0 and query.get("coverage") != "negative")
             or sum(r[k] for k in ("improved", "worsened", "unchanged")) != n
             or not 0 <= r["newly_negative"] <= r["worsened"]
             or len(rows) != min(int(query.get("limit", "1")), r["worsened"])

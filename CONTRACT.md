@@ -1,5 +1,37 @@
 # Data Interface contract 0.2
 
+## Timing completion
+
+SDK 0.2.3.dev26 uses Data Foundation 0.2.2.dev15. For a worksheet,
+`timing_regressions` accepts the additional selector `coverage=negative`.
+The service retains paired target negatives and both report locators
+in `after.sample.negative_pairs`. Gaps carry report locators. A complete
+worksheet can have zero shared pairs. The usual ranking without this
+selector still requires at least one unique pair per requested check.
+
+`review_timing(client, run, before, after, save, *, check="both", complete_missing=False, resume=False, wait_seconds=120)`
+pins two original scopes and stores a verified worksheet. Explicit completion
+can POST to `/snapshots/{before_id}/analyses/timing-gaps` with exactly
+`to`, `check`, the covered fact `receipt` (no limit) and a stable 32-digit
+lowercase hexadecimal `request_id`. Only 1 to 256 missing endpoint pairs
+with matching corner and analysis qualify. Reuse the exact intent and
+service after a lost response. GET the same path with ticket fields except
+`snapshot_id` plus `wait_seconds` in 0..120. A pending or failed job is
+partial with missing baselines. A successful execution may still lack
+individual paths. No polling or replay submits a job. Explicit completion
+may recover an intent without a ticket via the original idempotency key.
+
+Rows retain local target IDs, target `slack_ps`, report locators and source
+(stored, directed or missing). Only available baselines have `before_ps`,
+`delta_ps` and `newly_negative`. Nonnegative to negative counts as new.
+An EF report pointer refers to the individual native JSON in the batch.
+The worksheet never revises the original fact packet or its ranking.
+Use one writer per trusted file. The saved SHA-256 changes at checkpoints.
+`replay_timing(raw, receipt)` checks the file against an independently
+trusted digest and recomputes the worksheet. This does not authenticate
+the service or redownload EF bytes. The optional CLI output views
+`--brief`, `--rows` and `--columns` are mutually exclusive.
+
 ## Paired timing regressions
 
 SDK 0.2.3.dev25 with Data Foundation 0.2.2.dev14 supports the read-only task `timing_regressions` with required `to`, optional `check` (setup, hold or both, default both) and `limit` (1 to 10 per check, default 1). Use distinct original stages of the same design, revision and run. The stage question `place to global_route timing regressions` takes no endpoint names. A ranked request such as `place to global_route hold timing regressions top 3` must specify one check. Ambiguous scope, an extra condition, an execution request or a request for causal attribution remains unresolved.
