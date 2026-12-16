@@ -80,7 +80,11 @@ def _context(certified):
     current = certified.get("current")
     check = certified.get("path_check")
     if (
-        set(certified) - {"stages", "current", "path_check", "reports"}
+        set(certified)
+        - {"stages", "current", "path_check", "reports", "exact_paths", "vary_regions"}
+        or certified.get("exact_paths", "stored") not in ("stored", "fresh")
+        or (certified.get("exact_paths") == "fresh" and check is None)
+        or type(certified.get("vary_regions", False)) is not bool
         or not isinstance(certified.get("reports"), list)
         or not isinstance(stages, list)
         or not stages
@@ -128,7 +132,7 @@ def _plan(item, labels, current, check, scoped):
     )
 
 
-def _compile(questions, certified):
+def _proposals(questions, certified):
     scoped = isinstance(certified, dict)
     reports, labels, current, check = _context(certified)
     if questions is None or certified is None:
@@ -152,10 +156,29 @@ def _compile(questions, certified):
             current=current,
             path_check=check,
             scoped=scoped,
+            vary_regions=scoped and certified.get("vary_regions", False),
         )
         if match:
             item["answer_schema"] = match[0]
         plans.append(match[1] if match else None)
+    return items, plans
+
+
+def _compile(questions, certified):
+    items, plans = _proposals(questions, certified)
+    if isinstance(certified, dict) and certified.get("exact_paths") == "fresh":
+        for index, plan in enumerate(plans):
+            if not plan:
+                continue
+            if plan.get("task") == "path_trace":
+                plans[index] = dict(plan, task="fresh_path")
+            elif (
+                plan.get("task") != "fresh_path"
+                and "startpoint" in plan
+                and "endpoint" in plan
+            ):
+                # Those stored projections cannot prove a new exact-path run.
+                plans[index] = None
     return items, plans
 
 

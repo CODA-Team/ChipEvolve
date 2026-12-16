@@ -305,3 +305,158 @@ def test_cli_needs_explicit_mode_and_can_deliver_without_listing_pins(
     job.write_text(json.dumps(journal))
     assert main([*opts, "--resume", str(job)]) == 1
     assert len(c.posted) == 1
+
+
+def test_host_fresh_policy_never_releases_an_available_sample():
+    from .test_scoped_sheet import APPROVED, NEW
+
+    client = Client()
+    fresh = dict(APPROVED, exact_paths="fresh")
+    row = read_sheet(client, "run", [NEW], certified=fresh)
+    assert row["results"]["1"]["operation"] == "fresh-path"
+    assert row["summary"]["pending"][0]["analysis_stages"] == ORDER
+    assert "answer" not in row["results"]["1"] and not client.posted
+    offline = read_sheet(
+        None, "run", [NEW], certified=fresh, offline=True, **saved(row)
+    )
+    assert offline["results"] == row["results"] and "path_origin" not in offline
+    assert (
+        read_sheet(client, "run", [NEW], certified=APPROVED)["summary"]["completed"]
+        == 1
+    )
+    for opts in [dict(exact_paths=True), dict(path_check=None), dict(vary_regions=1)]:
+        with pytest.raises(ValueError):
+            read_sheet(client, "run", [NEW], certified=dict(fresh, **opts))
+
+
+def test_batch_checks_last_selection_before_submitting_or_writing(tmp_path):
+    from eda_ai_client.sheet_trace import analyze_sheet_paths
+
+    c = Client(gap=True)
+    sheet = read_sheet(c, "run", [FRESH, CN, "recompute " + EN, EN])
+    source = saved(sheet)
+    folder = tmp_path / "jobs"
+
+    def act(items, **kw):
+        return analyze_sheet_paths(c, **source, directory=folder, items=items, **kw)
+
+    items = {"1": "fresh", "2": "missing", "3": "fresh", "4": "missing"}
+    for bad in [
+        {},
+        dict(items, **{"4": "fresh"}),
+        dict(items, other="missing"),
+        {"1": True},
+    ]:
+        with pytest.raises(ValueError):
+            act(bad)
+    with pytest.raises(ValueError):
+        act(items, resume_only=True)
+    assert not folder.exists() and not c.posted
+    c.lose = True
+    with pytest.raises(OSError):
+        act(items)
+    with pytest.raises(ValueError):
+        act(items, resume_only=True)
+    assert len(c.posted) == 1
+    first = act(items, wait_seconds=0)
+    assert first["jobs"] == 3 and len(list(folder.iterdir())) == 2
+    assert all(
+        row["status"] == "pending" and "answer" not in row
+        for row in first["results"].values()
+    )
+    assert len(c.posted) == 4 and c.posted[0] == c.posted[1]
+    c.done = True
+    result = act(items, resume_only=True)
+    assert act(items) == result
+    assert len(c.posted) == 4 and result["jobs"] == 3
+    for i, j in [("1", "3"), ("2", "4")]:
+        left, right = result["results"][i], result["results"][j]
+        assert left["receipt"] == right["receipt"] and left["runs"] == right["runs"]
+        assert left["answer"]["stages"][0]["net_count"] == 1
+        assert right["answer"]["stages"][0]["data_pin_names"] == [A, "int", B]
+    # A damaged second journal must stop the batch before even the first POST.
+    for file in folder.iterdir():
+        record = json.loads(file.read_bytes())
+        if record["request"]["mode"] == "fresh":
+            file.unlink()
+        else:
+            record["jobs"]["place"]["request_id"] = "b" * 32
+            file.write_text(json.dumps(record))
+    with pytest.raises(ValueError):
+        act(items)
+    assert len(c.posted) == 4 and len(list(folder.iterdir())) == 1
+
+
+def test_region_slots_require_explicit_approval_and_keep_the_rule_literal():
+    from eda_ai_client.sheet import _compile
+
+    text = "In region [0, 1, 5, 9] um around M[1], count overlapping macros and standard cells at global_route. Require positive bbox intersection area; include partly overlapping instances."
+    shape = dict(
+        type="object",
+        properties={
+            k: dict(type="integer") for k in ("macro_count", "standard_cell_count")
+        },
+    )
+    config = dict(
+        stages=ORDER, reports=[dict(id="region", question=text, answer_schema=shape)]
+    )
+    new = text.replace("[0, 1, 5, 9]", "[-3, 1, 2.5, 3]").replace("M[1]", "top/N[2]")
+
+    def plan(question, **opts):
+        return _compile([question], dict(config, **opts))[1][0]
+
+    assert not plan(new)
+    assert plan(new, vary_regions=True) == dict(
+        task="region_counts", snapshot="global_route", bbox_um="[-3, 1, 2.5, 3]"
+    )
+    for bad in [
+        new + " Explain why.",
+        new.replace("um", "nm"),
+        new.replace("global_route", "place"),
+        new.replace("-3, 1", "3, 1"),
+        new.replace("positive", "nonnegative"),
+        new.replace("top/N[2]", "M or N"),
+    ]:
+        assert not plan(bad, vary_regions=True)
+
+
+def test_batch_reuses_stage_acknowledgments_and_rejects_conflicts(tmp_path):
+    from eda_ai_client import StageSession
+    from eda_ai_client.sheet_trace import _request
+    from eda_ai_client.trace import _prepare_path
+
+    c = Client()
+    sheet = read_sheet(c, "run", [FRESH])
+
+    run, labels, _, schema, path, binding = _request(
+        c, sheet, saved(sheet)["receipt"], "1", "fresh"
+    )
+    session = StageSession.from_run(c, run, labels)
+    shared = {}
+
+    def prepare(file):
+        return _prepare_path(
+            c,
+            session.stages,
+            **path,
+            journal=file,
+            mode="fresh",
+            schema=schema,
+            wait_seconds=0,
+            resume_only=False,
+            _binding=deepcopy(binding),
+            shared=shared,
+        )
+
+    a, _ = prepare(tmp_path / "a")
+    b, _ = prepare(tmp_path / "b")
+    assert not c.posted
+    a()
+    b()
+    assert len(c.posted) == 2
+    raw = json.loads((tmp_path / "b").read_bytes())
+    raw["jobs"]["place"]["run_id"] = "other"
+    (tmp_path / "b").write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="inconsistent runs"):
+        prepare(tmp_path / "b")
+    assert len(c.posted) == 2

@@ -77,7 +77,7 @@ def review(url, run_id):
 
 ## 只有运行号，怎样一次交付多项检查
 
-安装 SDK 0.2.3.dev29。给出数据服务、流程运行号和每项的完整原话。
+安装 SDK 0.2.3.dev30。给出数据服务、流程运行号和每项的完整原话。
 
 ```bash
 chip-sheet --url "$DATA_URL" --run "$RUN" \
@@ -178,6 +178,19 @@ chip-sheet --url "$DATA_URL" --run "$RUN" --certified approved.json \
   ]
 }
 ```
+
+如果流程要求所有指定起终点的路径都重新分析，在有序清单中加 `"exact_paths": "fresh"`，同时指定 `path_check`。原报告最差路径仍查原始报告。允许同一种矩形相交问题更换坐标时加 `"vary_regions": true`。区域由坐标确定，`around` 后的名称只作说明。重复匹配的模板会留待查。
+
+获准批量计算时，调用方保管原始清单字节、可信摘要和私有作业目录。先核对待办给出的模式和阶段。下面示例明确重算第 1 项，只补第 3 项缺少的阶段。
+
+```python
+from eda_ai_client.sheet_trace import analyze_sheet_paths
+
+batch = analyze_sheet_paths(client, saved, receipt=sha,
+                            items={"1": "fresh", "3": "missing"}, directory=job_dir)
+```
+
+只交付 `batch["results"]` 中状态为 `available` 的项。传入 `resume_only=True` 时只恢复已有回执，可导入完成结果，不提交新作业。详见[路径计算契约](CONTRACT.md#pending-path-calculations)。
 
 同一次运行重试时，在原命令中加 `--reuse answers.json --receipt "$SHA"`，另选一个新文件保存结果。摘要使用第一次返回并单独保存的值。在线重新确认快照和补查清单，只重取未完成或缺失的事实。另加 `--offline` 后完全不访问服务，仅使用原来精确匹配的证明。详见[清单契约](CONTRACT.md#stage-work-lists)。
 

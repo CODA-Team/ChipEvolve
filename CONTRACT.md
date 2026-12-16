@@ -171,13 +171,22 @@ contracts. Never expose `certified` to an untrusted question planner.
 
 SDK 0.2.3.dev27 also accepts an approved object in `certified`. Use an
 ordered, nonempty array of distinct stage labels in `stages` and an array
-of certified reports in `reports`. The only optional keys are `current`
+of certified reports in `reports`. Optional keys include `current`
 (one of these stages) and `path_check` (`setup` or `hold`). The latter is
 required for canonical exact path reports. The host certifies max/setup
 and min/hold equivalence for its exporter. All-stage path and cell
 comparisons use two or three stages and end at `current` if supplied.
 For cells, unchanged compares bbox, orientation, SIGNAL pin count and
 distinct SIGNAL net count across all named stages.
+
+From SDK 0.2.3.dev30 the ordered form accepts two more optional keys.
+`exact_paths="fresh"` requires `path_check` and withholds all exact endpoint
+trace answers until a new analysis is verified. It leaves worst-report
+reads unchanged. The default `"stored"` still honors explicit fresh wording.
+`vary_regions=true` permits different valid positive-area rectangles in
+microns and the accompanying `around` name on certified intersection
+questions. The supplied rectangle alone defines the region. The name is
+descriptive and does not establish its location. This option defaults to false.
 
 Only the object form expands substitution to checked path endpoints and
 connectivity names. Preserve quote boundaries and all text outside the
@@ -266,6 +275,17 @@ job file per request. A repeated explicit submission can recover a lost
 reply using the same sheet. A new online sheet can start new runs. Each
 authorized run is recorded before polling. A partial response cannot
 supply a multi-stage answer. Only a completed observation is projected.
+
+For multiple authorized selections use
+`eda_ai_client.sheet_trace.analyze_sheet_paths(client, saved, receipt=sha,
+items={"1": "fresh", "3": "missing"}, directory=private_dir)`.
+Validate all selections, live bindings and existing journals before any
+submission. Identical evidence and mode share a journal. Overlapping stage
+sets reuse acknowledgments by the key above. `jobs` counts distinct stage
+requests, including resumed runs. `results` is keyed by the selected IDs.
+Use `resume_only=True` to poll and import with previously recorded tickets.
+A failure during submission may leave some jobs running. Repeat the same
+authorized selection to recover missing acknowledgments.
 
 For `chip-trace --sheet FILE --receipt SHA --item ID`, choose one of
 `--fresh JOB`, `--complete-missing JOB`, or `--resume JOB`. With

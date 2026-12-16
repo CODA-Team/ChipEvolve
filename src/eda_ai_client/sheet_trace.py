@@ -1,4 +1,4 @@
-"""Explicit authorization for one pending observation in a trusted work list."""
+"""Explicit authorization for selected pending observations in a trusted work list."""
 
 from __future__ import annotations
 
@@ -9,21 +9,20 @@ from pathlib import Path
 
 from .client import EdaAiClient
 from .inspections import StageSession
-from .path_view import sections_for
+from .path_view import project_trace, sections_for
 from .sheet import _FORMAT, _load
 from .stored_path import StoredPath
 
 
-def _request(client, raw, receipt, item, mode):
-    if (
-        not isinstance(raw, bytes)
-        or hashlib.sha256(raw).hexdigest() != receipt
-        or not isinstance(item, str)
-        or not item
-        or mode not in ("fresh", "missing")
-    ):
-        raise ValueError("expected a trusted sheet, item ID and explicit path mode")
-    sheet = _load(raw)
+def _sheet(raw, receipt):
+    if not isinstance(raw, bytes) or hashlib.sha256(raw).hexdigest() != receipt:
+        raise ValueError("expected a trusted sheet")
+    return _load(raw)
+
+
+def _request(client, sheet, receipt, item, mode):
+    if not isinstance(item, str) or not item or mode not in ("fresh", "missing"):
+        raise ValueError("expected an item ID and explicit path mode")
     origin = sheet["path_origin"]
     created = origin["requested_at"]
     (question,) = [i for i in sheet["items"] if i["id"] == item]
@@ -116,7 +115,7 @@ def analyze_sheet_path(
 
     try:
         run, labels, scopes, schema, path, binding = _request(
-            client, saved, receipt, item, mode
+            client, _sheet(saved, receipt), receipt, item, mode
         )
     except (KeyError, TypeError, AttributeError, IndexError) as exc:
         raise ValueError(
@@ -146,3 +145,90 @@ def analyze_sheet_path(
         resume_only=resume_only,
         _binding=binding,
     )
+
+
+def analyze_sheet_paths(
+    client: EdaAiClient,
+    saved: bytes,
+    *,
+    receipt: str,
+    items: dict[str, str],
+    directory: Path,
+    wait_seconds: int = 60,
+    resume_only: bool = False,
+) -> dict:
+    """Authorize selected item IDs and modes. Validate all paths before any POST.
+
+    A common original proof and mode need one journal, even when projections
+    differ. Resume may import completed results but never submits a job.
+    """
+    from .trace import _prepare_path
+
+    if (
+        not isinstance(items, dict)
+        or not items
+        or not isinstance(directory, Path)
+        or directory.is_symlink()
+        or type(resume_only) is not bool
+        or type(wait_seconds) is not int
+        or not 0 <= wait_seconds <= 120
+    ):
+        raise ValueError(
+            "expected path selections, a journal directory and wait seconds in 0..120"
+        )
+    try:
+        sheet = _sheet(saved, receipt)
+        selected = {
+            item: _request(client, sheet, receipt, item, mode)
+            for item, mode in items.items()
+        }
+    except (KeyError, TypeError, AttributeError, IndexError) as exc:
+        raise ValueError(
+            "expected an original online sheet with pending paths"
+        ) from exc
+
+    groups = {}
+    sessions = {}
+    shared = {}
+    jobs = set()
+    for item, (run, labels, scopes, schema, path, binding) in selected.items():
+        mode = items[item]
+        key = (mode, binding[0])
+        if key not in groups:
+            order = tuple(labels)
+            if order not in sessions:
+                sessions[order] = StageSession.from_run(client, run, labels)
+            session = sessions[order]
+            if list(session.pinned_scopes()) != scopes:
+                raise ValueError("flow stage changed since lookup")
+            digest = hashlib.sha256(json.dumps([receipt, *key]).encode()).hexdigest()
+            journal = directory / (digest + ".json")
+            start, collect = _prepare_path(
+                client,
+                session.stages,
+                **path,
+                journal=journal,
+                mode=mode,
+                schema=None,
+                wait_seconds=wait_seconds,
+                resume_only=resume_only,
+                _binding=binding,
+                shared=shared,
+            )
+            jobs.update(j["request_id"] for j in binding[1].values())
+            groups[key] = start, collect, {}
+        groups[key][2][item] = schema
+
+    if not resume_only:
+        directory.mkdir(parents=True, exist_ok=True)
+    for start, _, _ in groups.values():
+        start()
+    results = {}
+    for _, collect, schemas in groups.values():
+        result = collect()
+        for item, schema in schemas.items():
+            row = project_trace(result, schema)
+            if row["status"] != "available":
+                row = {k: v for k, v in row.items() if k != "answer"}
+            results[item] = row
+    return dict(jobs=len(jobs), results=results)

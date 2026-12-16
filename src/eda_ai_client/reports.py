@@ -586,9 +586,32 @@ def _bound_names(text, plan):
     return tuple(words), fixed
 
 
-def _signature(text, plan, scoped=False):
+def _region_signature(text, plan):
+    # A certified rectangle may change in microns. The stage, units,
+    # positive-area rule and optional "around" role remain literal.
+    fixed = dict(plan)
+    box = fixed.pop("bbox_um")
+    hit = re.search(
+        rf"\bregion ({re.escape(box)}) (?:um|µm|μm)(?: around ({_IDENT}))?,",
+        text,
+        _FLAGS,
+    )
+    if not hit or text.count(box) != 1:
+        return None
+    words = [text[: hit.start(1)]]
+    if hit[2]:
+        words.append(text[hit.end(1) : hit.start(2)])
+        words.append(text[hit.end(2) :])
+    else:
+        words.append(text[hit.end(1) :])
+    return tuple(words), fixed
+
+
+def _signature(text, plan, scoped=False, vary_regions=False):
     """Separate verified role spans from the unchanged text around them."""
     task = plan["task"]
+    if scoped and vary_regions and task in ("region_counts", "region_macros"):
+        return _region_signature(text, plan)
     if scoped and (
         task in ("path_trace", "fresh_path")
         or task in ("macro_links", "net_links", "shared_links", "instance_links")
@@ -623,7 +646,14 @@ def _signature(text, plan, scoped=False):
 
 
 def match_report(
-    text, labels, templates, *, current=None, path_check=None, scoped=False
+    text,
+    labels,
+    templates,
+    *,
+    current=None,
+    path_check=None,
+    scoped=False,
+    vary_regions=False,
 ):
     """Require a unique approved contract. Never source names from the example."""
     if not isinstance(text, str) or not 0 < len(text) <= 4096:
@@ -651,7 +681,7 @@ def match_report(
                 return None
             match = schema, proposed
             continue
-        signature = _signature(example, plan, scoped)
+        signature = _signature(example, plan, scoped, vary_regions)
         if not signature or not text.startswith(signature[0][0]):
             continue
         # Check the entire new request with the original binding rules too.
@@ -660,7 +690,7 @@ def match_report(
         )
         if not proposed or proposed["task"] != plan["task"]:
             continue
-        if signature != _signature(text, proposed, scoped):
+        if signature != _signature(text, proposed, scoped, vary_regions):
             continue
         if match is not None:
             return None

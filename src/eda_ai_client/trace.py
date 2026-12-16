@@ -105,6 +105,41 @@ def analyze_path(
     Reuse one journal and the same stage order to continue. A partial response
     is never a conclusion. No operations are inferred from free-form text.
     """
+    submit, collect = _prepare_path(
+        client,
+        stages,
+        startpoint=startpoint,
+        endpoint=endpoint,
+        check=check,
+        journal=journal,
+        mode=mode,
+        sections=sections,
+        schema=schema,
+        wait_seconds=wait_seconds,
+        resume_only=resume_only,
+        _binding=_binding,
+    )
+    submit()
+    return collect()
+
+
+def _prepare_path(
+    client,
+    stages,
+    *,
+    startpoint,
+    endpoint,
+    check,
+    journal,
+    mode,
+    sections,
+    schema,
+    wait_seconds,
+    resume_only,
+    _binding,
+    shared=None,
+):
+    """Validate now. Defer journal writes and execution until the batch is ready."""
     if (
         mode not in ("fresh", "missing")
         or type(wait_seconds) is not int
@@ -132,10 +167,10 @@ def analyze_path(
     if _binding and initial["receipt"] != _binding[0]:
         raise ValueError("original path evidence changed since lookup")
     if initial["status"] == "available" and mode == "missing" and not journal.exists():
-        return project_trace(initial, schema)
+        return (lambda: None), (lambda: project_trace(initial, schema))
     gaps = {s + ".no_stored_match": s for s in stages}
     if any(item not in gaps for item in initial["missing"]):
-        return initial
+        return (lambda: None), (lambda: initial)
     targets = [
         s
         for s in stages
@@ -179,7 +214,7 @@ def analyze_path(
                 for s in targets
             },
         )
-        prior = _persist(journal, record)
+        prior = None
     jobs = record["jobs"]
     for entry in jobs.values():
         if (
@@ -204,65 +239,86 @@ def analyze_path(
     if resume_only and (not targets or any("run_id" not in j for j in jobs.values())):
         raise ValueError("unsubmitted stages require the original explicit command")
 
+    # One endpoint at the final stage may also be requested on its own.
+    # Share acknowledgments only after validating the original journal keys.
+    if shared is None:
+        shared = {}
+    for job in jobs.values():
+        if "run_id" in job:
+            key = job["request_id"]
+            if shared.setdefault(key, job["run_id"]) != job["run_id"]:
+                raise ValueError("inconsistent runs for one path request")
+
     def submit(stage):
         nonlocal prior
         entry = jobs[stage]
         if "run_id" not in entry:
-            entry["run_id"] = _submit(
-                client, stages[stage], entry, startpoint, endpoint
-            )
+            key = entry["request_id"]
+            if key not in shared:
+                shared[key] = _submit(
+                    client, stages[stage], entry, startpoint, endpoint
+                )
+            entry["run_id"] = shared[key]
             prior = _persist(journal, record, prior)
 
-    # A short wait can return while the first stage is still queued.
-    # Persist every explicitly authorized sheet job before polling any one.
-    if _binding:
-        for stage in targets:
-            submit(stage)
-    supplements = {}
-    aliases = {}
-    runs = {s: e["run_id"] for s, e in jobs.items() if "run_id" in e}
-    for i, stage in enumerate(targets):
-        if not _binding:
-            submit(stage)
-        entry = jobs[stage]
-        sid = stages[stage]
-        ticket = _ticket(sid, entry)
-        status = client.resume_endpoint(
-            ticket, wait_seconds=wait_seconds, import_result=True
-        )
-        runs[stage] = entry["run_id"]
-        if status.get("import_status") == "waiting_for_writer":
-            return dict(
-                status="pending",
-                stage=stage,
-                execution_status=status["status"],
-                import_status="waiting_for_writer",
-                runs=runs,
+    def start():
+        nonlocal prior
+        if prior is None:
+            prior = _persist(journal, record)
+        if _binding:
+            for stage in targets:
+                submit(stage)
+
+    def collect():
+        supplements = {}
+        aliases = {}
+        runs = {s: e["run_id"] for s, e in jobs.items() if "run_id" in e}
+        for i, stage in enumerate(targets):
+            if not _binding:
+                submit(stage)
+            entry = jobs[stage]
+            sid = stages[stage]
+            ticket = _ticket(sid, entry)
+            status = client.resume_endpoint(
+                ticket, wait_seconds=wait_seconds, import_result=True
             )
-        if status["status"] != "succeeded":
-            state = (
-                "pending"
-                if status["status"]
-                in ("queued", "running", "submitted", "pending", "admitted")
-                else "failed"
+            runs[stage] = entry["run_id"]
+            if status.get("import_status") == "waiting_for_writer":
+                return dict(
+                    status="pending",
+                    stage=stage,
+                    execution_status=status["status"],
+                    import_status="waiting_for_writer",
+                    runs=runs,
+                )
+            if status["status"] != "succeeded":
+                state = (
+                    "pending"
+                    if status["status"]
+                    in ("queued", "running", "submitted", "pending", "admitted")
+                    else "failed"
+                )
+                return dict(
+                    status=state,
+                    stage=stage,
+                    execution_status=status["status"],
+                    runs=runs,
+                    reason=status.get("terminal_reason"),
+                )
+            alias = f"trace-{i}"
+            supplements[alias] = ticket["snapshot_id"]
+            aliases[stage] = alias
+        verified = StageSession(client, stages, supplements=supplements)
+        result = verified.trace(list(stages), **output, supplements=aliases)
+        if _binding:
+            view = StoredPath(
+                verified.proof(result["receipt"]), receipt=result["receipt"]
             )
-            return dict(
-                status=state,
-                stage=stage,
-                execution_status=status["status"],
-                runs=runs,
-                reason=status.get("terminal_reason"),
-            )
-        alias = f"trace-{i}"
-        supplements[alias] = ticket["snapshot_id"]
-        aliases[stage] = alias
-    verified = StageSession(client, stages, supplements=supplements)
-    result = verified.trace(list(stages), **output, supplements=aliases)
-    if _binding:
-        view = StoredPath(verified.proof(result["receipt"]), receipt=result["receipt"])
-        if result["status"] == "available" and view.stages != tuple(stages):
-            raise EdaAiError("inconsistent directed proof")
-    return dict(project_trace(result, schema), runs=runs, supplements=supplements)
+            if result["status"] == "available" and view.stages != tuple(stages):
+                raise EdaAiError("inconsistent directed proof")
+        return dict(project_trace(result, schema), runs=runs, supplements=supplements)
+
+    return start, collect
 
 
 def _read_job(client, journal):
