@@ -89,6 +89,15 @@ chip-facts --result "$BASE" --candidate "$A" --candidate "$B" \
 
 `base` 是对应指标的基线值，`delta_AREA` 是候选面积减基线面积。多个条件须同时成立。WS 和 HOLD_WS 使用带符号的最差裕量，单位 ns。总功耗使用 W，实例面积使用 µm²。这里只比较实测数据，平台另行检查冻结约束。详见[筛选契约](CONTRACT.md#final-ppa-screening)。
 
+## 评审多个候选的功耗与时序
+
+```bash
+chip-facts --url "$DATA_URL" --result "$BASE" --candidate "$A" --candidate "$B" \
+  --tradeoffs --text
+```
+
+一次读取可得六项指标的帕累托前沿，以及降低功耗至少要让出的裕量。添加 `--loss-ps 0,0.167,2` 可直接问三档预算。要求面积和两项 TNS 不变差，setup 与 hold 最差裕量的损失分别不超过该档上限。总功耗必须降低。SDK 没有平台的冻结约束和搜索状态，宿主可通过 `screen_results(..., tradeoffs=True, eligible=run_ids)` 限定排名。查看[取舍规则和追问边界](CONTRACT.md#power-and-timing-tradeoffs)。
+
 ## 只交给宿主一句话
 
 宿主知道运行 ID 时，可以先把问题原样交给 SDK。能完整解析的请求只读取已有证据。下面这句同时取时钟表和已保存的最差 max 路径。

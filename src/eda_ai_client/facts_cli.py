@@ -52,6 +52,8 @@ def _screen(client, args):
         [json.loads(p.read_bytes()) for p in args.candidate],
         minimum=args.min,
         maximum=args.max,
+        tradeoffs=args.tradeoffs,
+        loss_ps=args.loss_ps,
         where=args.where or "",
         proofs=saved,
         on_proof=packets.__setitem__ if args.save else None,
@@ -171,6 +173,14 @@ def main(argv: list[str] | None = None) -> int:
         "--save", type=Path, help="write full verified JSON proof to a new file"
     )
     group = parser.add_mutually_exclusive_group(required=True)
+    parser.add_argument(
+        "--loss-ps", help="comma-separated maximum slack losses in ps for --tradeoffs"
+    )
+    group.add_argument(
+        "--tradeoffs",
+        action="store_true",
+        help="compare all six final metrics and slack budgets without choosing weights",
+    )
     group.add_argument(
         "--min",
         metavar="METRIC",
@@ -244,6 +254,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     try:
+        if args.loss_ps is not None and not args.tradeoffs:
+            raise ValueError("--loss-ps requires --tradeoffs")
         client = EdaAiClient(data_url=args.url)
         if args.ask is not None and args.result and args.candidate:
             plan = compile_screen(args.ask)
@@ -255,7 +267,7 @@ def main(argv: list[str] | None = None) -> int:
                     plan.get("maximum"),
                     plan["where"],
                 )
-        if args.min is not None or args.max is not None:
+        if args.tradeoffs or args.min is not None or args.max is not None:
             return _screen(client, args)
         if args.text:
             _grid_text_read(args)

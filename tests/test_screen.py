@@ -385,3 +385,185 @@ def test_explicit_run_subjects(question):
 )
 def test_subject_must_not_change_scope(question):
     assert compile_screen(question) is None
+
+
+def test_frontier_with_ties_and_exact_budget_breakpoints(cohort):
+    base, rows, calls = cohort
+    packets = {}
+    report = screen_results(
+        EdaAiClient(),
+        base,
+        rows,
+        tradeoffs=True,
+        loss_ps="100,99.999999999999999999999999,0,100.0",
+        on_proof=packets.__setitem__,
+    )
+    answer = report["answer"]
+    assert answer["baseline"]["WS"] == 0.3
+    assert answer["frontier"] == ["b"]
+    assert [r["dominated_by"] for r in answer["rows"]] == ["b", None, "a"]
+    assert answer["rows"][0]["better"] == ["POWER_TOTAL"]
+    assert answer["rows"][0]["worse"] == ["WS"]
+    steps = answer["power_steps"]
+    assert steps == [
+        dict(loss_ps="0", power_w=1, saving_uw="1000000", runs=["b"]),
+        dict(loss_ps="100", power_w=1, saving_uw="1000000", runs=["b", "a"]),
+    ]
+    assert [c["runs"] for c in answer["choices"]] == [
+        ["b", "a"],
+        ["b"],
+        ["b"],
+        ["b", "a"],
+    ]
+    assert "最多损失 100 ps" in screen_text(report)
+    assert "与基线相比" not in screen_text(report)
+    full = screen_results(object(), base, rows, tradeoffs=True, proofs=packets)
+    assert "与基线相比" in screen_text(full)
+    assert full["answer"]["rows"] == answer["rows"]
+    answer["choices"][0]["runs"].clear()
+    assert steps[1]["runs"] == ["b", "a"]
+    again = screen_results(
+        object(),
+        base,
+        rows,
+        tradeoffs=True,
+        proofs=packets,
+        eligible={"a", "c"},
+        where="POWER_TOTAL<base",
+        loss_ps="99,100",
+    )
+    assert [x["runs"] for x in again["answer"]["choices"]] == [[], ["a"]]
+    assert again["answer"]["choices"][0]["saving_uw"] is None
+    assert [x["failed"] for x in again["rejected"]] == [
+        ["not_eligible"],
+        ["POWER_TOTAL<base"],
+    ]
+    assert len(calls) == 3
+
+
+def test_power_steps_keep_all_ties_and_require_strict_savings_and_both_tns(cohort):
+    base, rows, _ = cohort
+    rows[:] = [
+        frame("same", 0.3, 2),
+        frame("a", 0.3, 1.4),
+        frame("b", 0.3, 1.4),
+        frame("c", 0.299, 1),
+        frame("d", 0.296, 1.1),
+    ]
+    for r in rows[1:3]:
+        r["metrics"][_FIELDS["HOLD_WS"][0]] = 0.0995
+    for field, value in (("TNS", -1), ("HOLD_TNS", -1), ("AREA", 101)):
+        bad = frame("bad-" + field, 0.5, 0.5)
+        bad["metrics"][_FIELDS[field][0]] = value
+        rows.append(bad)
+    report = screen_results(
+        EdaAiClient(), base, rows, tradeoffs=True, loss_ps="0,0.5,0.9,1,4"
+    )
+    answer = report["answer"]
+    assert [x["loss_ps"] for x in answer["power_steps"]] == ["0.5", "1"]
+    assert [x["runs"] for x in answer["choices"]] == [
+        [],
+        ["a", "b"],
+        ["a", "b"],
+        ["c"],
+        ["c"],
+    ]
+    assert answer["rows"][0]["better"] == answer["rows"][0]["worse"] == []
+    assert set(answer["frontier"]) == {
+        "same",
+        "a",
+        "b",
+        "c",
+        "bad-AREA",
+        "bad-TNS",
+        "bad-HOLD_TNS",
+    }
+    for candidate in answer["rows"]:
+        assert candidate["receipt"]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "",
+        None,
+        True,
+        [],
+        "0,,1",
+        "0.3ps",
+        "1e-3",
+        "-1",
+        "NaN",
+        "Infinity",
+        "0\n,1",
+        "0.1, why",
+        "12." + "3" * 25,
+    ],
+)
+def test_invalid_tradeoff_parameters_require_explicit_mode(cohort, bad):
+    base, rows, calls = cohort
+    with pytest.raises(ValueError):
+        screen_results(
+            EdaAiClient(),
+            base,
+            rows,
+            tradeoffs=True,
+            loss_ps=bad,
+            minimum="AREA" if bad is None else None,
+        )
+    with pytest.raises(ValueError):
+        screen_results(EdaAiClient(), base, rows, minimum="AREA", loss_ps="0")
+    assert not calls
+
+
+def test_tradeoff_never_skips_ineligible_evidence(cohort, monkeypatch):
+    base, rows, _ = cohort
+    no = screen_results(EdaAiClient(), base, rows, tradeoffs=True, eligible=set())
+    assert no["answer"]["rows"] == no["answer"]["power_steps"] == []
+    assert "没有符合条件" in screen_text(no)
+
+    def get(self, url, path, params):
+        row = next(x for x in rows if x["snapshot_ids"]["orfs"] == params["to"])
+
+        def change(data):
+            if row["run_id"] == "c":
+                data["missing_fields"].append("AREA")
+
+        return compare(base, row, params, change)
+
+    monkeypatch.setattr(EdaAiClient, "_get", get)
+    r = screen_results(EdaAiClient(), base, rows, tradeoffs=True, eligible={"a", "b"})
+    assert r["status"] == "partial" and r["answer"] is None
+    assert "无法判断全组" in screen_text(r)
+
+
+def test_cli_tradeoffs_and_budget_replay(cohort, tmp_path, capsys):
+    base, rows, calls = cohort
+    args = []
+    for r in [base, *rows]:
+        path = tmp_path / r["run_id"]
+        path.write_text(json.dumps(r))
+        args.extend(["--result" if r is base else "--candidate", str(path)])
+    path = tmp_path / "proofs.json"
+    assert main([*args, "--tradeoffs", "--save", str(path)]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["answer"]["frontier"] == ["b"]
+    assert (
+        main(
+            [
+                *args,
+                "--tradeoffs",
+                "--saved-comparisons",
+                str(path),
+                "--receipt",
+                result["receipt"],
+                "--loss-ps",
+                "100",
+                "--text",
+            ]
+        )
+        == 0
+    )
+    assert "最多损失 100 ps" in capsys.readouterr().out
+    assert main([*args, "--min", "AREA", "--loss-ps", "10"]) == 1
+    assert len(calls) == 3

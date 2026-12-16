@@ -748,3 +748,37 @@ if plan is not None:
   same measured inputs. Incomplete archives cannot reconstruct missing reads.
   CLI exit codes are 0 for a complete answer including an empty set, 2 for
   partial evidence and 1 for rejected data. Argument parsing errors exit 2.
+
+### Power and timing tradeoffs
+
+In 0.2.3.dev18 use `screen_results(client, reference, candidates, tradeoffs=True,
+loss_ps="0,0.167,2", eligible=run_ids)` or `chip-facts --result BASE --candidate A
+--candidate B --tradeoffs --loss-ps 0,0.167,2`. Omit the optional limits to
+see the breakpoints and all candidate deltas in the text view. The JSON
+always retains the details of a complete comparison. The SDK does not infer
+business eligibility. Apply the same `eligible` and `where` on each call.
+All evidence requirements in final PPA screening still apply.
+
+- The baseline is excluded. After filtering, maximize both signed worst
+  slacks and both TNS values, minimize instance area and total power. Each
+  row identifies improvements and regressions against the baseline.
+  A `dominated_by` witness is at least as good in all six and better in one
+  or more. Every row without a witness is in `frontier`, including ties.
+  `rejected` records failed checks. Missing evidence blocks the group answer.
+- `power_steps` includes each smallest common slack loss limit where the
+  set of minimum-power runs changes. Each slack is constrained separately.
+  Require strictly lower power and no increase in area or reduction in either
+  TNS relative to the baseline. Consider all eligible rows, including runs
+  tied on power that are dominated on other dimensions. `choices` answers
+  optional limits in order with repeats. Pass comma-separated nonnegative
+  decimals in ps. Arithmetic uses the decimal spelling of parsed measurements.
+  `loss_ps` and `saving_uw` are decimal strings. `power_w` is a JSON number.
+  No qualifying run yields an empty run list and null power and savings.
+- Only after binding the above policy, use `compile_power_budgets(question)`
+  for a complete request for limits. It returns a comma-separated string
+  or `None`. Preserve any unsupported question in full.
+  `prepare_power_budgets(question)` may identify a literal list in an
+  unresolved question. Its `needs_investigation` result contains `question`,
+  `quoted` and `proposed_loss_ps`. This does not establish intent.
+  Never execute a proposal automatically. A strict inequality, a different
+  rule for each slack or a request for adoption requires separate handling.

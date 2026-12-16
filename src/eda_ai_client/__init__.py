@@ -19,6 +19,7 @@ from .client import DEFAULT_DATA_URL, EdaAiClient, EdaAiError
 from .facts import FactSession, verify_facts
 from .inspections import StageSession, compile_inspection
 from .measurement_questions import prepare_measurements
+from .power_budgets import compile_power_budgets, prepare_power_budgets
 from .preparation import prepare_evidence
 from .questions import compile_question
 from .scan import scan_runs
@@ -29,6 +30,8 @@ __all__ = [
     "StageSession",
     "scan_runs",
     "compile_screen",
+    "compile_power_budgets",
+    "prepare_power_budgets",
     "screen_results",
     "screen_text",
     "compile_inspection",

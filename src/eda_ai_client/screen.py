@@ -13,7 +13,7 @@ from typing import Any
 from .client import EdaAiClient, EdaAiError
 from .facts import FactSession
 
-# Directions are supplied by the caller. No PPA weighting or adoption policy.
+# Extrema use a host-supplied direction. Tradeoffs use the six native directions.
 _FIELDS = {
     "WS": ("finish__timing__setup__ws", "ns"),
     "HOLD_WS": ("finish__timing__hold__ws", "ns"),
@@ -308,6 +308,8 @@ def screen_results(
     *,
     minimum: str | None = None,
     maximum: str | None = None,
+    tradeoffs: bool = False,
+    loss_ps: str | None = None,
     where: str = "",
     eligible: set[str] | None = None,
     proofs: Mapping[str, dict] | None = None,
@@ -320,12 +322,24 @@ def screen_results(
     The reference is never included in the competition. No model or EF calls.
     For offline use, pass a trusted full run-to-packet map in proofs.
     An eligible set limits the ranking, never the evidence checks.
+    Use tradeoffs=True instead of an extremum for a candidate frontier and
+    power savings at increasing worst-slack loss budgets. Supply loss_ps
+    as comma-separated nonnegative decimal values to evaluate specific limits.
     """
-    if (minimum is None) == (maximum is None):
-        raise ValueError("specify exactly one minimum or maximum")
+    if (
+        type(tradeoffs) is not bool
+        or sum((minimum is not None, maximum is not None, tradeoffs)) != 1
+    ):
+        raise ValueError("specify exactly one minimum, maximum or tradeoffs")
     metric = minimum if minimum is not None else maximum
-    if not isinstance(metric, str) or metric not in _FIELDS:
+    if not tradeoffs and (not isinstance(metric, str) or metric not in _FIELDS):
         raise ValueError(f"choose one of {_NAMES}")
+    if tradeoffs:
+        from .tradeoffs import loss_budgets, tradeoff_answer
+
+        budgets = loss_budgets(loss_ps)
+    elif loss_ps is not None:
+        raise ValueError("loss_ps requires tradeoffs")
     terms = _terms(where)
     if not isinstance(candidates, list) or not candidates:
         raise ValueError("expected one or more candidates")
@@ -354,6 +368,7 @@ def screen_results(
     ):
         raise ValueError("saved comparisons must cover the exact candidate list")
     rows = []
+    rejected = []
     unavailable = []
     failed: Counter[str] = Counter()
     context = None
@@ -429,7 +444,13 @@ def screen_results(
             }
         if eligible is not None and run not in eligible:
             failures.append("not_eligible")
+        if any(not _number(n) for n in delta.values()):
+            raise EdaAiError("non-finite comparison delta")
         if failures:
+            if tradeoffs:
+                rejected.append(
+                    dict(run_id=run, failed=failures, receipt=result["receipt"])
+                )
             failed.update(failures)
         else:
             rows.append(
@@ -443,7 +464,9 @@ def screen_results(
         if on_proof:
             on_proof(run, packet)
     answer = None
-    if not unavailable:
+    if not unavailable and tradeoffs:
+        answer = tradeoff_answer(base, rows, budgets)
+    elif not unavailable:
         extreme = (min if minimum is not None else max)(
             (row["values"][metric] for row in rows), default=None
         )
@@ -451,10 +474,12 @@ def screen_results(
             "value": extreme,
             "ties": [row for row in rows if row["values"][metric] == extreme],
         }
+    operation = "min" if minimum is not None else "max"
     return {
         "status": "partial" if unavailable else "available",
         "reference": reference["run_id"],
-        "operation": "min" if minimum is not None else "max",
+        "operation": "tradeoffs" if tradeoffs else operation,
+        **({"rejected": rejected, "loss_ps": loss_ps} if tradeoffs else {}),
         "metric": metric,
         "where": where,
         "eligibility_filter": eligible is not None,
@@ -472,14 +497,18 @@ def screen_text(
     report: Mapping[str, Any], *, eligibility_label: str = "指定范围内"
 ) -> str:
     """A directly displayable readout, retaining ties, direction and uncertainty."""
-    name = report["metric"]
-    unit = report["units"][name]
-    direction = "最低" if report["operation"] == "min" else "最高"
     header = f"以 {report['reference']} 为基线，共检查 {report['total']} 个候选"
     if report["eligibility_filter"]:
         header += f"，仅对{eligibility_label}的候选排序"
     if report["where"]:
         header += f"，要求 {report['where']}"
+    if report["operation"] == "tradeoffs":
+        from .tradeoffs import describe_tradeoffs
+
+        return describe_tradeoffs(report, header)
+    name = report["metric"]
+    unit = report["units"][name]
+    direction = "最低" if report["operation"] == "min" else "最高"
     if report["status"] != "available":
         missing = "、".join(item["run_id"] for item in report["unavailable"])
         return header + f"。{missing} 的证据不完整，无法确定全组极值。"
