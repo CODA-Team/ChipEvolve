@@ -89,3 +89,9 @@ Consult the frozen comparison results before treating this build as validated.
 ## Stored connectivity
 
 Version 0.3.0.dev9 uses the installed Data Interface 0.2.3.dev11 or later. A read such as `place -> global_route shared links "A" and "B"` or `全局布线 复核宏连接 "M"` needs physical facts for every named stage, including an intermediate one. The planner keeps the stated stage order, and the evidence reader verifies scope identity. Shared connections alone cannot establish a timing path. Additional actions or a request for causal explanation remain investigation work. The contract test covers timing-only scopes, extra clauses and three-stage ordering.
+
+## Stage summaries and threshold checks
+
+Version 0.3.0.dev10 requires Data Interface 0.2.3.dev12 or later within the 0.2 series. The planner can read a whole bound stage or only the sections specified by a short request. Inventory, core and region counts or macro names require physical facts. Clocks and worst stored max/min checks require timing facts. A mixed request requires both. Max/min select by path type and include asynchronous groups. They do not replace setup/hold signoff.
+
+For comparisons such as `Is cts worst max slack no worse than at place?`, the receiver checks the required domains at both stages. A transition stays within one design, revision and run. Conditions are evaluated by the data service, preserving operands, comparison direction and evidence. A false condition is a valid observation. A missing observation, extra instruction or causal question still requires investigation. The contract tests cover reversed scope order, missing domains, differing runs and extra clauses.

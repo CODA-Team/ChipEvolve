@@ -1746,3 +1746,38 @@ def test_connection_reads_require_physical_evidence_including_middle_stage() -> 
         assert planner.plan(text, wrong) is None
     for tail in (" and explain why", " 并重新运行", " excluding clock buffers"):
         assert planner.plan(text + tail, stages) is None
+
+
+def test_reporting_checks_each_bound_domain() -> None:
+    from query_agent.adapters.investigation.questions import StoredQuestions
+
+    def fixed(stage: str, *domains: str) -> FixedScope:
+        return scope().model_copy(
+            update=dict(stage=stage, snapshot_id="s-" + stage, fact_domains=domains)
+        )
+
+    planner = StoredQuestions()
+    timing = fixed("place", "timing")
+    physical = fixed("place", "physical")
+    both = fixed("place", "physical", "timing")
+    for text, good, bad in [
+        ("place 时钟表", timing, physical),
+        ("place worst max path", timing, physical),
+        ("place core geometry", physical, timing),
+        ("place 设计规模", physical, timing),
+        ("place 区域统计和宏名单 [0,0,1,1] um", physical, timing),
+    ]:
+        assert planner.plan(text, [good])
+        assert not planner.plan(text, [bad])
+    for stage in (timing, physical):
+        assert not planner.plan("place stage brief", [stage])
+    assert planner.plan("place stage brief", [both])
+    assert not planner.plan("place stage brief and explain why", [both])
+    text = "Is cts worst max slack no worse than at place?"
+    destination = fixed("cts", "timing")
+    assert planner.plan(text, [destination, timing])
+    assert not planner.plan(text, [destination, physical])
+    assert not planner.plan(text, [fixed("cts", "physical"), timing])
+    assert not planner.plan(
+        text, [destination.model_copy(update={"run_id": "other"}), timing]
+    )

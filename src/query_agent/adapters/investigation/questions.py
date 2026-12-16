@@ -8,7 +8,8 @@ from eda_ai_client import (
     prepare_evidence,
     prepare_measurements,
 )
-from eda_ai_client.measurements import measurement_domains
+from eda_ai_client.measurements import measurement_domains, origin_domains
+from eda_ai_client.stage_view import domains as stage_domains
 
 from query_agent.domain.investigation import (
     FixedScope,
@@ -61,6 +62,8 @@ class StoredQuestions:
                     if selected and target != stages[to_compare["candidate"]]:
                         return None
                     required = {"physical"}
+                    if inspection["task"] == "stage_facts":
+                        required = stage_domains(inspection["sections"])
                     if inspection["task"] in (
                         "critical_review",
                         "path_review",
@@ -73,6 +76,7 @@ class StoredQuestions:
                         required = {"timing"}
                     if inspection["task"] == "measure":
                         domains = measurement_domains(inspection["measures"])
+                        required = origin_domains(inspection["measures"])
                         if any(
                             not (
                                 domains if s.snapshot_id == target else required
