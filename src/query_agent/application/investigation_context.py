@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import cast
 
 from query_agent.domain.evidence import Evidence, JsonValue
@@ -111,9 +112,63 @@ def scalar_first(value: JsonValue) -> JsonValue:
     return value
 
 
+FACT_CATALOG = """Read /snapshots/{id}/facts on fixed scopes only. Supply arguments
+as separate name/value strings. Prefer ONE read below, then answer with evidence IDs,
+units, corner and limitations. Never invent facts or claim causality.
+Metrics scope: task=metrics names=WS,WNS,TNS,HOLD_WS,HOLD_WNS,HOLD_TNS,AREA,POWER_TOTAL
+(select only requested names; WS signed, WNS clipped at zero). Optional corner, scene.
+Timing: task=critical check=setup|hold|both limit=1..10 per check (default setup, 1).
+Includes endpoints, slack, arrival, required and adjacent source_path cell/wire
+increments. Optional endpoint,startpoint,group,corner. Stored sample only. No match
+cannot establish absence. Never transfer path IDs across snapshots.
+Physical: task=inventory, task=instance name=..., task=net name=... (limit on examples).
+Metrics scope: task=summary timing={id} physical={id} combines these domains for
+one run and database. Optional names and check. For comparisons start on baseline,
+to={candidate id}, task=compare with names, or task=changes on physical snapshots.
+Only use reported candidate-minus-baseline deltas. Missing fields remain unknown.
+Full proof is saved. Read /evidence/{evidence_id}/page with pointer=/data/proof
+and offset,max_characters when necessary. If insufficient, read a scoped summary,
+constraints, timing-paths, objects or original excerpts for further diagnosis.
+Analysis is a separate authorized action. Stop when the question is answered."""
+
+
+def fact_question(question: str) -> bool:
+    """Use the smaller catalog only for recognizable fact requests."""
+    return bool(
+        re.search(
+            r"\b(wns|ws|tns|area|power|slack|setup|hold|fanout|instance|net|"
+            r"inventory|critical|metrics?|ppa|worst|paths?)\b|"
+            "面积|功耗|时序|路径|扇出|实例|指标|裕量|单元|网络",
+            question,
+            re.I,
+        )
+        and not re.search(
+            r"why|caus|hypothes|diagnos|handoff|fail|fresh|rerun|constraint|"
+            "原因|根因|为什么|分析|故障|失败|假设|重新|约束|交接",
+            question,
+            re.I,
+        )
+    )
+
+
+def fact_content(item: Evidence) -> dict[str, JsonValue] | None:
+    value = item.content
+    if isinstance(value, dict) and value.get("tool") == "engineering_facts":
+        data = value.get("data")
+        if isinstance(data, dict) and "proof" in data:
+            return {
+                key: data[key]
+                for key in ("selectors", "receipt", "answer", "missing_fields")
+            }
+    return None
+
+
 def evidence_view(item: Evidence, limit: int) -> dict[str, JsonValue]:
+    facts = fact_content(item)
     content = item.content
-    if not isinstance(content, dict) or "original_evidence_id" not in content:
+    if facts is not None:
+        content = facts
+    elif not isinstance(content, dict) or "original_evidence_id" not in content:
         content = compact(content)
     else:
         # Explicit saved-evidence pages must not be truncated a second time.

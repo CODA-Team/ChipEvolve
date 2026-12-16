@@ -8,6 +8,7 @@ import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Literal, cast
+from urllib.parse import quote
 
 from query_agent.domain.errors import LLMContractError
 from query_agent.domain.evidence import Evidence, EvidenceStatus, JsonValue
@@ -34,11 +35,21 @@ from query_agent.ports.judgment import InvestigationJudgmentPort
 
 from .handoff import create_handoff
 from .investigation_context import (
+    FACT_CATALOG,
     collect_sources,
     compact,
     evidence_view,
+    fact_content,
+    fact_question,
     operation_views,
     scalar_first,
+)
+
+_SKILLS = (
+    "timing-degradation",
+    "experiment-comparison",
+    "tool-failure",
+    "task-handoff",
 )
 
 
@@ -101,21 +112,15 @@ class InvestigationService:
                 )
                 for scope in scopes
             ]
+        quick = any(scope.fact_domains for scope in scopes) and fact_question(question)
         state = InvestigationState(
             investigation_id="inv-" + uuid.uuid4().hex,
             question=question,
             scopes=scopes,
             budget=budget or InvestigationBudget(),
-            skills=self.skills.load(
-                [
-                    "timing-degradation",
-                    "experiment-comparison",
-                    "tool-failure",
-                    "task-handoff",
-                ]
-            )
-            if use_skills
-            else [],
+            fact_mode=quick,
+            deferred_skills=quick and use_skills,
+            skills=self.skills.load(list(_SKILLS)) if use_skills and not quick else [],
         )
         self.store.save(state, 0)
         self._judge(state, "route", {"question": state.question})
@@ -124,7 +129,8 @@ class InvestigationService:
     def context(self, state: InvestigationState) -> str:
         sources: dict[str, JsonValue] = {}
         for item in state.evidence:
-            collect_sources(item.content, sources)
+            if fact_content(item) is None:
+                collect_sources(item.content, sources)
         per_item = max(1200, min(6000, 48000 // max(1, len(state.evidence))))
         ranked_ids: list[str] = []
         for advice in state.judgments:
@@ -207,16 +213,14 @@ full object matching/relations carry rich repeated provenance and are unnecessar
 for this numerical comparison. Expand physical changes only when needed.
 Experiment mode preserves input SHA identities; default stage mode requires the
 same run/revision. Indexing IDs alone do not establish changed physical inputs.
-For a timing comparison, the first batch should include each snapshot's summary
-(fields=snapshot.source_artifacts,record_counts,coverage; avoid the large producer
-manifest in detail=full),
-constraints, worst setup timing-paths and worst hold timing-paths (limit=1;
-fields=path_id,startpoint,endpoint,slack_ns,arrival_ns,required_ns,check).
-Use sort=slack,order=worst; an unsorted path:0 is not necessarily the worst path.
-Then retrieve the relevant SDC excerpts and file-local records/fragments for the
-named paths. These slices expose original values without paging whole JSON reports.
+For timing comparisons start with the relevant summaries and constraints,
+rank worst setup and hold with sort=slack,order=worst,limit=1 and project only
+required fields. Use SDC excerpts and original path fragments for source checks.
 Arguments are separate name/value strings, never appended to path. Encode native
 names as path segments. Only fixed scopes are allowed. POST-like reads are forbidden.
+For repeated STA within this investigation set reuse_imported=true to read a
+matching imported supplement if possible, otherwise submit authorized STA. Leave
+false for an independent rerun. Check, parent, pins, group and sampling must match.
 Analysis loads the exact original inputs; it exports setup and hold and adds a new
 supplement scope after success/import. Never infer no path from an empty sample.
 Find new path IDs by endpoint in each supplement; old snapshot IDs do not transfer.
@@ -245,6 +249,15 @@ failed judgments return to this reasoning workflow. Relevance does not mean
 truth; keep counterevidence. Support warnings should prompt a cited revision or
 an explicit explanation, never a fabricated fact or automatic causal certainty.
 If fewer than 30 seconds remain, deliver the supported partial answer and gaps."""
+        if state.fact_mode:
+            catalog = FACT_CATALOG
+        elif any(scope.fact_domains for scope in state.scopes):
+            catalog = (
+                "For stored path delay splits use /snapshots/{id}/facts with "
+                "task=critical check=both limit=1. For metric deltas use task=compare "
+                "names=WS,TNS to={candidate}. Full proof saved at /data/proof.\n"
+                + catalog
+            )
         return (
             catalog
             + "\n\nRuntime skills:\n"
@@ -316,7 +329,22 @@ If fewer than 30 seconds remain, deliver the supported partial answer and gaps."
         items: list[dict[str, object]] = []
         sources: dict[str, JsonValue] = {}
         for item in state.evidence[after_evidence:][:8]:
-            collect_sources(item.content, sources)
+            if fact_content(item) is None:
+                collect_sources(item.content, sources)
+            facts = fact_content(item)
+            if facts is not None:
+                text = json.dumps(facts, ensure_ascii=False, separators=(",", ":"))
+                items.append(
+                    {
+                        "evidence_id": item.evidence_id,
+                        "snapshot_id": item.scope.snapshot_id,
+                        "status": item.status,
+                        "preview": text[:6000],
+                        "preview_truncated": len(text) > 6000,
+                        "expand": "/evidence/" + item.evidence_id + "/page",
+                    }
+                )
+                continue
             content = item.content
             if isinstance(content, dict):
                 content = {
@@ -348,6 +376,36 @@ If fewer than 30 seconds remain, deliver the supported partial answer and gaps."
                     "preview_truncated": view["preview_truncated"],
                     "expand": "evidence --evidence-id " + item.evidence_id,
                 }
+            )
+        if state.fact_mode:
+            return json.dumps(
+                {
+                    "investigation_id": state.investigation_id,
+                    "status": state.status,
+                    "stop_reason": state.stop_reason,
+                    "answer": state.answer.model_dump(mode="json")
+                    if state.answer
+                    else None,
+                    "new_evidence": items,
+                    "new_operations": operation_views(
+                        state.operations[after_operation:][-8:]
+                    ),
+                    "evidence_count": len(state.evidence),
+                    "omitted_evidence_count": max(
+                        0, len(state.evidence) - after_evidence - len(items)
+                    ),
+                    "remaining_seconds": max(0, remaining),
+                    "remaining_read_bytes": max(
+                        0, state.budget.max_read_bytes - state.read_bytes_used
+                    ),
+                    "steps_used": state.steps_used,
+                    "tool_calls_used": state.tool_calls_used,
+                    "semantic_advice": [
+                        item.model_dump(mode="json") for item in state.judgments
+                    ],
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
             )
         return json.dumps(
             {
@@ -609,6 +667,65 @@ If fewer than 30 seconds remain, deliver the supported partial answer and gaps."
             raise InvestigationBudgetExceeded("active time budget exhausted")
         return remaining
 
+    @staticmethod
+    def plan_analysis(
+        state: InvestigationState, decision: InvestigationDecision
+    ) -> InvestigationDecision:
+        """Only reuse a completed, scoped import within this investigation."""
+        request = decision.analysis
+        if not request or not request.reuse_imported or request.path_count > 10:
+            return decision
+        keys = {
+            "snapshot_id",
+            "from_pin",
+            "to_pin",
+            "path_group",
+            "check",
+            "path_count",
+            "endpoint_path_count",
+            "expected_artifacts",
+        }
+        supplements = {
+            s.snapshot_id
+            for s in state.scopes
+            if s.role == "supplement"
+            and s.parent_snapshot_id == request.snapshot_id
+            and "timing" in s.fact_domains
+        }
+        for ticket in reversed(state.pending_analyses):
+            if (
+                ticket.status != "imported"
+                or ticket.snapshot_id not in supplements
+                or ticket.parent_snapshot_id != request.snapshot_id
+                or ticket.request.model_dump(include=keys)
+                != request.model_dump(include=keys)
+            ):
+                continue
+            arguments = {
+                "task": "critical",
+                "check": request.check,
+                "limit": str(request.path_count),
+                "startpoint": request.from_pin,
+                "endpoint": request.to_pin,
+                "group": request.path_group,
+            }
+            read = ReadOperation(
+                path="/snapshots/" + quote(ticket.snapshot_id, safe="") + "/facts",
+                arguments=[
+                    OperationArgument(name=k, value=v)
+                    for k, v in arguments.items()
+                    if v is not None
+                ],
+                purpose="Reuse imported STA "
+                + ticket.run_id
+                + " for "
+                + request.question_to_verify,
+            )
+            return decision.model_copy(
+                update={"action": "read", "reads": [read], "analysis": None}
+            )
+        return decision
+
     def apply(
         self, state: InvestigationState, decision: InvestigationDecision
     ) -> InvestigationState:
@@ -618,6 +735,7 @@ If fewer than 30 seconds remain, deliver the supported partial answer and gaps."
             InvestigationStatus.FAILED,
         ):
             raise InvestigationPolicyError("investigation is already terminal")
+        decision = self.plan_analysis(state, decision)
         self._budget(
             state, reads=len(decision.reads), analyses=int(decision.action == "analyze")
         )
@@ -659,7 +777,9 @@ If fewer than 30 seconds remain, deliver the supported partial answer and gaps."
                             {
                                 "id": item.evidence_id,
                                 "text": json.dumps(
-                                    scalar_first(compact(item.content)),
+                                    scalar_first(
+                                        fact_content(item) or compact(item.content)
+                                    ),
                                     ensure_ascii=False,
                                 )[:4000],
                             }
@@ -811,6 +931,18 @@ If fewer than 30 seconds remain, deliver the supported partial answer and gaps."
                 exc
             )
         finally:
+            if state.fact_mode and (
+                decision.action not in ("read", "answer", "compare")
+                or any(op.status == "failed" for op in state.operations)
+                or any(
+                    fact_content(e) is None or e.status != EvidenceStatus.SUFFICIENT
+                    for e in state.evidence
+                )
+            ):
+                state.fact_mode = False
+                if state.deferred_skills:
+                    state.skills = self.skills.load(list(_SKILLS))
+                    state.deferred_skills = False
             state.active_seconds = already_counted + time.monotonic() - started
             self._save(state)
         if decision.action in ("read", "compare") and state.evidence:
@@ -825,7 +957,10 @@ If fewer than 30 seconds remain, deliver the supported partial answer and gaps."
                             "text": item.locator.uri
                             + " "
                             + json.dumps(
-                                scalar_first(compact(item.content)), ensure_ascii=False
+                                scalar_first(
+                                    fact_content(item) or compact(item.content)
+                                ),
+                                ensure_ascii=False,
                             )[:1700],
                         }
                         for item in state.evidence

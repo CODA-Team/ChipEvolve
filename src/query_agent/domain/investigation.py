@@ -28,6 +28,7 @@ class FixedScope(BaseModel):
     run_id: str = Field(min_length=1)
     revision_id: str = Field(min_length=1)
     stage: str = Field(min_length=1)
+    fact_domains: tuple[str, ...] = ()
     role: Literal["baseline", "candidate", "supplement", "subject"] = "subject"
     parent_snapshot_id: str | None = None
 
@@ -60,6 +61,7 @@ class AnalysisRequest(BaseModel):
     request_id: str | None = None
     created_at: datetime | None = None
     question_to_verify: str = Field(min_length=1)
+    reuse_imported: bool = False
     hypothesis_id: str | None = None
     from_pin: str | None = None
     to_pin: str | None = None
@@ -194,6 +196,8 @@ class InvestigationState(BaseModel):
     missing_evidence: list[str] = Field(default_factory=list[str])
     operations: list[OperationReceipt] = Field(default_factory=list[OperationReceipt])
     pending_analyses: list[AnalysisTicket] = Field(default_factory=list[AnalysisTicket])
+    fact_mode: bool = False
+    deferred_skills: bool = False
     skills: list[SkillRecord] = Field(default_factory=list[SkillRecord])
     judgments: list[JudgmentAdvice] = Field(default_factory=list[JudgmentAdvice])
     decisions: list[InvestigationDecision] = Field(

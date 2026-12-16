@@ -4,6 +4,24 @@ This project provides read-only evidence queries and durable, bounded timing
 investigations for ASIC physical design. Design facts come through the Data
 Interface SDK/HTTP; Toolkits owns OpenROAD commands and EF owns task execution.
 
+For stored engineering facts, an investigation on a capable Data Foundation
+can use one scoped read with path `/snapshots/{id}/facts` and separate string
+arguments such as `task=critical`, `check=both`, `limit=1`. The read verifies a
+full receipt through the installed SDK and checkpoints the proof. Its model
+view keeps the answer, coverage gaps and receipt. Retrieve `/data/proof` with
+an evidence page for source details. Cross-snapshot selectors are checked
+against fixed scopes. Send comparisons from baseline to candidate.
+
+Recognized fact questions use a short initial catalog. Diagnostics, non-fact
+reads and incomplete evidence restore the investigation catalog and enabled
+skills. The text heuristic changes context only. It cannot authorize tools.
+For an authorized STA action, `reuse_imported=true` lets the agent substitute
+a scoped critical-path read from a matching completed import in this investigation.
+Parent, endpoints, group, checks, both sample counts and expected artifacts must
+match. The read supports up to ten paths per check. Otherwise normal submission
+and budgets apply. Default false requests a fresh execution. Imported reports
+remain samples. No cross-investigation cache is consulted.
+
 The simple `ask` path retains deterministic planning and sufficiency checks.
 The new `investigate` path supports competing hypotheses, original source
 retrieval, explicit supplementary STA, pause/resume, and evidence-backed handoff.

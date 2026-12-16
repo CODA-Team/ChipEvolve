@@ -49,12 +49,19 @@ class ScopedDataReads:
         scope = response["data"]["snapshot"]
         return FixedScope(
             **scope,
+            fact_domains=tuple(response["data"].get("fact_domains", ())),
             role=role,
         )
 
     def read(self, operation: ReadOperation, scopes: list[FixedScope]) -> Evidence:
         parsed = urlsplit(operation.path)
-        if parsed.scheme or parsed.netloc or parsed.query or parsed.fragment:
+        if (
+            parsed.scheme
+            or parsed.netloc
+            or parsed.query
+            or parsed.fragment
+            or ";" in parsed.path
+        ):
             raise ValueError(
                 "read path must be a local contract path with separate arguments"
             )
@@ -88,7 +95,32 @@ class ScopedDataReads:
         arguments = {arg.name: arg.value for arg in operation.arguments}
         if len(arguments) != len(operation.arguments):
             raise ValueError("read operation has duplicate argument names")
-        response = self.client.read_query(operation.path, parameters=arguments)
+        if parts[2:] == ["facts"]:
+            for key in ("to", "timing", "physical"):
+                if key in arguments and arguments[key] not in known:
+                    raise ValueError("facts must belong to fixed investigation scopes")
+            if "to" in arguments and (
+                known[parts[1]].role == "candidate"
+                or known[arguments["to"]].role == "baseline"
+            ):
+                raise ValueError("facts comparisons use baseline -> candidate")
+            options = arguments.copy()
+            task = options.pop("task", "")
+            if {"receipt", "snapshot_id", "self"} & options.keys():
+                raise ValueError("unexpected facts argument")
+            response = self.client.facts(parts[1], task, **options)
+            for proof in response["data"]["proof"].values():
+                if not isinstance(proof, dict):
+                    continue
+                origin = cast(dict[str, Any], proof)["snapshot"]
+                fixed = known.get(origin["snapshot_id"])
+                if fixed is None or any(
+                    origin.get(key) != getattr(fixed, key)
+                    for key in ("run_id", "design_id", "revision_id", "stage")
+                ):
+                    raise ValueError("fact source changed fixed scope")
+        else:
+            response = self.client.read_query(operation.path, parameters=arguments)
         scope = known[parts[1]]
         for reported_scope in (
             response.get("scope", {}),
@@ -124,7 +156,9 @@ class ScopedDataReads:
             else EvidenceLevel.PARSED_METRIC,
             content=cast(JsonValue, response),
             scope=EvidenceScope(
-                **scope.model_dump(exclude={"role", "parent_snapshot_id"})
+                **scope.model_dump(
+                    exclude={"role", "parent_snapshot_id", "fact_domains"}
+                )
             ),
             locator=EvidenceLocator(
                 uri=self.client.data_url + operation.path,
@@ -210,7 +244,9 @@ class ScopedDataReads:
             level=level,
             content=cast(JsonValue, content),
             scope=EvidenceScope(
-                **scope.model_dump(exclude={"role", "parent_snapshot_id"})
+                **scope.model_dump(
+                    exclude={"role", "parent_snapshot_id", "fact_domains"}
+                )
             ),
             locator=EvidenceLocator(
                 uri=self.execution.base_url + "/kernel/runs/" + run_id,

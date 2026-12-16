@@ -73,7 +73,9 @@ class Wire(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         type(self).calls.append(self.path)
         status = self.path.rsplit("/", 1)[-1]
-        reported = scope().model_dump(exclude={"role", "parent_snapshot_id"})
+        reported = scope().model_dump(
+            exclude={"role", "parent_snapshot_id", "fact_domains"}
+        )
         envelope: dict[str, JsonValue] = {
             "status": status if status != "wrong-revision" else "available",
             "scope": reported,
@@ -180,6 +182,7 @@ def test_source_deduplication_keeps_original_excerpt_and_locator() -> None:
         "/snapshots/s/compare/other/metrics",
         "https://elsewhere/snapshots/s/summary",
         "/snapshots/s/summary?run=other",
+        "/snapshots/s/facts;unscoped",
     ],
 )
 def test_illegal_reads_never_reach_transport(
@@ -213,7 +216,9 @@ class Data:
             source_kind=EvidenceSourceKind.DESIGN_DATA,
             content={"slack": -0.1616, "coverage": "one sorted stored path"},
             scope=EvidenceScope(
-                **scopes[0].model_dump(exclude={"role", "parent_snapshot_id"})
+                **scopes[0].model_dump(
+                    exclude={"role", "parent_snapshot_id", "fact_domains"}
+                )
             ),
             locator=EvidenceLocator(uri="http://df" + operation.path),
             provenance=EvidenceProvenance(
@@ -1219,3 +1224,154 @@ def test_scope_request_keeps_ambiguity_before_investigation_effects(
     )
     assert result["status"] == "needs_scope" and result["snapshot_ids"] == []
     assert len(list(tmp_path.glob("scope-*.json"))) == 1
+
+
+@pytest.mark.parametrize("key", ["to", "timing", "physical"])
+def test_unbound_fact_argument_never_leaves_agent(
+    reader: ScopedDataReads, key: str
+) -> None:
+    read = ReadOperation(
+        path="/snapshots/s/facts",
+        purpose="scope",
+        arguments=[
+            OperationArgument(name="task", value="summary"),
+            OperationArgument(name=key, value="unbound"),
+        ],
+    )
+    with pytest.raises(ValueError, match="fixed"):
+        reader.read(read, [scope()])
+    assert not Wire.calls
+
+
+def test_reverse_fact_delta_never_leaves_agent(reader: ScopedDataReads) -> None:
+    read = ReadOperation(
+        path="/snapshots/b/facts",
+        purpose="delta",
+        arguments=[
+            OperationArgument(name="task", value="changes"),
+            OperationArgument(name="to", value="s"),
+        ],
+    )
+    with pytest.raises(ValueError, match="baseline"):
+        reader.read(
+            read,
+            [
+                scope().model_copy(update={"role": "baseline"}),
+                scope("b").model_copy(update={"role": "candidate"}),
+            ],
+        )
+    assert not Wire.calls
+
+
+class Facts(Data):
+    def resolve_scope(self, snapshot_id: str, role: str) -> FixedScope:
+        return (
+            super()
+            .resolve_scope(snapshot_id, role)
+            .model_copy(update={"fact_domains": ("metrics",)})
+        )
+
+    def read(self, operation: ReadOperation, scopes: list[FixedScope]) -> Evidence:
+        original = super().read(operation, scopes)
+        if not operation.path.endswith("/facts"):
+            return original
+        return original.model_copy(
+            update={
+                "status": EvidenceStatus.SUFFICIENT,
+                "content": {
+                    "tool": "engineering_facts",
+                    "data": {
+                        "selectors": {"task": "metrics"},
+                        "proof": {"large": "source-details" * 4000},
+                        "answer": {"WS": {"value": 0.25, "unit": "ns"}},
+                        "receipt": "a" * 64,
+                        "missing_fields": [],
+                    },
+                },
+            }
+        )
+
+
+def test_only_durable_checkpoint_carries_full_proof(tmp_path: Path) -> None:
+    app, _ = service(tmp_path)
+    app.data = Facts()
+    state = app.create("What is the signed WS?", ["s"])
+    assert state.fact_mode and not state.skills
+    assert len(app.context(state)) < 4500 and "task=metrics" in app.context(state)
+    app.apply(
+        state,
+        InvestigationDecision(
+            action="read",
+            reasoning_summary="WS",
+            reads=[ReadOperation(path="/snapshots/s/facts", purpose="signed slack")],
+        ),
+    )
+    observation = app.observation(state)
+    assert "source-details" not in observation and "source-details" not in app.context(
+        state
+    )
+    assert "source-details" in app.store.load(state.investigation_id).model_dump_json()
+    view = json.loads(observation)["new_evidence"][0]
+    assert not view["preview_truncated"]
+    assert json.loads(view["preview"])["answer"]["WS"]["value"] == 0.25
+    app.apply(
+        state,
+        InvestigationDecision(
+            action="read",
+            reasoning_summary="more evidence",
+            reads=[ReadOperation(path="/snapshots/s/summary", purpose="expand")],
+        ),
+    )
+    assert not state.fact_mode and len(state.skills) == 4
+    assert not app.create("Why did timing fail?", ["s"]).fact_mode
+
+
+def test_reuse_requires_same_import_and_never_overrides_fresh(tmp_path: Path) -> None:
+    app, analysis = service(tmp_path)
+    app.data = Facts()
+    state = app.create("rerun timing", ["s"])
+    original = AnalysisRequest(
+        snapshot_id="s", question_to_verify="verify A", to_pin="a/D"
+    )
+    child = scope("child").model_copy(
+        update={
+            "role": "supplement",
+            "parent_snapshot_id": "s",
+            "fact_domains": ("timing",),
+        }
+    )
+    state.scopes.append(child)
+    state.pending_analyses.append(
+        AnalysisTicket(
+            run_id="prior",
+            snapshot_id="child",
+            parent_snapshot_id="s",
+            request=original,
+            status="imported",
+        )
+    )
+    request = original.model_copy(update={"reuse_imported": True})
+    decision = InvestigationDecision(
+        action="analyze", analysis=request, reasoning_summary="verify A"
+    )
+    assert app.plan_analysis(state, decision).reads[0].path == "/snapshots/child/facts"
+    for changes in (
+        {"to_pin": "b/D"},
+        {"reuse_imported": False},
+        {"path_count": 4},
+        {"check": "hold"},
+    ):
+        changed = decision.model_copy(
+            update={"analysis": request.model_copy(update=changes)}
+        )
+        assert app.plan_analysis(state, changed).action == "analyze"
+    app.apply(state, decision)
+    assert (
+        not analysis.requests
+        and state.analyses_used == 0
+        and state.tool_calls_used == 1
+    )
+    assert (
+        state.operations[-1].kind == "read"
+        and state.operations[-1].status == "succeeded"
+    )
