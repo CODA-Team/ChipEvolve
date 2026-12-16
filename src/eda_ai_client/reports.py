@@ -630,7 +630,26 @@ def match_report(
         return None
     match = None
     for example, schema, plan in templates:
-        if not plan or "task" not in plan:
+        if not plan:
+            continue
+        if "task" not in plan:
+            if plan.get("operation") not in ("instance-power", "pin-engineering"):
+                continue
+            from .inspections import _native_plan
+
+            proposed = _native_plan(text, labels, current, schema, None, report=True)
+            if not proposed or proposed["operation"] != plan["operation"]:
+                continue
+            old, new = plan["options"]["name"], proposed["options"]["name"]
+            if (
+                example.count(old) != 1
+                or text.count(new) != 1
+                or example.split(old) != text.split(new)
+            ):
+                continue
+            if match is not None:
+                return None
+            match = schema, proposed
             continue
         signature = _signature(example, plan, scoped)
         if not signature or not text.startswith(signature[0][0]):

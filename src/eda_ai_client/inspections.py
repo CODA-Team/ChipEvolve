@@ -516,8 +516,8 @@ def _project(value: Any, schema: Mapping[str, Any]) -> Any:
     raise ValueError("unsupported contract or missing typed value")
 
 
-def _power_plan(question, stages, current, schema, supplement, *, report=False):
-    """Recognize only an entire native instance power request. Never call a service."""
+def _native_plan(question, stages, current, schema, supplement, *, report=False):
+    """Recognize only an entire fixed calculation. Never call a service."""
     if (
         supplement is not None
         or not isinstance(question, str)
@@ -529,25 +529,77 @@ def _power_plan(question, stages, current, schema, supplement, *, report=False):
         k + "_w": {"type": "number"}
         for k in ("internal", "switching", "leakage", "total")
     }
+    pin_fields = {
+        "x_um": {"type": "number"},
+        "y_um": {"type": "number"},
+        "orientation": {"type": "string"},
+        "net": {"type": "string"},
+    }
     if schema is not None or report:
         if (
             not isinstance(schema, dict)
             or schema.get("type") != "object"
-            or schema.get("properties") != fields
+            or schema.get("properties") not in (fields, pin_fields)
             or set(schema) - {"type", "properties", "required", "additionalProperties"}
             or schema.get("additionalProperties", False) is not False
         ):
             return None
-        required = schema.get("required", list(fields))
+        props = schema["properties"]
+        required = schema.get("required", list(props))
         if (
             not isinstance(required, list)
             or not all(isinstance(k, str) for k in required)
-            or sorted(required) != sorted(fields)
+            or sorted(required) != sorted(props)
         ):
             return None
+    else:
+        props = None
+    stage = current
     text = question.strip().rstrip("?？。")
-    if report:
+    if not report:
+        text = re.sub("^" + _PROMPT, "", text, flags=_FLAGS)
+        prefix = re.fullmatch(
+            rf"(?:at )?({_STAGE}|{'|'.join(_LABELS)})[，,：: ]+(.+)", text
+        )
+        if prefix and prefix[1] in (*stages, *_LABELS):
+            stage = _LABELS.get(prefix[1], prefix[1])
+            text = prefix[2]
+    else:
         text = text.removesuffix(".")
+    if props in (None, pin_fields):
+        if report:
+            pin = re.fullmatch(
+                rf"get the native getAvgXY block coordinates for macro pin {_NAME}, its parent orientation and connected net"
+                r"[.] use native transformed geometry, not the local library pin shape"
+                r'(?:[.] return \{"answer": [.]{3}\} using the supplied schema)?'
+                r"(?:[.] names must retain hierarchy and bus indices)?",
+                text,
+                _FLAGS,
+            )
+        else:
+            pin = re.fullmatch(
+                rf"(?:native )?getAvgXY (?:of|for) macro pin {_NAME}", text, _FLAGS
+            ) or re.fullmatch(
+                rf"宏引脚\s*{_NAME}\s*的?原生坐标、方向和连接网", text, _FLAGS
+            )
+        if pin:
+            name = pin[1] or pin[2]
+            if (
+                stage not in stages
+                or not all(name.rsplit("/", 1))
+                or "/" not in name
+                or len(name.encode()) > 4096
+            ):
+                return None
+            return dict(
+                status="needs_analysis",
+                operation="pin-engineering",
+                stage=stage,
+                options=dict(name=name),
+            )
+    if props == pin_fields:
+        return None
+    if report:
         # A structured host supplies the four-field contract. Keep all command
         # options and the original analysis basis explicit.
         match = re.fullmatch(
@@ -568,14 +620,6 @@ def _power_plan(question, stages, current, schema, supplement, *, report=False):
             return None
         stage = match[3]
     else:
-        text = re.sub("^" + _PROMPT, "", text, flags=_FLAGS)
-        stage = current
-        prefix = re.fullmatch(rf"(?:at )?({_STAGE}|全局布线|布局)[，,：: ]+(.+)", text)
-        if prefix and prefix[1] in (*stages, "全局布线", "布局"):
-            stage = {"全局布线": "global_route", "布局": "place"}.get(
-                prefix[1], prefix[1]
-            )
-            text = prefix[2]
         match = re.fullmatch(
             rf"(?:实例|宏单元)\s*{_NAME}\s*的?功耗(?:是多少)?", text, _FLAGS
         )
@@ -936,7 +980,7 @@ class StageSession(FactSession):
         if schema is None and supplement is None:
             if exact := _path_fields(question, {s: s for s in self.stages}):
                 return dict(read=exact[0], path_schema=exact[1])
-        plan = _power_plan(question, self.stages, self.current, schema, supplement)
+        plan = _native_plan(question, self.stages, self.current, schema, supplement)
         if plan:
             return plan
         args = compile_inspection(
@@ -1134,7 +1178,7 @@ class StageSession(FactSession):
         if stage_order is not None:
             raise ValueError("stage_order requires path_check")
 
-        plan = _power_plan(
+        plan = _native_plan(
             question, self.stages, self.current, schema, supplement, report=True
         )
         if plan:

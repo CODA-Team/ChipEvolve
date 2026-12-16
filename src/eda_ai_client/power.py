@@ -10,146 +10,22 @@ import os
 import tempfile
 import uuid
 import math
-import re
 import sys
 from pathlib import Path
 from typing import Any
 
 from .client import DEFAULT_DATA_URL, EdaAiClient, EdaAiError
+from .native_tickets import evidence, execution, native_request, native_query
 
 _KEYS = ("internal", "switching", "leakage", "total")
 
 
-def _name(text: str, size: int) -> bool:
-    return (
-        isinstance(text, str)
-        and bool(text.strip())
-        and len(text.encode()) <= size
-        and not any(ord(c) < 32 for c in text)
-    )
-
-
-def _digest(text: str) -> bool:
-    return isinstance(text, str) and bool(re.fullmatch(r"[0-9a-f]{64}", text))
-
-
-def power_request(
-    snapshot_id: str, name: str, request_id: str, scene: str | None
-) -> dict[str, str]:
-    if (
-        not _name(snapshot_id, 1024)
-        or not _name(name, 4096)
-        or not isinstance(request_id, str)
-        or not re.fullmatch("[A-Za-z0-9_-]{1,64}", request_id)
-    ):
-        raise ValueError("expected a snapshot, exact native name and stable request ID")
-    request = dict(name=name, request_id=request_id)
-    if scene is not None:
-        if not _name(scene, 256):
-            raise ValueError("invalid scene")
-        request["scene"] = scene
-    return request
-
-
-def power_query(
-    ticket: dict[str, str], wait_seconds: int
-) -> tuple[str, dict[str, Any]]:
-    if type(wait_seconds) is not int or not 0 <= wait_seconds <= 120:
-        raise ValueError("wait_seconds must be an integer in 0..120")
-    if not isinstance(ticket, dict) or not all(
-        isinstance(v, str) for v in ticket.values()
-    ):
-        raise ValueError("invalid power ticket")
-    copy = ticket.copy()
-    sid = copy.pop("snapshot_id", "")
-    run = copy.pop("run_id", "")
-    digest = copy.pop("request_sha256", "")
-    if (
-        not _digest(digest)
-        or not re.fullmatch("[A-Za-z0-9_-]{1,128}", run)
-        or copy
-        != power_request(
-            sid, copy.get("name", ""), copy.get("request_id", ""), copy.get("scene")
-        )
-    ):
-        raise ValueError("invalid power ticket")
-    return sid, dict(copy, run_id=run, request_sha256=digest, wait_seconds=wait_seconds)
-
-
-def _data(packet: dict[str, Any], sid: str) -> dict[str, Any]:
-    if (
-        not isinstance(packet, dict)
-        or packet.get("contract_version") != "0.2"
-        or packet.get("tool") != "instance_power"
-        or not isinstance(packet.get("scope"), dict)
-        or packet["scope"].get("snapshot_id") != sid
-        or not isinstance(packet.get("data"), dict)
-        or packet["data"].get("snapshot_id") != sid
-    ):
-        raise EdaAiError("power scope mismatch")
-    return packet["data"]
-
-
-def submitted(
-    packet: dict[str, Any], sid: str, request: dict[str, str]
-) -> dict[str, str]:
-    ticket = _data(packet, sid).get("ticket")
-    if (
-        packet.get("status") != "available"
-        or packet.get("missing") != []
-        or not isinstance(ticket, dict)
-        or {k: v for k, v in ticket.items() if k not in ("run_id", "request_sha256")}
-        != dict(request, snapshot_id=sid)
-    ):
-        raise EdaAiError("unexpected power submission receipt")
-    power_query(ticket, 0)
-    return ticket
-
-
 def power_answer(ticket: dict[str, str], packet: dict[str, Any]) -> dict[str, Any]:
-    data = _data(packet, ticket["snapshot_id"])
-    instance = data.get("instance")
-    if (
-        any(
-            data.get(key) != ticket[key]
-            for key in ("request_id", "request_sha256", "run_id")
-        )
-        or data.get("scene") != ticket.get("scene")
-        or not isinstance(instance, dict)
-        or instance.get("name") != ticket["name"]
-        or not _name(instance.get("object_id"), 8192)
-        or "scene" not in data
-        or any(
-            not _name(packet["scope"].get(k), 4096)
-            for k in ("design_id", "revision_id", "run_id", "stage")
-        )
-        or data.get("snapshot") != packet["scope"]
-    ):
-        raise EdaAiError("power execution identity changed")
-    status = data.get("execution_status")
-    result = dict(
-        snapshot_id=ticket["snapshot_id"],
-        name=ticket["name"],
-        run_id=ticket["run_id"],
-        execution_status=status,
-    )
-    if status != "succeeded":
-        if (
-            not isinstance(status, str)
-            or not status
-            or packet.get("status") != "partial"
-            or packet.get("missing") != ["power_w"]
-            or "power_w" in data
-        ):
-            raise EdaAiError("unexpected incomplete power response")
-        terminal = status in ("failed", "timed_out", "cancelled", "lost")
-        return dict(
-            result,
-            status="failed" if terminal else "pending",
-            reason=data.get("terminal_reason"),
-        )
+    result = execution(ticket, packet)
+    if result["execution_status"] != "succeeded":
+        return result
+    data = packet["data"]
     values = data.get("power_w")
-    refs = packet.get("evidence")
     if (
         packet.get("status") != "available"
         or packet.get("missing") != []
@@ -159,25 +35,13 @@ def power_answer(ticket: dict[str, str], packet: dict[str, Any]) -> dict[str, An
         or any(
             type(v) not in (float, int) or not math.isfinite(v) for v in values.values()
         )
-        or not isinstance(refs, list)
-        or len(refs) != 1
-        or not isinstance(refs[0], dict)
-        or refs[0].get("run_id") != ticket["run_id"]
-        or refs[0].get("kind") != "analysis_report"
-        or not _name(refs[0].get("artifact_id"), 1024)
-        or not _digest(refs[0].get("sha256"))
-        or type(refs[0].get("size_bytes")) is not int
-        or refs[0]["size_bytes"] <= 0
-        or not isinstance(refs[0].get("metadata"), dict)
-        or refs[0]["metadata"].get("report") != "native"
     ):
-        raise EdaAiError("missing verified power values or original report")
+        raise EdaAiError("missing verified power values")
     return dict(
         result,
         status="available",
         answer={key + "_w": values[key] for key in _KEYS},
-        artifact_id=refs[0]["artifact_id"],
-        sha256=refs[0]["sha256"],
+        **evidence(ticket, packet),
     )
 
 
@@ -194,9 +58,9 @@ def _saved_request(client: EdaAiClient, args: argparse.Namespace) -> dict[str, s
         if args.request_id is not None
         else existing.get("request_id", uuid.uuid4().hex)
     )
-    request = power_request(args.snapshot, args.name, key, args.scene)
+    request = native_request(args.snapshot, args.name, key, args.scene)
     if "run_id" in existing:
-        sid, _ = power_query(existing, 0)
+        sid, _ = native_query(existing, 0)
         if sid != args.snapshot or any(
             existing.get(k) != request.get(k) for k in ("name", "request_id", "scene")
         ):

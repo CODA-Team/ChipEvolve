@@ -9,6 +9,24 @@ python -m pip install --no-index ./eda_ai_client-*.whl
 python examples/verify_example.py
 ```
 
+## 宏引脚和实例功耗先查清单，再按需计算
+
+SDK 0.2.3.dev29 配合数据服务 0.2.2.dev17。给出流程运行号和完整问题，先读阶段清单。
+
+```python
+from eda_ai_client import read_sheet
+
+sheet = read_sheet(client, run_id, [
+    '全局布线 宏引脚 "top/mem/A[0]" 的原生坐标、方向和连接网',
+    'global_route power of macro "top/mem"',
+])
+print(sheet["summary"]["pending"])
+```
+
+`needs_analysis` 表示已识别请求，仍需确认原始对象、证据和计算授权。清单只读。
+获授权后用[可恢复引脚计算](CONTRACT.md#native-pin-geometry)和[实例功耗](CONTRACT.md#instance-power)。
+保存请求键和回执，提交丢包可用同一键重试，查结果只需回执。
+
 ## 目标阶段的负裕量有多少是新出现的
 
 使用 SDK 0.2.3.dev26、数据服务 0.2.2.dev15，补查还需要执行服务及 Toolkits 0.1.1.dev4。用同一个流程的两个原始阶段，先给基线，再给目标。无需查路径名。
@@ -59,7 +77,7 @@ def review(url, run_id):
 
 ## 只有运行号，怎样一次交付多项检查
 
-安装 SDK 0.2.3.dev28。给出数据服务、流程运行号和每项的完整原话。
+安装 SDK 0.2.3.dev29。给出数据服务、流程运行号和每项的完整原话。
 
 ```bash
 chip-sheet --url "$DATA_URL" --run "$RUN" \

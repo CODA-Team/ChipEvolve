@@ -20,6 +20,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import tempfile
 import time
 import urllib.error
@@ -111,27 +112,50 @@ class EdaAiClient:
                              "compare-inventory"}:
             raise ValueError("unknown public analysis operation")
         path = "/snapshots/" + _segment(snapshot_id) + "/analyses/" + operation
-        if operation == "pin-engineering" or (operation == "instance-power" and "request_id" not in options):
+        if operation in ("instance-power", "pin-engineering") and "request_id" not in options:
             return self._post(path, options, timeout=max(self.timeout, 135.0))
         return self._post(path, options)
 
     def submit_instance_power(self, snapshot_id: str, *, name: str, request_id: str,
                               scene: str | None = None) -> dict[str, str]:
         """Submit once. Persist request_id before the POST and reuse it on transport failure."""
-        from .power import power_request, submitted
-        options = power_request(snapshot_id, name, request_id, scene)
+        from .native_tickets import native_request, submitted
+        options = native_request(snapshot_id, name, request_id, scene)
         packet = self.create_analysis(snapshot_id, "instance-power", options)
         return submitted(packet, snapshot_id, options)
 
     def resume_instance_power(self, ticket: dict[str, str], *,
                               wait_seconds: int = 0) -> dict[str, Any]:
         """Only poll this ticket. An incomplete or failed job never yields power."""
-        from .power import power_query, power_answer
-        sid, query = power_query(ticket, wait_seconds)
+        from .power import power_answer
+        from .native_tickets import native_query
+        sid, query = native_query(ticket, wait_seconds)
         packet = self._get(self.data_url, "/snapshots/" + _segment(sid)
                            + "/analyses/instance-power", query,
                            timeout=max(self.timeout, wait_seconds + 15.0))
         return power_answer(ticket, packet)
+
+    def submit_pin_geometry(self, snapshot_id: str, *, name: str, object_id: str,
+                            request_id: str) -> dict[str, str]:
+        """One connected macro ITerm. Reuse the request ID if the POST reply is lost."""
+        from .native_tickets import native_request, submitted
+        if not isinstance(object_id, str) or not re.fullmatch("iterm:[1-9][0-9]*", object_id):
+            raise ValueError("expected an original ITerm ID")
+        options = native_request(snapshot_id, name, request_id, None)
+        options["object_id"] = object_id
+        packet = self.create_analysis(snapshot_id, "pin-engineering", options)
+        return submitted(packet, snapshot_id, options, pin=True)
+
+    def resume_pin_geometry(self, ticket: dict[str, str], *,
+                            wait_seconds: int = 0) -> dict[str, Any]:
+        """Recover the native getter result by GET only."""
+        from .native_tickets import native_query
+        from .pin_geometry import pin_answer
+        sid, query = native_query(ticket, wait_seconds, pin=True)
+        packet = self._get(self.data_url, "/snapshots/" + _segment(sid)
+                           + "/analyses/pin-engineering", query,
+                           timeout=max(self.timeout, wait_seconds + 15.0))
+        return pin_answer(ticket, packet)
 
     def submit_endpoint(self, snapshot_id: str, *, to_pin: str) -> dict[str, Any]:
         """Explicit effect. Retain the ticket and resume this run after a timeout."""

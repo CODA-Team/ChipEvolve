@@ -16,7 +16,7 @@ from .inspections import (
     FLOW_STAGES,
     StageSession,
     _path_fields,
-    _power_plan,
+    _native_plan,
     compile_inspection,
 )
 from .reports import checklist_report, match_report
@@ -116,11 +116,11 @@ def _plan(item, labels, current, check, scoped):
     if schema is None and (exact := _path_fields(question, labels)):
         item["answer_schema"] = exact[1]
         return exact[0]
-    power = _power_plan(
+    calculation = _native_plan(
         question, labels, current, schema, None, report=schema is not None
     )
-    if power:
-        return power
+    if calculation:
+        return calculation
     if schema is None:
         return compile_inspection(question, labels)
     return checklist_report(
@@ -601,7 +601,6 @@ def read_sheet(
                             "operation",
                         )
                         if row.get(k)
-                        and (k != "operation" or row.get("analysis_stages"))
                     },
                 )
             )

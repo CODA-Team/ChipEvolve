@@ -211,6 +211,34 @@ uses POST and allows at least 135 seconds for the service's synchronous
 `pin.position_success` before returning coordinates. This operation is
 not an idempotent submission. Do not automatically retry a lost reply.
 
+With SDK 0.2.3.dev29 and service 0.2.2.dev17 a connected macro ITerm has
+a separate recoverable form. `read_sheet` or `StageSession.ask` can recognize
+`global_route getAvgXY of macro pin "top/mem/A[0]"`. A certified request
+for native transformed block coordinates, parent orientation and connected
+net requires a bound current stage and exactly two numeric properties
+`x_um`, `y_um` and two strings `orientation`, `net`. A host may transfer a
+unique approved template to another design only by changing its name slot.
+The output is a `needs_analysis` plan with `operation="pin-engineering"`,
+`stage` and `options.name`. It grants no permission to run OpenROAD.
+
+After verifying the original pin, macro, snapshot and consent, save a
+unique request ID before submission and persist the resulting ticket.
+
+```python
+ticket = client.submit_pin_geometry(
+    snapshot_id, name=stored_pin_name, object_id=iterm_id, request_id=request_id
+)
+result = client.resume_pin_geometry(ticket, wait_seconds=60)
+```
+
+POST to the same route with only `name`, `object_id` and `request_id`.
+Repeat an identical keyed POST after a lost reply. GET uses the same route
+and the ticket fields except `snapshot_id`, with `wait_seconds` from 0 to 120.
+The SDK checks scope, execution identity, original database digest, report
+reference and DBU conversion. Only `available` returns the four-field
+`answer`. A false getAvgXY result retains report identity with status
+`unavailable`. Other incomplete jobs are `pending` or `failed`.
+
 ### Pending path calculations
 
 From 0.2.3.dev28 a complete ordinary path field question may begin with
