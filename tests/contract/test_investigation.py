@@ -46,6 +46,7 @@ from query_agent.domain.investigation import (
     FixedScope,
     HandoffRequest,
     InvestigationAnswer,
+    InvestigationBackground,
     InvestigationBudget,
     InvestigationDecision,
     InvestigationStatus,
@@ -1857,3 +1858,110 @@ def test_unresolved_run_requests_do_not_start_investigations(
     )
     assert json.loads(capsys.readouterr().out)["status"] == "needs_scope"
     assert not list(tmp_path.rglob("state.json"))
+
+
+def background() -> InvestigationBackground:
+    return InvestigationBackground.model_validate(
+        {
+            "text": "Scope-bound objective and specialist capabilities.",
+            "design_id": "gcd",
+            "snapshots": [{"snapshot_id": "s", "run_id": "run-s"}],
+        }
+    )
+
+
+def test_background_cannot_change_scope_or_be_lost_on_resume(tmp_path: Path) -> None:
+    from query_agent.adapters.investigation.questions import StoredQuestions
+
+    app, analysis = service(tmp_path)
+    app.data = Facts()
+    app.planner = StoredQuestions()
+    info = background()
+    for wrong in (
+        info.model_copy(update={"design_id": "other"}),
+        info.model_copy(
+            update={
+                "snapshots": (info.snapshots[0].model_copy(update={"run_id": "other"}),)
+            }
+        ),
+        info.model_copy(
+            update={
+                "snapshots": (
+                    info.snapshots[0].model_copy(update={"snapshot_id": "other"}),
+                )
+            }
+        ),
+    ):
+        with pytest.raises(InvestigationPolicyError, match="background"):
+            app.create("WS", ["s"], background=wrong)
+    assert not list(tmp_path.rglob("state.json"))
+    assert not analysis.requests
+    question = "WS\nExplain the cause and rerun."
+    state = app.create(question, ["s"], background=info)
+    assert not state.answer and not state.evidence
+    saved = app.store.load(state.investigation_id)
+    assert saved.question == question
+    assert saved.background == info
+    assert info.text in app.context(saved) and len(saved.skills) == 4
+    saved.background = None
+    with pytest.raises(ValueError, match="background"):
+        app.store.save(saved, saved.revision)
+
+
+def test_investigate_delivery_never_launches_model_for_complete_fact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from query_agent.adapters.investigation.questions import StoredQuestions
+
+    class ExportableFacts(Facts):
+        def read(self, operation: ReadOperation, scopes: list[FixedScope]) -> Evidence:
+            if operation.path.endswith("/summary"):
+                return Inputs().read(operation, scopes)
+            return super().read(operation, scopes)
+
+    app, analysis = service(tmp_path)
+    app.data = ExportableFacts()
+    app.planner = StoredQuestions()
+    monkeypatch.setattr(investigation_cli, "service", Mock(return_value=app))
+    model = Mock(side_effect=AssertionError("unexpected model call"))
+    monkeypatch.setattr(investigation_cli, "run_model", model)
+    bg = tmp_path / "background.json"
+    bg.write_text(background().model_dump_json())
+    path = tmp_path / "delivery.json"
+    assert (
+        main(
+            [
+                "investigate",
+                "WS",
+                "--snapshot",
+                "s",
+                "--background",
+                str(bg),
+                "--output",
+                "delivery",
+                "--context-snapshot",
+                "s",
+                "--objective",
+                "export",
+                "--state-root",
+                str(tmp_path),
+                "--model",
+                "codex",
+                "--package-output",
+                str(path),
+            ]
+        )
+        == 0
+    )
+    model.assert_not_called()
+    data = json.loads(capsys.readouterr().out)
+    assert data["answer"] == {"WS": {"value": 0.25, "unit": "ns"}}
+    assert data["receipt"] == data["fact_packet"]["data"]["receipt"] == "a" * 64
+    assert data["evidence"] == [data["evidence_id"]]
+    state = app.store.load(data["investigation_id"])
+    assert state.question == "WS" and state.background == background()
+    assert state.tool_calls_used == 2 and not state.skills
+    assert not analysis.requests
+    ctx = ProfessionalContext.model_validate_json(path.read_bytes())
+    assert ctx.investigation_id == state.investigation_id
+    assert [e.evidence_id for e in ctx.evidence] == data["evidence"]

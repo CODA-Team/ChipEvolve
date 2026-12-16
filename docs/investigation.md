@@ -109,3 +109,25 @@ query-agent investigate '全局布线的时钟表和最差 max 路径' \
 Choose one of `--run`, explicit `--snapshot` IDs or `--scope-request`. Supply `--current place` to bind an unqualified question such as `时钟表`. A `--baseline` also requires a distinct `--current`. Data Interface resolves only unique original flow scopes. The application verifies snapshot, design, revision, run and stage again before creating a checkpoint. A disagreement stops creation. The normal domain, evidence and budget checks remain in force.
 
 If the run or the complete request cannot be resolved, the CLI returns `needs_scope` with exit code 2 before opening an investigation. Clarify the question or start with explicit snapshot IDs. Once the scope is bound, inspect the status. Only `answered` is a completed answer. An `active` investigation still needs work. This host example makes no model call and submits no supplementary analysis. The new option does not enable automatic analysis or change other model modes.
+
+## Bound caller background and single-process delivery
+
+In 0.3.0.dev12 a platform caller can pass the complete user question verbatim
+and provide `investigate --background PATH`. The JSON file holds `design_id`,
+`text`, and an ordered `snapshots` array of `{snapshot_id, run_id}` objects.
+The actual resolved identities and order must match before investigation
+creation. The background is fixed on resume. The stored planner sees the
+entire question alone. Requests that need a model retain `caller_background`
+in the investigation context. Keep every user qualifier in the question.
+Only caller-supplied context belongs in the file. It grants no permissions.
+
+For explicit snapshots the platform can also pass `--output delivery`,
+`--context-snapshot ID`, `--objective TEXT`, and `--package-output PATH`.
+The context snapshot must be included in the request. The output file must
+be new. A supported answer with evidence can export a professional context
+in this same process. The export spends one more tool call to bind fixed
+input identities. The answer view captures its citations before that step.
+Only a reproduced stored answer includes `fact_packet`, `receipt`, and
+`evidence_id`. Verify them against the exported context and bound results
+before publishing. Keep this internal exchange out of the model prompt.
+Use `--output answer` for ordinary interactive reads without a context export.

@@ -34,6 +34,7 @@ from query_agent.application.stored_answer import stored_answer
 from query_agent.domain.evidence import EvidenceStatus
 from query_agent.domain.handoff import BufferPermission, HandoffPackage
 from query_agent.domain.investigation import (
+    InvestigationBackground,
     InvestigationBudget,
     InvestigationDecision,
     InvestigationState,
@@ -136,11 +137,27 @@ def add_commands(commands: Any) -> None:
         )
         parser.add_argument(
             "--output",
-            choices=("state", "context", "observation", "answer"),
+            choices=("state", "context", "observation", "answer")
+            + (("delivery",) if name == "investigate" else ()),
             default="state",
         )
         if name == "investigate":
             parser.add_argument("question")
+            parser.add_argument(
+                "--context-snapshot",
+                help="fixed physical snapshot for a professional delivery",
+            )
+            parser.add_argument("--objective", help="professional delivery objective")
+            parser.add_argument(
+                "--package-output",
+                type=Path,
+                help="write professional context with --output delivery",
+            )
+            parser.add_argument(
+                "--background",
+                type=Path,
+                help="scoped caller context JSON for unresolved investigations",
+            )
             scopes = parser.add_mutually_exclusive_group(required=True)
             scopes.add_argument("--snapshot", action="append")
             scopes.add_argument(
@@ -260,6 +277,25 @@ def run_command(args: argparse.Namespace) -> int:
     state: InvestigationState
     before_evidence = before_operation = 0
     if args.command == "investigate":
+        delivery_args = (args.context_snapshot, args.objective, args.package_output)
+        if args.output == "delivery":
+            if not all(delivery_args):
+                raise ValueError(
+                    "delivery requires context snapshot, objective and package output"
+                )
+            if not args.snapshot or args.context_snapshot not in args.snapshot:
+                raise ValueError(
+                    "delivery needs its context snapshot in the explicit scope"
+                )
+            if args.package_output.exists():
+                raise ValueError("delivery package already exists")
+        elif any(arg is not None for arg in delivery_args):
+            raise ValueError("context export options require --output delivery")
+        background = (
+            InvestigationBackground.model_validate_json(args.background.read_bytes())
+            if args.background is not None
+            else None
+        )
         snapshot_ids = args.snapshot
         run_binding = None
         if args.run is not None:
@@ -306,6 +342,7 @@ def run_command(args: argparse.Namespace) -> int:
             current=args.current,
             baseline=args.baseline,
             run_binding=run_binding,
+            background=background,
         )
         if args.model != "host" and state.status not in (
             "answered",
@@ -380,8 +417,37 @@ def run_command(args: argparse.Namespace) -> int:
             args.package_output.write_text(package.model_dump_json(indent=2) + "\n")
             print(package.model_dump_json(indent=2))
             return 0
-    if args.output == "answer":
-        print(json.dumps(answer_view(state), ensure_ascii=False, separators=(",", ":")))
+    if args.output in ("answer", "delivery"):
+        view = answer_view(state)
+        if args.output == "delivery":
+            # Capture the answer and its citations before the export adds
+            # the input inventory to the investigation's evidence.
+            view.update(
+                scopes=[s.model_dump(mode="json") for s in state.scopes],
+                evidence=[e.evidence_id for e in state.evidence],
+                stop_reason=state.stop_reason,
+            )
+            if "receipt" in view:
+                view["fact_packet"] = state.evidence[0].content
+            if (
+                state.answer is not None
+                and state.evidence
+                and state.status not in ("failed", "stopped")
+            ):
+                from query_agent.application.professional import professional_context
+
+                package = application.export_handoff(
+                    state,
+                    snapshot_id=args.context_snapshot,
+                    role="code",
+                    objective=args.objective,
+                    permissions=[],
+                )
+                result = professional_context(state, package)
+                args.package_output.parent.mkdir(parents=True, exist_ok=True)
+                with args.package_output.open("x", encoding="utf-8") as file:
+                    file.write(result.model_dump_json(indent=2) + "\n")
+        print(json.dumps(view, ensure_ascii=False, separators=(",", ":")))
         return 0 if state.status not in ("failed", "stopped") else 1
     if args.output == "observation":
         print(

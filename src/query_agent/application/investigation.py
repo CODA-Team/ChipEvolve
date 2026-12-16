@@ -17,6 +17,7 @@ from query_agent.domain.investigation import (
     AnalysisRequest,
     FixedScope,
     InvestigationAnswer,
+    InvestigationBackground,
     InvestigationBudget,
     InvestigationDecision,
     InvestigationState,
@@ -99,12 +100,28 @@ class InvestigationService:
         current: str | None = None,
         baseline: str | None = None,
         run_binding: list[FixedScope] | None = None,
+        background: InvestigationBackground | None = None,
     ) -> InvestigationState:
         if not snapshot_ids or len(set(snapshot_ids)) != len(snapshot_ids):
             raise InvestigationPolicyError(
                 "investigation needs unique explicit snapshots"
             )
         scopes = [self.data.resolve_scope(sid, "subject") for sid in snapshot_ids]
+        if background is not None and (
+            len(scopes) != len(background.snapshots)
+            or any(
+                actual.snapshot_id != sid
+                or expected.snapshot_id != sid
+                or actual.run_id != expected.run_id
+                or actual.design_id != background.design_id
+                for sid, actual, expected in zip(
+                    snapshot_ids, scopes, background.snapshots, strict=True
+                )
+            )
+        ):
+            raise InvestigationPolicyError(
+                "background does not match the fixed design, runs and snapshots"
+            )
         if run_binding is not None:
             keys = {"run_id", "design_id", "revision_id", "stage", "snapshot_id"}
             if (
@@ -164,7 +181,9 @@ class InvestigationService:
             else None
         )
         quick = operation is not None or (
-            any(scope.fact_domains for scope in scopes) and fact_question(question)
+            background is None
+            and any(scope.fact_domains for scope in scopes)
+            and fact_question(question)
         )
         complete_request = operation is not None
         if (
@@ -179,6 +198,7 @@ class InvestigationService:
         state = InvestigationState(
             investigation_id="inv-" + uuid.uuid4().hex,
             question=question,
+            background=background,
             scopes=scopes,
             budget=limits,
             fact_mode=quick,
@@ -358,6 +378,11 @@ If fewer than 30 seconds remain, deliver the supported partial answer and gaps."
             + json.dumps(
                 {
                     "question": state.question,
+                    **(
+                        {"caller_background": state.background.text}
+                        if state.background
+                        else {}
+                    ),
                     "status": state.status,
                     "stop_reason": state.stop_reason,
                     "answer": state.answer.model_dump(mode="json")

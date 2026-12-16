@@ -62,10 +62,12 @@ class JsonInvestigationStore:
                 )
             if previous is not None and (
                 previous.question != state.question
+                or previous.background != state.background
                 or previous.scopes != state.scopes[: len(previous.scopes)]
             ):
                 raise ValueError(
                     "question and fixed scopes cannot change while resuming"
+                    " (including background)"
                 )
             if previous is not None:
                 for scope in state.scopes[len(previous.scopes) :]:

@@ -33,6 +33,21 @@ class FixedScope(BaseModel):
     parent_snapshot_id: str | None = None
 
 
+class BackgroundSnapshot(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    snapshot_id: str = Field(min_length=1)
+    run_id: str = Field(min_length=1)
+
+
+class InvestigationBackground(BaseModel):
+    """Caller-supplied context scoped to an ordered set of original snapshots."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    design_id: str = Field(min_length=1)
+    snapshots: tuple[BackgroundSnapshot, ...] = Field(min_length=1)
+    text: str = Field(min_length=1)
+
+
 class InvestigationBudget(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     max_steps: int = Field(default=12, ge=1, le=100)
@@ -187,6 +202,7 @@ class InvestigationState(BaseModel):
     schema_version: Literal["1"] = "1"
     investigation_id: str = Field(min_length=1)
     question: str = Field(min_length=1)
+    background: InvestigationBackground | None = None
     scopes: list[FixedScope] = Field(min_length=1)
     status: InvestigationStatus = InvestigationStatus.ACTIVE
     budget: InvestigationBudget = Field(default_factory=InvestigationBudget)
