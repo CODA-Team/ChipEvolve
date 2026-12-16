@@ -375,60 +375,176 @@ def _term(text: str) -> str:
     return field + _OPS[op] + ("-" if sign else "") + n
 
 
+def _movement_predicate(text):
+    """All stated counts move in the same direction or one ranked slack changes."""
+    text = re.sub(r"未(?=增加|减少)", "没有", text)
+    counts = {
+        "实例数": "instance",
+        "网数": "net",
+        "网络数": "net",
+        "宏数": "macro",
+        "标准单元数": "standard_cell",
+    }
+    count = r"(?:instance|net|macro|standard cell)"
+    if m := re.fullmatch(
+        r"((?:实例数|网数|网络数|宏数|标准单元数)(?:[和与、](?:实例数|网数|网络数|宏数|标准单元数))*)(?:是否)?(?:都|均)?(没有增加|没有减少|增加了?|减少了?|不变)",
+        text,
+    ):
+        keys = [counts[k] for k in re.split("[和与、]", m[1])]
+        op = {
+            "没有增加": "<=",
+            "没有减少": ">=",
+            "增加": ">",
+            "减少": "<",
+            "不变": "=",
+        }[m[2].removesuffix("了")]
+    elif m := re.fullmatch(
+        rf"(?:did )?neither (?:the )?({count})(?: count)? nor (?:the )?({count}) count (increase|decrease)d?",
+        text,
+    ):
+        keys = [m[1], m[2]]
+        op = "<=" if m[3] == "increase" else ">="
+    elif m := re.fullmatch(
+        rf"(?:did )?both (?:the )?({count}) and ({count}) (?:totals|counts) (stay flat or fall|stay flat or rise|increase|decrease|stay constant)",
+        text,
+    ):
+        keys = [m[1], m[2]]
+        op = {
+            "stay flat or fall": "<=",
+            "stay flat or rise": ">=",
+            "increase": ">",
+            "decrease": "<",
+            "stay constant": "=",
+        }[m[3]]
+    else:
+        m = re.fullmatch(
+            r"(?:最差 *(min|max) *|(?:最差的 *)?(min|max) *(?:的最差|报告中最小) *)(?:slack|裕量) *(?:是否|有没有)?(严格改善|严格变大|严格变小|严格恶化|没有恶化|没有改善)",
+            text,
+        )
+        if not m:
+            return None
+        op = {
+            "严格改善": ">",
+            "严格变大": ">",
+            "严格变小": "<",
+            "严格恶化": "<",
+            "没有恶化": ">=",
+            "没有改善": "<=",
+        }[m[3]]
+        return f"delta_{m[1] or m[2]}_slack_ns{op}0"
+    return ",".join(f"delta_{key.replace(' ', '_')}_count{op}0" for key in keys)
+
+
+def _both_checks(text):
+    """Compare each stored path type's worst slack independently."""
+    kinds = r"(?:min *(?:and|与|和|、) *max|max *(?:and|与|和|、) *min)"
+    m = re.fullmatch(
+        r"(?:(?:后的?|的)?最差 *(?:松弛时间|裕量|slack) *[，,]?在(?:最大检查和最小检查|最小检查和最大检查)中|"
+        r"(?:存储的|保存的)?(?:最大检查和最小检查|最小检查和最大检查)的?最差 *(?:松弛时间|裕量|slack) *|"
+        r"(?:for )?worst slack in (?:stored )?(?:max checks and worst slack in (?:stored )?min|min checks and worst slack in (?:stored )?max) checks,? both |"
+        rf"(?:both )?worst {kinds} slacks? (?:are )?|(?:最差的? *)?{kinds} *(?:的)?(?:最坏|最差)?(?:裕量|slack) *|"
+        rf"(?:保存的 *)?{kinds} *(?:两类)?(?:报告|检查)(?:中)?(?:最坏|最差)(?:裕量|slack) *)(?:是不是|是否)?(?:都|均)? *(.+)",
+        text,
+    )
+    if not m:
+        return None
+    if re.fullmatch(r"non[- ]?negative|不小于零|非负|至少为零|大于等于零", m[1]):
+        suffix = ">=0"
+    else:
+        limit = _TEST.fullmatch(m[1])
+        if not limit or not limit[4] or not limit[3][0].isdigit():
+            return None
+        suffix = _OPS[limit[1]] + ("-" if limit[2] else "") + limit[3]
+    return ",".join(check + "_slack_ns" + suffix for check in ("max", "min"))
+
+
 def _stage_test(text, stages, current):
     """Bind explicit all-clock, path_type and change predicates as measure terms."""
     limits = r"([0-9]{1,12}(?:\.[0-9]{1,12})?)"
     flags = re.I | re.ASCII
+    text = re.sub(
+        r"^(?:(?:can|could|would) you (?:please )?(?:confirm|check) (?:if|whether) |(?:please )?(?:confirm|check) (?:if|whether) |check |请?(?:确认|检查|提供关于) *)",
+        "",
+        text,
+        flags=flags,
+    )
+    # A yes/no label is meaningful only for a complete predicate. Never
+    # strip it on the general read path, which could return just a number.
+    binary = r"(?:yes *(?:/|or) *no|是 *(?:/|或) *否)"
+    text = re.sub(rf"^{binary} *[:：] *|[?？,，] *{binary}\.?$", "", text, flags=flags)
+    op_words = {
+        "strictly better": ">",
+        "strictly higher": ">",
+        "strictly worse": "<",
+        "strictly lower": "<",
+        "no worse": ">=",
+        "no better": "<=",
+    }
+    relation = "(" + "|".join(op_words) + ")"
     m = re.fullmatch(
-        r"is (?:the )?(\w+)(?:'s)? worst (max|min) slack (strictly better|strictly worse|no worse|no better) than (?:at )?(\w+)",
+        rf"(?:is|was) (?:the )?(\w+)(?:'s)? worst (max|min) slack {relation} than (?:at )?(\w+)\.?",
         text,
         flags,
     )
     if m:
         end, kind, direction, start = m.groups()
-        op = {
-            "strictly better": ">",
-            "strictly worse": "<",
-            "no worse": ">=",
-            "no better": "<=",
-        }[direction.lower()]
-        return start, end, f"delta_{kind.lower()}_slack_ns{op}0"
+    elif m := re.fullmatch(
+        rf"(?:(?:is|was) )?(?:the )?worst (max|min) slack (?:(?:is|was) )?{relation} at (\w+) than (?:at )?(\w+)\.?",
+        text,
+        flags,
+    ):
+        kind, direction, end, start = m.groups()
+    if m:
+        return (
+            start,
+            end,
+            f"delta_{kind.lower()}_slack_ns{op_words[direction.lower()]}0",
+        )
+
+    # The start and end of a comparison must rank the same check.
+    stage = r"(?:\w+|" + "|".join(map(re.escape, _LABELS)) + ")"
+    slack = r"(?:裕量|slack|松弛度|松弛时间)"
+    if m := re.fullmatch(
+        rf"(?:是否)?在? *({stage}) *(?:阶段)?的最差 *(最大|最小|max|min) *{slack} *"
+        rf"(?:是否)?严格(高|低)于 *({stage}) *(?:阶段)?的最差 *\2 *{slack} *吗?",
+        text,
+        flags,
+    ):
+        kind = "max" if m[2].lower() in ("最大", "max") else "min"
+        op = ">" if m[3] == "高" else "<"
+        return (
+            _LABELS.get(m[4], m[4]),
+            _LABELS.get(m[1], m[1]),
+            f"delta_{kind}_slack_ns{op}0",
+        )
 
     # Keep a repeated bilingual label only if both spellings bind the same scope.
     for label, key in _LABELS.items():
         if key in stages:
             text = re.sub(rf"^{label} +{key}(?= |时|是否)", key, text)
-    text = re.sub(r"^(?i:does|is|are) ", "", text)
+    text = re.sub(r"^(?i:(?:does|is|are) (?:the )?|the )", "", text)
     text = re.sub(
         r"^([a-zA-Z][a-zA-Z0-9_]*|布局|全局布线|全局路由|详细布线|详细路由|布图规划) +时",
         r"\1时",
         text,
     )
+    # In directed change predicates a comparison with an explicit reference
+    # means the named subject is the destination. Do not interpret bare lists.
+    if m := re.fullmatch(
+        r"(?:和|与) *([a-zA-Z][a-zA-Z0-9_]*) *相比[，,] *([a-zA-Z][a-zA-Z0-9_]*) *的?(.+)",
+        text,
+    ):
+        text = f"从 {m[1]} 到 {m[2]}，{m[3]}"
     start, end, tail = _scope(text, stages, current)
-    tail = tail.lower().strip(" ,，.").removesuffix("吗").strip()
+    tail = re.sub(r"(?:[，,] *对吗|吗)$", "", tail.lower().strip(" ,，.")).strip()
     if end:
-        counts = {
-            "实例数": "instance",
-            "网数": "net",
-            "网络数": "net",
-            "宏数": "macro",
-            "标准单元数": "standard_cell",
-        }
-        m = re.fullmatch(
-            r"((?:实例数|网数|网络数|宏数|标准单元数)(?:[和与、](?:实例数|网数|网络数|宏数|标准单元数))*)(?:是否)?(?:都|均)?(没有增加|没有减少|增加了?|减少了?|不变)",
-            tail,
-        )
-        if m:
-            op = {
-                "没有增加": "<=",
-                "没有减少": ">=",
-                "增加": ">",
-                "减少": "<",
-                "不变": "=",
-            }[m[2].removesuffix("了")]
-            parts = re.split("[和与、]", m[1])
-            return start, end, ",".join(f"delta_{counts[k]}_count{op}0" for k in parts)
-        return None
+        terms = _movement_predicate(tail.replace("数量", "数"))
+        return (start, end, terms) if terms else None
+
+    tail = re.sub(r"^(?:are|is|does) ", "", tail)
+    tail = tail.removeprefix("the ").strip()
+    if terms := _both_checks(tail):
+        return start, end, terms
 
     def quantifier(field, op, value):
         if op == "=":
@@ -442,7 +558,7 @@ def _stage_test(text, stages, current):
     if m:
         return start, end, quantifier("period_ns", _OPS[m[1]], m[2])
     m = re.fullmatch(
-        rf"(?:(?:the )?(?:sum of (?:placed )?macro (?:box|bbox) areas|total macro (?:box|bbox) area) |宏(?:框|包围盒)总面积(?:是否)?) *({_OP}) *(?:核心区面积的 *)?{limits} *(?:percent|%)(?: of (?:the )?core area)?",
+        rf"(?:(?:the )?(?:sum of (?:placed )?macro (?:bounding box|box|bbox) areas|total macro (?:bounding box|box|bbox) area) |宏(?:框|包围盒)总面积(?:是否)?) *({_OP}) *(?:核心区面积的 *)?{limits} *(?:percent|%)(?: of (?:the )?core area)?",
         tail,
     )
     if m and ("核心区面积" in tail or "core area" in tail):
@@ -460,7 +576,7 @@ def _stage_test(text, stages, current):
     if m:
         return start, end, (m[1] or m[2]) + "_slack_ns" + _OPS[m[3]] + m[4] + m[5]
     if re.fullmatch(
-        r"(?:是否)?(?:存在|有)(?:非虚拟时钟(?:且(?:同时)?有|和)虚拟时钟|虚拟时钟(?:且(?:同时)?有|和)非虚拟时钟)|have both (?:virtual and non[- ]virtual|non[- ]virtual and virtual) clocks",
+        r"(?:是否)?(?:同时)?(?:存在|有|包含)(?:非虚拟和虚拟时钟|虚拟和非虚拟时钟|非虚拟时钟(?:且(?:同时)?有|和)虚拟时钟|虚拟时钟(?:且(?:同时)?有|和)非虚拟时钟)(?:的信息)?|(?:have|has|there) both (?:virtual and non[- ]virtual|non[- ]virtual and virtual) clocks",
         tail,
     ):
         return start, end, "physical_clock_count>0,virtual_clock_count>0"

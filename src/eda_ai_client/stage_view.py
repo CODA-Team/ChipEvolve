@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from . import report_phrases
 from .facts import selectors
 
 _KEYS = {
@@ -14,14 +15,6 @@ _KEYS = {
     "min": ("min",),
 }
 _FIELDS = {key: part for part, keys in _KEYS.items() for key in keys}
-_WORDS = {
-    "inventory": r"(?:design |cell )?inventory|design counts|设计规模|规模统计|实例和网络统计",
-    "core": r"core (?:geometry|bbox and macro area)|核心区(?:和宏面积|几何|面积统计)|核心区与宏面积",
-    "clocks": r"(?:all |design )?clocks|clock (?:table|periods)|时钟(?:列表|周期|表)|全部时钟",
-    "max,min": r"worst (?:stored )?max and min (?:timing[- ]check )?paths|最差(?:最大和最小|最大最小|双向)延迟路径",
-    "max": r"worst (?:stored )?max(?:imum)?[- ](?:delay )?path|最差最大延迟路径",
-    "min": r"worst (?:stored )?min(?:imum)?[- ](?:delay )?path|最差最小延迟路径",
-}
 _FLAGS = re.I | re.ASCII
 _STAGE = r"[a-zA-Z][a-zA-Z0-9_]*"
 
@@ -66,7 +59,12 @@ def short(text):
     parts = []
     for clause in re.split(r"\s*(?:[,，、]|以及|及)\s*", text):
         match = next(
-            (k for k, v in _WORDS.items() if re.fullmatch(v, clause, _FLAGS)), None
+            (
+                k
+                for k, v in report_phrases.SHORT.items()
+                if re.fullmatch(v, clause, _FLAGS)
+            ),
+            None,
         )
         if not match:
             return None
@@ -109,13 +107,50 @@ def scoped(text, stages, current):
         return None
     if len(text) > 1024:
         return None
+    text = report_phrases.framing(text)
+    text = re.sub(r"^from (?=stage )", "", text, flags=_FLAGS)
+    text = re.sub(r"^设计在", "在", text)
+    text = re.sub(r"^阶段 *(?=[a-zA-Z])", "", text)
+    # The two names of a bilingual stage must agree. Preserve any
+    # additional stage for the regular ambiguity checks.
+    if "global_route" in stages:
+        text = re.sub(
+            r"(?i:after global routing)(?: *\(global_route\))?(?=[ ,.]|$)",
+            "at global_route",
+            text,
+        )
+        text = re.sub(
+            r"(?i:for the routed stage) global_route(?=[ ,.]|$)",
+            "at global_route",
+            text,
+        )
+    # An explicit stage in an earlier sentence can carry over. Keep the
+    # original stage in the request so the normal ambiguity check still runs.
+    for fragment in re.finditer(r" at the same stage(?=,|[?.;]|$)", text, _FLAGS):
+        prefix = text[: fragment.start()]
+        boundary = max(prefix.rfind(mark) for mark in "?.;")
+        if boundary < 0:
+            return None
+        try:
+            _, other, _ = _scope(prefix[:boundary], stages, None)
+        except ValueError:
+            return None
+        if other:
+            return None
+    text = re.sub(r" at the same stage(?=,|[?.;]|$)", "", text, flags=_FLAGS)
     try:
-        name, end, rest = _scope(re.sub(r"^设计在", "在", text), stages, current)
+        name, end, rest = _scope(text, stages, current)
     except ValueError:
         return None
     if end or name not in stages:
         return None
     rest = rest.strip(" ,，")
+    if rest.endswith(" step") and text.endswith(" " + name + " step"):
+        rest = rest.removesuffix(" step")
+    if rest.startswith("里"):
+        rest = rest[1:].strip(" ,，")
+    rest = re.sub(r"^完成后[，,] *", "", rest)
+    rest = re.sub(r"^能把", "", rest)
 
     def query(parts):
         return dict(snapshot=stages[name], task="stage_facts", sections=parts)
@@ -133,6 +168,8 @@ def scoped(text, stages, current):
         tokens = re.split("[、和与]", worst[2].replace("slack", "裕量"))
         if len(tokens) == 3 and set(tokens) == {"起点", "终点", "裕量"}:
             return query(worst[1].lower())
+    if parts := report_phrases.sections(rest):
+        return query(parts)
     return None
 
 

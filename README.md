@@ -41,6 +41,28 @@ def clocks_and_worst(url, run):
 
 最后一行只复用已核实的记录。自然语言入口支持完整短句，未知条件需进一步调查。宿主已有可信输出格式时，可用 [阶段报告契约](CONTRACT.md#stage-reports) 直接指定字段。
 
+## 只交给宿主一句话
+
+宿主知道运行 ID 时，可以先把问题原样交给 SDK。能完整解析的请求只读取已有证据。下面这句同时取时钟表和已保存的最差 max 路径。
+
+```bash
+chip-facts --url "$DATA_URL" --run "$RUN" --ask '全局布线的时钟表和最差 max 路径'
+chip-facts --url "$DATA_URL" --run "$RUN" --current place --ask '时钟表'
+```
+
+```python
+from eda_ai_client import EdaAiClient, EdaAiError, StageSession
+
+def stored_answer(url, run, question):
+    try:
+        session = StageSession.for_question(EdaAiClient(data_url=url), run, question)
+        return session.ask(question)
+    except (ValueError, EdaAiError) as exc:
+        return {"status": "needs_investigation", "reason": str(exc)}
+```
+
+先检查结果是否为 `available`。缺少阶段、对象不明确、要求不同单位、增加过滤条件或要求解释原因时，可能需要补充信息。已知目标字段可直接用 `--brief` 和 `--fields`。SDK 不会启动模型或补算。
+
 ## 只有运行名时，直接问阶段和对象
 
 ```bash

@@ -9,8 +9,8 @@ from pathlib import Path
 
 from .client import DEFAULT_DATA_URL, EdaAiClient, EdaAiError
 from .facts import FactSession
-from .inspections import StageSession, compile_inspection
-from .scan import FLOW_STAGES, scan_runs
+from .inspections import StageSession
+from .scan import scan_runs
 
 
 def _scan(client, args):
@@ -123,8 +123,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         client = EdaAiClient(data_url=args.url)
-        if (args.current is not None or args.baseline is not None) and not args.stage:
-            raise ValueError("--current and --baseline require --stage")
+        if (
+            (args.current is not None or args.baseline is not None)
+            and not args.stage
+            and not (args.run and len(args.run) == 1 and args.ask is not None)
+        ):
+            raise ValueError(
+                "--current and --baseline require --stage or one --run with --ask"
+            )
         if bool(args.replay) != bool(args.receipt):
             raise ValueError("--replay and --receipt must be used together")
         if args.candidate and not args.result:
@@ -170,18 +176,21 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("--run requires an online stage read")
             stages = args.stage or ([args.brief] if args.brief is not None else None)
             if not stages:
-                labels = FLOW_STAGES
-                plan = compile_inspection(args.ask, {k: k for k in labels})
-                if not plan:
-                    raise ValueError("name the stage in --ask or supply --stage NAME")
-                stages = [plan[k] for k in ("snapshot", "via", "to") if k in plan]
-            session = StageSession.from_run(
-                client,
-                args.run[0],
-                stages,
-                current=args.current,
-                baseline=args.baseline,
-            )
+                session = StageSession.for_question(
+                    client,
+                    args.run[0],
+                    args.ask,
+                    current=args.current,
+                    baseline=args.baseline,
+                )
+            else:
+                session = StageSession.from_run(
+                    client,
+                    args.run[0],
+                    stages,
+                    current=args.current,
+                    baseline=args.baseline,
+                )
         elif args.result:
             candidate = None
             if args.candidate:

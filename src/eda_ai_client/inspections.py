@@ -13,6 +13,17 @@ from .facts import FactSession, selectors
 from .measurement_questions import compile_measurement, prepare_measurements
 from .preparation import _IDENT
 
+FLOW_STAGES = (
+    "input",
+    "floorplan",
+    "place",
+    "cts",
+    "global_route",
+    "detailed_route",
+    "finish",
+)
+
+
 _COUNT = r"(?:10|[1-9])"
 _CHECK = r"(?:setup|hold|建立|保持)"
 _STAGE = r"[a-zA-Z][a-zA-Z0-9_]*"
@@ -643,6 +654,52 @@ class StageSession(FactSession):
         )
         session._identities = identity
         return session
+
+    @classmethod
+    def for_question(
+        cls,
+        client: EdaAiClient,
+        run_id: str,
+        question: str,
+        *,
+        current: str | None = None,
+        baseline: str | None = None,
+    ) -> StageSession:
+        """Resolve only unambiguous stored questions, before reading any facts."""
+        labels = {s: s for s in FLOW_STAGES}
+        for name in (current, baseline):
+            if name is not None:
+                if not isinstance(name, str) or not re.fullmatch(_STAGE, name):
+                    raise ValueError("invalid stage name")
+                labels[name] = name
+        plan = compile_inspection(question, labels, current=current, baseline=baseline)
+        if not plan:
+            raise ValueError(
+                "name a stage in a complete stored read (e.g. 'place clocks') "
+                "or supply explicit stages or snapshot IDs for investigation"
+            )
+        stages = [plan[k] for k in ("snapshot", "via", "to") if k in plan]
+        if current is not None:
+            bound = [baseline, current] if baseline is not None else [current]
+            if stages[-1] != current or not set(stages).issubset(bound):
+                raise ValueError("question conflicts with the selected stages")
+            stages = bound
+        return cls.from_run(client, run_id, stages, current=current, baseline=baseline)
+
+    def pinned_scopes(self) -> list[dict[str, str]]:
+        """Copy original flow identities in stage order for downstream validation."""
+        fields = {"snapshot_id", "stage", "run_id", "design_id", "revision_id"}
+        rows = []
+        for stage, sid in self.stages.items():
+            identity = self._identities.get(sid, {})
+            if (
+                set(identity) != fields
+                or identity["snapshot_id"] != sid
+                or identity["stage"] != stage
+            ):
+                raise ValueError("expected original flow scopes pinned by from_run")
+            rows.append(dict(identity))
+        return rows
 
     def brief(
         self,

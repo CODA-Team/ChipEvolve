@@ -6,17 +6,7 @@ import re
 from typing import Callable
 
 from .client import EdaAiClient, EdaAiError
-from .inspections import StageSession, compile_inspection
-
-FLOW_STAGES = (
-    "input",
-    "floorplan",
-    "place",
-    "cts",
-    "global_route",
-    "detailed_route",
-    "finish",
-)
+from .inspections import FLOW_STAGES, StageSession, compile_inspection
 
 
 def scan_runs(
