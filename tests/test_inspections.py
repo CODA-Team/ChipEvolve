@@ -258,3 +258,33 @@ def test_exact_path_and_net_history_support_three_phases(service):
     assert net["data"]["answer"]["stages"][0] == dict(
         stage="route", drivers=["u/Z"], load_count=1, macro_count=0
     )
+
+
+def test_movement_accepts_unique_bus_spellings_but_never_collisions(service):
+    plain = "core/R[12]$_DFF_"
+    escaped = r"core/R\[12\]$_DFF_"
+    for stage, name in (("place", escaped), ("finish", plain), ("conflict", plain)):
+        sample = design(stage, stage)
+        sample["entities"][0]["name"] = name
+        if stage == "conflict":
+            sample["entities"][1]["name"] = escaped
+        service.store.register(sample)
+    for spelling in (plain, escaped):
+        answer = ask(
+            service, "movement", "place", name=spelling, to="finish", detail="full"
+        )
+        assert answer["status"] == "available"
+        assert answer["data"]["proof"]["from"]["native_name"] == escaped
+        assert answer["data"]["proof"]["to"]["native_name"] == plain
+        assert answer["data"]["answer"]["dx_um"] == 0
+        with pytest.raises(ValueError, match="resolve to one instance"):
+            ask(service, "movement", "place", name=spelling, to="conflict")
+    pins = ask(service, "pin_counts", "place", members='["core/R[12]$_DFF_"]')
+    assert pins["data"]["answer"]["instances"][0]["name"] == plain
+    with pytest.raises(ValueError, match="distinct instances"):
+        ask(
+            service,
+            "pin_counts",
+            "place",
+            members=r'["core/R[12]$_DFF_","core/R\\[12\\]$_DFF_"]',
+        )

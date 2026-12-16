@@ -2,6 +2,7 @@
 
 import json
 import math
+import re
 from collections import Counter
 
 from .discovery import list_objects
@@ -53,6 +54,11 @@ def _cite(book, snap, label, requirements, **details):
     book.cite(snap, label, refs, coverage=coverage, **details)
 
 
+def _display_name(value):
+    """Only normalize bus and generated-name escapes after unique lookup."""
+    return re.sub(r"\\(?=[\[\]$])", "", value)
+
+
 def _scale(snap):
     value = snap.get("run_summary", {}).get("dbu_per_micron")
     if type(value) is not int or value <= 0:
@@ -92,6 +98,8 @@ def _members(book, snap):
     ids = []
     for name in names:
         obj, geo = _placed(book, snap, name)
+        if obj["object_id"] in ids:
+            raise ValueError("members must resolve to distinct instances")
         ids.append(obj["object_id"])
         counts = Counter()
         for pin in book.store.filtered(
@@ -112,7 +120,7 @@ def _members(book, snap):
                 counts[direction] += 1
         result.append(
             dict(
-                name=obj["name"],
+                name=_display_name(obj["name"]),
                 master=obj.get("attributes", {}).get("master"),
                 bbox_um=geo["bbox_um_array"],
                 **{
@@ -345,14 +353,14 @@ def _stages(book, left, task):
     result = {}
     for label, snap in (("from", left), ("to", right)):
         obj, geo = _placed(book, snap, book.query["name"])
-        if obj["name"] != book.query["name"] or any(
+        if _display_name(obj["name"]) != _display_name(book.query["name"]) or any(
             type(v) is not int for v in geo["location_dbu"]
         ):
             book.missing.append(label + ".exact_name_and_location")
             return {}
         result[label + "_master"] = obj["attributes"].get("master")
         result[label + "_origin_um"] = geo["location_um"]
-        book.proof[label]["object_id"] = obj["object_id"]
+        book.proof[label].update(object_id=obj["object_id"], native_name=obj["name"])
     dx, dy = [b - a for a, b in zip(result["from_origin_um"], result["to_origin_um"])]
     return dict(result, dx_um=dx, dy_um=dy, manhattan_displacement_um=abs(dx) + abs(dy))
 
@@ -719,7 +727,8 @@ def _history(book, main, task):
             if (
                 row.get("availability")
                 or row["driver_page"]["truncated"]
-                or row["net"]["name"].replace(chr(92), "") != book.query["name"]
+                or _display_name(row["net"]["name"])
+                != _display_name(book.query["name"])
                 or row["net"].get("fanout") != row["load_count"]
                 or counts.get(0, 0) + counts.get(1, 0) != group["count"]
             ):
