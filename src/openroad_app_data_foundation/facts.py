@@ -11,9 +11,15 @@ import json
 import math
 import re
 
-from .engineering import instance_engineering, net_engineering, object_statistics
+from .engineering import (
+    instance_engineering,
+    net_engineering,
+    object_statistics,
+    point_extrema,
+)
 from .identity import snapshot_identity
 from .instance_changes import instance_changes
+from .instance_pair import instance_pair
 from .metadata import TIME_TO_NS, point_si
 from .metrics import CANONICAL_METRICS, project_run
 from .path_increments import data_path_increments
@@ -24,9 +30,15 @@ _TIMING = {"corner", "check", "startpoint", "endpoint", "group", "limit"}
 _TASKS = {
     "metrics": (_METRICS, {"names"}),
     "critical": (_TIMING, set()),
+    "profile": (_TIMING, set()),
+    "review": (
+        {"to", "timing", "physical", "to_timing", "to_physical", "names", "check"},
+        {"to", "timing", "physical", "to_timing", "to_physical"},
+    ),
     "instance": ({"name"}, {"name"}),
     "net": ({"name", "limit"}, {"name"}),
     "inventory": (set(), set()),
+    "pair": ({"name", "with_instance", "limit"}, {"name", "with_instance"}),
     "changes": ({"to", "limit"}, {"to"}),
     "compare": (_METRICS | {"to"}, {"names", "to"}),
     "summary": (
@@ -303,6 +315,8 @@ class _Book:
                     inc["largest_increment"],
                     "from_pin to_pin kind increment_ns tie_count",
                 )
+                if self.query["task"] == "profile":
+                    item["reported_peaks"] = self.peaks(data, label)
             self.cite(
                 snapshot,
                 label,
@@ -320,6 +334,21 @@ class _Book:
             )
             result["paths"].append(item)
         return result
+
+    def peaks(self, data, label):
+        peaks = {}
+        for field, row in point_extrema(data, "source_order").items():
+            if row["status"] != "available":
+                self.missing.append(label + "." + field)
+                continue
+            key = "max_value_ns" if field == "slew" else "max_value_ff"
+            peaks[field] = {
+                key: row[key],
+                "pin": row["selected_point"]["pin_name"],
+                "reported_points": sum(p.get(field) is not None for p in data),
+                "tie_rule": "first reported source_path point",
+            }
+        return peaks
 
     def inventory(self, snapshot):
         sid, summary = snapshot["snapshot_id"], snapshot.get("run_summary", {})
@@ -401,6 +430,49 @@ class _Book:
         )
         return answer
 
+    def pair(self, snapshot):
+        if not snapshot.get("run_summary", {}).get("dbu_per_micron"):
+            self.missing.append("pair.dbu_per_micron")
+            return {}
+        row = instance_pair(
+            self.store,
+            snapshot["snapshot_id"],
+            self.query["name"],
+            {
+                "with_instance": self.query["with_instance"],
+                "signal_type": "SIGNAL",
+                "limit": self.query.get("limit", "3"),
+            },
+        )
+        if row["left"]["object_id"] == row["right"]["object_id"]:
+            raise ValueError("pair needs two distinct instances")
+        if row["geometry"]["availability"] != "complete":
+            self.missing.append("pair.bbox")
+        coverage = snapshot.get("coverage", {})
+        if any(
+            coverage.get(k) != "parsed"
+            for k in ("instances", "pins", "nets", "driver_loads")
+        ):
+            self.missing.append("pair.connectivity_coverage")
+        shared = row["shared_nets"]
+        self.cite(
+            snapshot,
+            "pair",
+            _database(snapshot),
+            basis=shared["count_basis"],
+            geometry=row["geometry"]["basis"],
+            coverage=coverage,
+        )
+        return {
+            "left": row["left"],
+            "right": row["right"],
+            "bbox_center_manhattan_um": row["geometry"]["bbox_center_manhattan_um"],
+            "indexed_shared_signal_nets": shared["count"],
+            "examples": [net["native_name"] for net in shared["items"]],
+            "examples_truncated": shared["truncated"],
+            "limitation": row["meaning"],
+        }
+
     def changes(self, left, right):
         rows = instance_changes(
             self.store,
@@ -433,6 +505,61 @@ class _Book:
             "basis": "exact instance name, baseline to candidate",
         }
 
+    def bundle(self, main, prefix):
+        timing, physical = (
+            self.store.snapshot(self.query[prefix + k]) for k in ("timing", "physical")
+        )
+        hashes = []
+        for snapshot in (main, timing, physical):
+            if any(
+                not main.get(k) or main[k] != snapshot.get(k)
+                for k in ("design_id", "revision_id", "run_id")
+            ):
+                raise ValueError("summary needs the same design, revision and run")
+            refs = _database(snapshot)
+            if len(refs) != 1:
+                raise ValueError("summary needs one design database per snapshot")
+            hashes.append(refs[0].get("sha256"))
+        if len(set(hashes)) != 1 or not re.fullmatch("[0-9a-f]{64}", hashes[0] or ""):
+            raise ValueError("summary needs the same design database SHA256")
+        return timing, physical, hashes[0]
+
+    def review(self, main):
+        other = self.store.snapshot(self.query["to"])
+        if main["design_id"] != other["design_id"] or main["run_id"] == other["run_id"]:
+            raise ValueError("review needs two runs of the same design")
+        left, physical, a = self.bundle(main, "")
+        right, to_physical, b = self.bundle(other, "to_")
+        metrics = self.compare(main, other)
+        changes = self.changes(physical, to_physical)
+        timing = {}
+        for role, snapshot, digest in (("baseline", left, a), ("candidate", right, b)):
+            self.proof[role]["database_sha256"] = digest
+            section = _Book(self.store, self.query)
+            timing[role] = section.critical(snapshot)
+            self.missing.extend(role + "." + key for key in section.missing)
+            for label, record in section.proof.items():
+                self.proof[role + "." + label] = record
+        # Endpoints are identifiers within a run. Only describe text changes
+        # across independent minima, even when the two path IDs happen to match.
+        switches = {}
+        for kind, rows in timing["baseline"].items():
+            candidates = timing["candidate"][kind]["paths"]
+            if rows["paths"] and candidates:
+                before, after = rows["paths"][0], candidates[0]
+                switches[kind] = {
+                    key + "_name_changed": before[key] != after[key]
+                    for key in ("startpoint", "endpoint")
+                    if key in before and key in after
+                }
+        return {
+            "metrics": metrics,
+            "changes": changes,
+            "timing": timing,
+            "sampled_minima": switches,
+            "limitation": "independent stored minima, not matched paths or causal evidence",
+        }
+
     def answer(self, task, main):
         if task in ("compare", "changes"):
             other = self.store.snapshot(self.query["to"])
@@ -448,26 +575,11 @@ class _Book:
                 if task == "compare"
                 else self.changes(main, other)
             )
+        if task == "review":
+            return self.review(main)
         if task == "summary":
-            timing, physical = (
-                self.store.snapshot(self.query[k]) for k in ("timing", "physical")
-            )
-            hashes = []
-            for snapshot in (main, timing, physical):
-                if any(
-                    not main.get(k) or main[k] != snapshot.get(k)
-                    for k in ("design_id", "revision_id", "run_id")
-                ):
-                    raise ValueError("summary needs the same design, revision and run")
-                refs = _database(snapshot)
-                if len(refs) != 1:
-                    raise ValueError("summary needs one design database per snapshot")
-                hashes.append(refs[0].get("sha256"))
-            if len(set(hashes)) != 1 or not re.fullmatch(
-                "[0-9a-f]{64}", hashes[0] or ""
-            ):
-                raise ValueError("summary needs the same design database SHA256")
-            self.proof["database_sha256"] = hashes[0]
+            timing, physical, digest = self.bundle(main, "")
+            self.proof["database_sha256"] = digest
             return {
                 "metrics": self.metrics(main),
                 "timing": self.critical(timing),
@@ -478,7 +590,9 @@ class _Book:
         return {
             "metrics": self.metrics,
             "critical": self.critical,
+            "profile": self.critical,
             "inventory": self.inventory,
+            "pair": self.pair,
         }[task](main)
 
 

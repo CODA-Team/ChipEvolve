@@ -253,3 +253,53 @@ def test_compare_shares_repeated_conditions_within_the_proof(service):
     assert proof["baseline.WS"]["evaluation_conditions"] == {"period": 1}
     assert proof["candidate.WNS"]["same_conditions_as"] == "baseline.WS"
     assert "evaluation_conditions" not in proof["candidate.WNS"]
+
+
+def test_profile_uses_reported_data_points_and_declared_units(service):
+    bundle = pack("b")
+    for point in bundle["timing_points"]:
+        point.update(slew=12, load=0.02, load_unit="pF")
+    service.store.register(bundle)
+    result = ask(service, "profile", "b")
+    assert result["status"] == "available"
+    peaks = result["data"]["answer"]["setup"]["paths"][0]["reported_peaks"]
+    assert peaks["slew"]["max_value_ns"] == pytest.approx(0.012)
+    assert peaks["load"]["max_value_ff"] == pytest.approx(20)
+    for point in bundle["timing_points"]:
+        point.update(load_unit="unknown")
+    bundle["snapshot"]["snapshot_id"] = "c"
+    service.store.register(bundle)
+    assert "setup.p.load" in ask(service, "profile", "c")["missing"]
+
+
+def test_review_checks_both_database_bindings_and_retains_independent_paths(service):
+    args = dict(
+        to="b", timing="s", physical="s", to_timing="b", to_physical="b", names="WS"
+    )
+    other = pack("b", ws=-0.1)
+    other["snapshot"]["run_id"] = "new"
+    other["snapshot"]["source_artifacts"][0]["run_id"] = "new"
+    other["timing_paths"][0]["endpoint"] = "different/D"
+    service.store.register(other)
+    result = ask(service, "review", detail="full", **args)
+    assert result["status"] == "available"
+    answer = result["data"]["answer"]
+    assert answer["metrics"]["candidate_minus_baseline"]["WS"] == pytest.approx(-0.3)
+    assert answer["sampled_minima"]["setup"]["endpoint_name_changed"]
+    for side in ("baseline", "candidate"):
+        assert result["data"]["proof"][side + ".setup.p"]
+    with pytest.raises(ValueError, match="same design, revision and run"):
+        ask(service, "review", **dict(args, to_timing="s"))
+    with pytest.raises(ValueError, match="two runs"):
+        ask(service, "review", **dict(args, to="s"))
+
+
+def test_pair_requires_distinct_objects_and_coverage(service):
+    with pytest.raises(ValueError, match="distinct"):
+        ask(service, "pair", name="u", with_instance="i")
+    result = ask(service, "pair", name="u", with_instance="clock_buf")
+    assert result["status"] == "partial"
+    assert (
+        "pair.bbox" in result["missing"]
+        and "pair.connectivity_coverage" in result["missing"]
+    )
