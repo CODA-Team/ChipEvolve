@@ -1,0 +1,206 @@
+"""Bind slots in an explicitly requested engineering report.
+
+Only for hosts where a typed field contract determines the deliverable. No
+inference from example values, dataset identities, previously observed answers,
+or the positions of fields. Free-form investigations use the ordinary planner.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Mapping
+
+from .facts import selectors
+from .preparation import _IDENT
+
+_FLAGS = re.I | re.ASCII
+_DIGITS = {
+    n: str(i)
+    for i, n in enumerate("one two three four five six seven eight nine ten".split(), 1)
+}
+_N = r"(?:[0-9]+|" + "|".join(_DIGITS) + r")"
+_STAGE = r"[a-z][a-z0-9_]*"
+# Extract only role-bound identifiers. Do not fold case, trim subscripts or
+# replace hierarchy separators in names.
+_SLOT = {
+    "members": r"\binstances?\s+(\[\s*\".*?\"])",
+    "net": rf"\bnet\s+({_IDENT})(?=[,;]|\s+at\b|$)",
+    "reference": rf"\b(?:nearest|closest)\s+(?:instances?|cells?)\s+to\s+({_IDENT})(?=[,;\s]|$)",
+    "pair": rf"\bbetween\s+({_IDENT})\s+and\s+({_IDENT})(?=[,;\s]|$)",
+    "moving": rf"\b(?:compare|displacement of|movement of)\s+(?:instance\s+)?({_IDENT})\s+(?:between|from|across)\b",
+    "path": rf"\bfrom\s+({_IDENT})\s+to\s+({_IDENT})(?=[,;\s]|$)",
+    "target": rf"\bto\s+(?:the\s+)?(?:explicit\s+)?endpoint\s+({_IDENT})(?=[,;\s]|$)",
+}
+
+
+def _one(pattern: str, text: str) -> tuple[str, ...]:
+    matches = list(re.finditer(pattern, text, _FLAGS))
+    if len(matches) != 1:
+        raise ValueError("expected one value per slot")
+    return matches[0].groups()
+
+
+def _limit(text: str, pattern: str) -> str:
+    n = _one(pattern, text)[0].lower()
+    return _DIGITS.get(n, n)
+
+
+def _single(
+    text: str, stage: str, fields: set[str], members: set[str]
+) -> dict[str, Any]:
+    opts: dict[str, Any] = {}
+
+    def has(pattern: str) -> bool:
+        return bool(re.search(pattern, text, _FLAGS))
+
+    if "instances" in fields and any(
+        k.startswith("signal_") and k.endswith("_pins") for k in members
+    ):
+        if not has(r"native pin") or not has("signal"):
+            raise ValueError
+        names = json.loads(_one(_SLOT["members"], text)[0])
+        opts = dict(task="pin_counts", members=names)
+    elif "receiving_instance_count" in fields and has(r"receiving[ -]instances?"):
+        opts = dict(task="receivers", name=_one(_SLOT["net"], text)[0])
+        if has(r"\b(?:descending|macro|macros|standard cells?)\b"):
+            raise ValueError
+        if has(r"\b(?:first|last)\b"):
+            opts["limit"] = _limit(text, rf"\bfirst and last\s+({_N})\b")
+    elif "shared_net_count" in fields and has(r"shared signal nets?"):
+        a, b = _one(_SLOT["pair"], text)
+        if has("descending"):
+            raise ValueError
+        opts = dict(task="pair", name=a, with_instance=b, limit="10")
+    elif "nets" in fields and has("signal nets") and has(r"load.pin count|fanout"):
+        opts = dict(task="fanout")
+    elif (
+        "instances" in fields
+        and "bbox_area_um2" in members
+        and has(r"(?:bounding.box|bbox) area")
+    ):
+        opts = dict(task="largest")
+    elif "instances" in fields and "distance_um" in members and has("manhattan"):
+        if has("including the reference"):
+            raise ValueError
+        opts = dict(
+            task="nearest",
+            name=_one(_SLOT["reference"], text)[0],
+            limit=_limit(text, rf"\b({_N})\s+(?:nearest|closest)\b"),
+        )
+    elif fields.intersection({"load_ff", "endpoints", "slack_ns"}):
+        check = _one(r"\b(setup|hold)\b", text)[0].lower()
+        if has(
+            r"\b(?:specific|only|except|group\s+\w+|corner)\b|ascending slack|descending"
+        ):
+            raise ValueError
+        if (
+            "load_ff" in fields
+            and has(r"(?:maximum|peak) (?:reported )?(?:capacitance|load)")
+            and not has("last")
+        ):
+            start, end = _one(_SLOT["path"], text)
+            opts = dict(task="peak_load", startpoint=start, endpoint=end, check=check)
+        elif (
+            "endpoints" in fields
+            and has(r"worst (?:stored|sampled)")
+            and not has(r"\bfrom\b|to pin|to endpoint")
+        ):
+            opts = dict(task="path_map", check=check)
+        elif has("original") and has("worst") and not has(r"\bfrom\b"):
+            opts = dict(
+                task="directed", check=check, endpoint=_one(_SLOT["target"], text)[0]
+            )
+    if not opts:
+        raise ValueError
+    task = opts["task"]
+    if task in ("fanout", "largest"):
+        opts["limit"] = _limit(text, rf"\btop\s+({_N})\b")
+        if not has(r"(?:count|fanout|area)(?:\s+is)?\s+descending"):
+            raise ValueError
+    if task in ("fanout", "largest", "nearest"):
+        if has(
+            r"\b(?:macros?|standard.cells?|filtered|within|region|excluding (?!the reference)|under|over)\b"
+        ):
+            raise ValueError
+        if has(r"\bties?\b") and not has(
+            r"name\s+" + ("descending" if task == "largest" else "ascending")
+        ):
+            raise ValueError
+    return dict(snapshot=stage, **selectors(opts.pop("task"), opts))
+
+
+def compile_report(
+    question: str, stages: Mapping[str, str], schema: Mapping[str, Any]
+) -> dict[str, str] | None:
+    """Propose one canonical report for a structured host. Unknowns fall back."""
+    if not isinstance(question, str) or not question or len(question) > 4096:
+        return None
+    try:
+        props = schema["properties"]
+        if schema.get("type") != "object" or not isinstance(props, dict):
+            return None
+        fields = set(props) - {"evidence_ids"}
+        members = set(props.get("instances", {}).get("items", {}).get("properties", {}))
+        # An owner aggregation never counts ports. Permit this clarification
+        # only for a request about receiving instances.
+        modifiers = question
+        if "receiving_instance_count" in fields:
+            modifiers = re.sub(
+                r"\bexclud(?:e|ing) (?:top(?:[ -]level)? )?ports?\b",
+                "",
+                modifiers,
+                flags=_FLAGS,
+            )
+        if not fields or re.search(
+            r"\b(?:why|explain|impact|also|reason|diagnose|recommend|filter|omit|skip|drop|distinct nets|in region|ascending area|remove|choose|exclude (?!supply pins)|include|forbid|second worst|next worst|nm|fs|pf|ascending fanout|prefix|cause|except|ignore|instead|only|excluding (?!power/ground|the reference)|including|rerun|fresh|submit|execute|write|estimate|average|median|weighted|approximate|clock|ps|um3|euclidean|minimum|smallest|ascending order of|reverse|other|without|instead of)\b",
+            modifiers,
+            _FLAGS,
+        ):
+            return None
+        if re.search(
+            r"[一-鿿]|\bnot\s+(?:by|from|rank|use|with|in|ascending|descending|matching|the reference)\b",
+            question,
+            _FLAGS,
+        ):
+            return None
+        # Explicit syntax prevents a pin named INPUT or a path containing a
+        # stage name from accidentally selecting a different snapshot.
+        pair = re.search(
+            rf"\b(?:between|across) (?:the )?(?:supplied )?({_STAGE}) and ({_STAGE}) snapshots?\b",
+            question,
+            _FLAGS,
+        )
+        if pair:
+            a, b = pair.groups()
+            if a == b or stages[a] == stages[b]:
+                return None
+            if "manhattan_displacement_um" in fields and re.search(
+                r"lower.left|placement origin", question, _FLAGS
+            ):
+                delta = _one(rf"\b({_STAGE}) minus ({_STAGE})\b", question)
+                if delta != (b, a):
+                    return None
+                return dict(
+                    snapshot=stages[a],
+                    **selectors(
+                        "movement",
+                        dict(name=_one(_SLOT["moving"], question)[0], to=stages[b]),
+                    ),
+                )
+            if "master_changed_count" in fields and re.search(
+                r"exact (?:native )?name", question, _FLAGS
+            ):
+                return dict(snapshot=stages[a], task="turnover", to=stages[b])
+            return None
+        stage = _one(
+            rf"(?:^at\s+|^for the\s+|^using the (?:original )?|\bat\s+)({_STAGE})(?=[,;]|\s+(?:setup|hold|timing|stage|snapshot)\b|$)",
+            question,
+        )[0]
+        if any(
+            s != stage and re.search(rf"\b{re.escape(s)}\b", question) for s in stages
+        ):
+            return None
+        return _single(question, stages[stage], fields, members)
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return None

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .client import DEFAULT_DATA_URL, EdaAiClient, EdaAiError
 from .facts import FactSession
+from .inspections import StageSession
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -16,6 +17,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--url", default=DEFAULT_DATA_URL)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--bind", action="append", metavar="ALIAS=SNAPSHOT_ID")
+    source.add_argument("--stage", action="append", metavar="STAGE=SNAPSHOT_ID")
     source.add_argument("--result", type=Path, help="experiment result.json")
     parser.add_argument("--candidate", type=Path, help="second result for comparisons")
     parser.add_argument(
@@ -46,10 +48,14 @@ def main(argv: list[str] | None = None) -> int:
         else:
             if args.candidate:
                 raise ValueError("--candidate requires --result")
-            bindings = dict(b.split("=", 1) for b in args.bind)
-            if len(bindings) != len(args.bind):
+            bindings = dict(b.split("=", 1) for b in (args.stage or args.bind))
+            if len(bindings) != len(args.stage or args.bind):
                 raise ValueError("duplicate snapshot alias")
-            session = FactSession(client, bindings)
+            session = (
+                StageSession(client, bindings)
+                if args.stage
+                else FactSession(client, bindings)
+            )
         if bool(args.replay) != bool(args.receipt):
             raise ValueError("--replay and --receipt must be used together")
         if args.schema:

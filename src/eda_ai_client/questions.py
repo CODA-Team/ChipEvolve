@@ -219,7 +219,30 @@ def compile_question(
     """
     planned = _parse(question)
     if planned is None:
-        return None
+        if (
+            candidate is not None
+            or not isinstance(question, str)
+            or len(question) > 4096
+        ):
+            return None
+        from .inspections import _short
+
+        text = _PREFIX.sub("", question.strip().rstrip("?？。"), count=1)
+        try:
+            report = _short(text)
+            if not report or report["task"] == "directed":
+                return None
+            task = report.pop("task")
+            physical = baseline["physical"]
+            snapshot = physical
+            if task in ("path_map", "peak_load", "path_review"):
+                snapshot = baseline["timing"]
+                report["physical"] = physical
+            if not isinstance(snapshot, str) or not snapshot.strip():
+                return None
+            return dict(snapshot=snapshot, **selectors(task, report))
+        except (KeyError, ValueError):
+            return None
     domain, options = planned
     task = options.pop("task")
     paired = task in ("compare", "changes", "review")

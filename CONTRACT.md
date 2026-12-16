@@ -10,6 +10,16 @@ Use `FactSession(client, {"alias": "snapshot-id", ...}).tool()` as a single Resp
 
 | Task | Required | Optional | Output boundary |
 | --- | --- | --- | --- |
+| pin_counts | members | — | Native SIGNAL pin directions of 1–10 distinct instances in request order. A JSON array in the SDK, encoded as JSON text on the wire |
+| receivers | name | limit | All load pins, distinct owning receivers, complete union, first and last names. Ports excluded from owner count |
+| fanout / largest | — | limit | Whole SIGNAL net load ranking or all placed box areas, descending |
+| nearest | name | limit | Nearest other placed instances by bbox-center Manhattan distance |
+| turnover / movement | to, also name for movement | — | Within one run. Exact-name instance changes or signed placement differences |
+| path_map | — | check, physical, group, corner, startpoint, endpoint | Worst stored path with native owners and boxes |
+| peak_load / path_review | startpoint, endpoint, also check for path_review | physical, group, corner, check | One exact stored data section. Peak net and load count or delay, extrema and physical footprint |
+| path_history | check, startpoint, endpoint, to | via, corner, group | Exact endpoints, unique within each of two or three stored stages |
+| net_history | name, to | via | Same native net name. Changes in connected loads and drivers |
+| directed | endpoint, check | timing | Explicitly bound endpoint analysis of the primary snapshot. Omitting timing yields no numerical answer |
 | metrics | names | corner, scene | Exact canonical values and units in one snapshot |
 | critical | — | check, limit, endpoint, startpoint, group, corner | Minimum slack and adjacent data-path delay increments in a stored sample |
 | instance | name | — | Master, µm geometry and pin/net counts |
@@ -482,3 +492,11 @@ registered database, netlist, constraints, library and parasitic SHA identities 
 not establish fixed physical evaluation conditions or a unique causal explanation.
 Changed constraints, library or RC must remain explicit in the caller's answer.
 HTTP and SDK `read_query` return the same envelope and limitations.
+
+## Stage reports and explicit endpoint analysis
+
+Use one stage name per primary snapshot. `StageSession.ask` accepts bounded short questions. Unbound stages or unrecognized requests return `needs_investigation`. For programmatic requests use `session.inspect(arguments, schema=shape)`. Bind `snapshot`, `to` and optional `via` to stages. Results preserve the requested order. Missing stages, unknown fields and clipped lists cannot satisfy a request for complete data. Limits are 1–10 and only affect returned rows. Never use results with a status other than `available` as completed answers.
+
+For trusted, canonical English reports `session.report(question, shape)` proposes a familiar operation from the requested fields and extracts explicit slots from the text. The host must already know that the field definitions, ranking rules, units and population agree with the canonical reports. This helper uses a limited vocabulary and cannot validate arbitrary additional instructions in prose. Keep free-form questions on `ask` or send them to investigation. The tool checks a subset of JSON Schema with object properties, required keys, closed objects, arrays with items, and primitive types. It emits every requested property. A receipt covers the unprojected packet. The optional `evidence_ids` field contains this packet digest. Reapply the same projection when auditing the rendered answer.
+
+To obtain an endpoint supplement on an execution-enabled service, call `client.submit_endpoint(parent_id, to_pin=name)` only after authorizing execution. Save the returned ticket. Poll the same ticket with `client.resume_endpoint(ticket, wait_seconds=30)`. To import its successful result, pass `import_result=True` explicitly. A timeout does not cancel the underlying job. Bind the returned snapshot ID as a supplement only after successful import. The check selects setup or hold in the directed report. It does not enumerate all possible paths tied at the endpoint.

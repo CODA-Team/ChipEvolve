@@ -29,6 +29,31 @@ METRIC_NAMES = (
 METRICS = {"names", "corner", "scene"}
 TIMING = {"corner", "check", "startpoint", "endpoint", "group", "limit"}
 TASKS = {
+    "pin_counts": ({"members"}, {"members"}),
+    "receivers": ({"name", "limit"}, {"name"}),
+    "largest": ({"limit"}, set()),
+    "nearest": ({"limit", "name"}, {"name"}),
+    "fanout": ({"limit"}, set()),
+    "movement": ({"name", "to"}, {"name", "to"}),
+    "turnover": ({"to"}, {"to"}),
+    "path_review": (
+        {"physical", "check", "group", "corner", "startpoint", "endpoint"},
+        {"check", "startpoint", "endpoint"},
+    ),
+    "path_history": (
+        {"check", "group", "corner", "startpoint", "endpoint", "via", "to"},
+        {"check", "startpoint", "endpoint", "to"},
+    ),
+    "net_history": ({"name", "via", "to"}, {"name", "to"}),
+    "path_map": (
+        {"physical", "check", "corner", "group", "startpoint", "endpoint"},
+        set(),
+    ),
+    "peak_load": (
+        {"physical", "check", "corner", "group", "startpoint", "endpoint"},
+        {"startpoint", "endpoint"},
+    ),
+    "directed": ({"timing", "check", "endpoint"}, {"check", "endpoint"}),
     "metrics": (METRICS, {"names"}),
     "critical": (TIMING, set()),
     "profile": (TIMING, set()),
@@ -47,7 +72,7 @@ TASKS = {
         {"timing", "physical"},
     ),
 }
-SCOPES = ("to", "physical", "timing", "to_timing", "to_physical")
+SCOPES = ("via", "to", "physical", "timing", "to_timing", "to_physical")
 
 
 def selectors(task: str, options: Mapping[str, Any]) -> dict[str, str]:
@@ -65,6 +90,26 @@ def selectors(task: str, options: Mapping[str, Any]) -> dict[str, str]:
                 value = str(value)
             if value not in tuple(map(str, range(1, 11))):
                 raise ValueError("limit must be an integer from 1 to 10")
+        if key == "members" and isinstance(value, (list, tuple)):
+            value = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+        if key == "members":
+            if not isinstance(value, str):
+                raise ValueError("expected list of instance names")
+            names_list = json.loads(value)
+            if (
+                not isinstance(names_list, list)
+                or not 1 <= len(names_list) <= 10
+                or not all(isinstance(n, str) and n.strip() for n in names_list)
+                or len(names_list) != len(set(names_list))
+            ):
+                raise ValueError("expected 1..10 distinct instance names")
+        if (
+            key == "check"
+            and value == "both"
+            and task
+            in {"path_review", "path_history", "peak_load", "path_map", "directed"}
+        ):
+            raise ValueError("select exactly one timing check")
         if key == "names":
             if isinstance(value, (tuple, list)) and all(
                 isinstance(v, str) for v in value
@@ -241,7 +286,31 @@ class FactSession:
                 if candidate
                 else ["WNS是多少？", "worst hold path", "design summary"],
             }
-        return self.call(arguments)
+        result = self.call(arguments)
+        if (
+            result["task"] == "pair"
+            and result["answer"].get("examples_truncated")
+            and arguments.get("limit") == "10"
+        ):
+            return dict(
+                result, status="needs_investigation", reason="shared net list truncated"
+            )
+        return result
+
+    def question_tool(self) -> dict[str, Any]:
+        """For hosts that already have the verbatim question. Route with ask()."""
+        return {
+            "type": "function",
+            "name": "ask_chip",
+            "strict": True,
+            "description": "Forward the complete EDA question unchanged. Return only available answers. Escalate other statuses.",
+            "parameters": {
+                "type": "object",
+                "properties": {"question": {"type": "string"}},
+                "required": ["question"],
+                "additionalProperties": False,
+            },
+        }
 
     def tool(self) -> dict[str, Any]:
         """Responses function definition. Other hosts can use parameters directly."""
@@ -260,6 +329,12 @@ class FactSession:
         }
         properties.update({k: scope for k in (*SCOPES, "snapshot")})
         properties.update(
+            members={
+                "type": "array",
+                "items": {"type": "string"},
+                "minItems": 1,
+                "maxItems": 10,
+            },
             task={"type": "string", "enum": list(TASKS)},
             names={
                 "type": "array",
@@ -273,7 +348,7 @@ class FactSession:
             "type": "function",
             "name": "chip_facts",
             "strict": False,
-            "description": "Read stored EDA facts. metrics needs names. critical ranks sampled paths with delay split (check defaults setup, limit 1 per check). profile adds peak reported slew/load. instance/net need name. pair adds with_instance for distance and shared SIGNAL nets. inventory counts. changes or compare (metrics with names) need to, candidate minus baseline. summary on metrics needs timing and physical aliases. review combines compare, worst paths and master changes with to, timing, physical, to_timing, to_physical. Respect missing fields and sample limits.",
+            "description": "Read stored EDA facts. metrics needs names. critical ranks sampled paths with delay split (check defaults setup, limit 1 per check). profile adds peak reported slew/load. instance/net need name. pair adds with_instance for distance and shared SIGNAL nets. inventory counts. changes or compare (metrics with names) need to, candidate minus baseline. summary on metrics needs timing and physical aliases. review combines compare, worst paths and master changes with to, timing, physical, to_timing, to_physical. pin_counts needs members. receivers, nearest need name. fanout, largest, nearest use limit. movement needs name and to, turnover needs to. path_map, peak_load (startpoint and endpoint) join physical. path_review takes check and exact endpoints. path_history adds to, optional via. net_history takes name, to and optional via. directed needs endpoint, check and a timing supplement. Respect missing fields and sample limits.",
             "parameters": {
                 "type": "object",
                 "properties": properties,

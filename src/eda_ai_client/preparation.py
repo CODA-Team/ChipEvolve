@@ -65,13 +65,30 @@ def prepare_evidence(
         if "/" not in start and "/" not in end:
             return None
         peaks = bool(re.search(r"slew|capacitance|电容|转换时间", question, _FLAGS))
-        add(
-            "timing",
-            "profile" if peaks else "critical",
-            check="hold" if hold else "setup",
-            startpoint=start,
-            endpoint=end,
+        footprint = bool(
+            re.search(
+                r"bbox|bounding.box|macro|distinct instances|物理范围|包围盒|宏单元",
+                question,
+                _FLAGS,
+            )
         )
+        if footprint and scopes.get("physical"):
+            add(
+                "timing",
+                "path_review",
+                check="hold" if hold else "setup",
+                startpoint=start,
+                endpoint=end,
+                physical=scopes["physical"],
+            )
+        else:
+            add(
+                "timing",
+                "profile" if peaks else "critical",
+                check="hold" if hold else "setup",
+                startpoint=start,
+                endpoint=end,
+            )
     for name in re.findall(
         rf'(?:\bnet\s+|网络\s*)"?({_IDENT})"?(?=[,，]|\s+(?:at|has|with|fanout)\b|的)',
         question,
@@ -80,7 +97,14 @@ def prepare_evidence(
         if name.lower() not in {"count", "counts", "names", "type"} and re.search(
             r"load|driver|fanout|receiving|扇出|负载|驱动", question, _FLAGS
         ):
-            add("physical", "net", name=name)
+            expanded = bool(
+                re.search(
+                    r"receiving[ -]instances?|bbox union|接收端|负载范围",
+                    question,
+                    _FLAGS,
+                )
+            )
+            add("physical", "receivers" if expanded else "net", name=name)
     for name in re.findall(
         rf'(?:\b(?:instance|macro)\s+|实例\s*)"?({_IDENT})"?(?=[,，]|\s+(?:at|has|with|master)\b|的)',
         question,

@@ -111,6 +111,39 @@ class EdaAiClient:
             raise ValueError("unknown public analysis operation")
         return self._post("/snapshots/" + _segment(snapshot_id) + "/analyses/" + operation, options)
 
+    def submit_endpoint(self, snapshot_id: str, *, to_pin: str) -> dict[str, Any]:
+        """Explicit effect. Retain the ticket and resume this run after a timeout."""
+        if not isinstance(to_pin, str) or not to_pin.strip() or len(to_pin) > 4096:
+            raise ValueError("expected a native endpoint name")
+        ticket = self._post("/snapshots/" + _segment(snapshot_id) + "/timing-queries",
+                            {"to_pin": to_pin, "path_count": 20, "endpoint_path_count": 1})
+        if (ticket.get("parent_snapshot_id") != snapshot_id or not ticket.get("snapshot_id")
+                or not (ticket.get("run") or {}).get("run_id")):
+            raise EdaAiError("unexpected timing submission receipt")
+        return ticket
+
+    def resume_endpoint(self, ticket: dict[str, Any], *, wait_seconds: int = 0,
+                        import_result: bool = False) -> dict[str, Any]:
+        """Poll once. Import only this successful run when explicitly requested."""
+        if type(wait_seconds) is not int or not 0 <= wait_seconds <= 120:
+            raise ValueError("wait_seconds must be an integer from 0 to 120")
+        if type(import_result) is not bool:
+            raise ValueError("import_result must be boolean")
+        run = ticket["run"]["run_id"]
+        sid = ticket["snapshot_id"]
+        path = "/timing-queries/" + _segment(run)
+        status = self._get(self.data_url, path, {"wait_seconds": wait_seconds},
+                           timeout=max(self.timeout, wait_seconds + 15.0))
+        if status.get("run_id") != run:
+            raise EdaAiError("timing run mismatch")
+        if status.get("status") == "succeeded":
+            if not status.get("snapshot_ids") and import_result:
+                status = self._post(path + "/import", {})
+            if (status.get("run_id") != run or status.get("status") != "succeeded"
+                    or status.get("snapshot_ids") not in ([[sid]] if import_result else [[], [sid]])):
+                raise EdaAiError("timing result mismatch")
+        return status
+
     def create_native_query(self, snapshot_id: str, options: dict[str, Any]) -> dict[str, Any]:
         """Submit an explicit native query using fixed snapshot inputs."""
         return self._post("/snapshots/" + _segment(snapshot_id) + "/native-queries", options)

@@ -33,7 +33,34 @@ def ask(data_url, result, question):
 
 这是有限的中英文问法。支持 `设计概览`、`top 3 worst hold paths`、`实例 "U1" 的位置`、`网络 "n1" 的扇出`、`实例对 "A" 和 "B"`。比较请同时绑定两份实验结果，可问 `对比WS和面积`、`单元替换统计`。裸 WS 表示 setup 的带符号最差裕量，WNS 截断在零，裸功耗表示总功耗。最差路径仅限已存样本，默认 setup。
 
-只有 `available` 可直接返回。`partial` 请保留缺失项。`needs_investigation` 表示未能完整识别或绑定不明确，尚未发起读取。请进入调查或补充条件，避免强迫模型从一组不适用的工具中选择。后两种情况 CLI 退出码为 2，输入或服务错误为 1。
+只有 `available` 可直接返回。`partial` 请保留缺失项。`needs_investigation` 表示未能完整识别或绑定不明确，短句无法识别时不会读取。若已读取但字段不足，响应可能带有收据。请进入调查或补充条件，避免强迫模型从一组不适用的工具中选择。后两种情况 CLI 退出码为 2，输入或服务错误为 1。
+
+## 原样转交问题与跨阶段查询
+
+在模型调用之前可直接把用户原话交给 `session.ask(question)`。必须使用函数调用时，可把 `session.question_tool()` 绑定到 `session.ask(**arguments)`。这个短接口只接收完整问题，不能选新快照。需要精确参数时保留原有的 `session.tool()` 和 `session.call(arguments)`。
+
+已有实验的物理和时序快照可分开绑定。可问 `哪条网扇出最高？`、`离 U2 最近的 5 个实例`、`最差建立路径端点位置` 或 `setup 路径复核 A/Q → B/D`。最后两种要求两份快照引用同一设计数据库。严格区分已存时序样本和指定端点的原生复核。
+
+同一运行有多阶段快照时可显式绑定阶段。每个阶段名对应一份具备所需数据的快照。多阶段方向始终取自问题，顺序与绑定顺序无关。
+
+```bash
+chip-facts --url "$DATA_URL" --stage place="$P" --stage global_route="$G" --ask '从布局到全局布线，实例 U2 移动了多远？'
+chip-facts --url "$DATA_URL" --stage global_route="$G" --ask '全局布线，扇出前 5 条' --save rank.json
+```
+
+```python
+from eda_ai_client import StageSession
+
+session = StageSession(client, {"place": p, "global_route": g})
+answer = session.ask("place → global_route turnover")
+trace = session.ask("place → global_route hold 路径变化 A/Q → B/D")
+loads = session.ask("place → global_route 网络变化 data[3]")
+pins = session.ask('global_route 引脚统计 ["A","B"]')
+```
+
+`needs_analysis` 给出待授权的端点请求。读请求永远不会提交作业。已有补查结果时，构造会话时传入 `supplements={"endpoint_job": supplemental_id}`，然后调用 `session.ask("global_route worst setup to B/D", supplement="endpoint_job")`。作业的父快照、过滤条件、输入哈希及分析条件必须匹配。
+
+需要固定字段、明确的执行入口或限制说明时，见 [接口契约](CONTRACT.md)。
 
 ## 模型自选参数
 

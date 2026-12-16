@@ -15,11 +15,14 @@ the tool surface and for what each response field means.
 
 from .client import DEFAULT_DATA_URL, EdaAiClient, EdaAiError
 from .facts import FactSession, verify_facts
+from .inspections import StageSession, compile_inspection
 from .preparation import prepare_evidence
 from .questions import compile_question
 from .schemas import TOOL_NAMES, TOOL_SCHEMAS
 
 __all__ = [
+    "StageSession",
+    "compile_inspection",
     "prepare_evidence",
     "compile_question",
     "FactSession",
@@ -30,4 +33,4 @@ __all__ = [
     "TOOL_NAMES",
     "TOOL_SCHEMAS",
 ]
-__version__ = "0.2.3.dev5"
+__version__ = "0.2.3.dev6"
