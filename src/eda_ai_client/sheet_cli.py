@@ -33,7 +33,7 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--certified",
         type=Path,
-        help="host-approved reports (id, question, answer_schema). With new questions, match only these templates",
+        help="approved report array or object with stages, current, path_check and reports",
     )
     parser.add_argument(
         "--save",
@@ -59,8 +59,8 @@ def main(argv=None) -> int:
         certified = None
         if args.certified:
             certified = _load(args.certified.read_bytes())
-            if not isinstance(certified, list):
-                raise ValueError("expected a certified report array")
+            if not isinstance(certified, (list, dict)):
+                raise ValueError("expected a certified report array or flow object")
         report = read_sheet(
             EdaAiClient(data_url=args.url),
             args.run,

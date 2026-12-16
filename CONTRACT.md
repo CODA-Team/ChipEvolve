@@ -167,6 +167,42 @@ contracts. Never expose `certified` to an untrusted question planner.
   original scope and supplement bindings. Missing packets stay unresolved.
   Never carry these packets into a different run. Only templates transfer.
 
+### Ordered reports and path questions
+
+SDK 0.2.3.dev27 also accepts an approved object in `certified`. Use an
+ordered, nonempty array of distinct stage labels in `stages` and an array
+of certified reports in `reports`. The only optional keys are `current`
+(one of these stages) and `path_check` (`setup` or `hold`). The latter is
+required for canonical exact path reports. The host certifies max/setup
+and min/hold equivalence for its exporter. All-stage path and cell
+comparisons use two or three stages and end at `current` if supplied.
+For cells, unchanged compares bbox, orientation, SIGNAL pin count and
+distinct SIGNAL net count across all named stages.
+
+Only the object form expands substitution to checked path endpoints and
+connectivity names. Preserve quote boundaries and all text outside the
+parsed slots. Quoted identifiers allow native escapes before square
+brackets and dollar signs. Recompile the entire new request. Ambiguous
+matches, incompatible scope, and changed qualifiers remain pending.
+The service must resolve new names again.
+
+Ordinary `StageSession.ask`, `ask_many` and work lists accept a complete
+path field question such as `place to global_route setup path A/Q -> B/D,
+slack and net count per stage`. No caller-supplied schema is required.
+The work list also accepts one such question followed exclusively by
+`same path, ...` or `同一路径，...` field questions. Offline, a list entirely
+of such follow-ups needs a complete saved sheet with exactly one
+verified stored path packet and matching stage identities. These
+shorthands never override certified lists.
+
+The sheet groups requested fields by the full ordered scope, exact
+pins and check. It can reuse a verified wider section set in this same
+scope. Conflicting projected values raise an error. Reprojection uses
+the original fact packet and exposes `source_receipt`. A missing stage
+blocks the comparison while independent single-stage requests remain
+eligible. No query here submits an analysis or uses directed evidence
+to fill a stored trace. See [examples](README.md#一条路径只写一次).
+
 ## Batch reads
 
 SDK 0.2.3.dev17 adds `session.ask_many(questions, *, saved=None)` to both

@@ -4,14 +4,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from copy import deepcopy
 from http.client import HTTPException
 from typing import Any
 
 from .client import EdaAiClient, EdaAiError
 from .facts import verify_facts
-from .inspections import FLOW_STAGES, StageSession, _power_plan, compile_inspection
-from .reports import compile_report, match_report
+from .inspections import (
+    FLOW_STAGES,
+    StageSession,
+    _path_fields,
+    _power_plan,
+    compile_inspection,
+)
+from .reports import checklist_report, match_report
 
 _FORMAT = "eda.stage-sheet.v1"
 _UNAVAILABLE = (EdaAiError, OSError, HTTPException, ValueError)
@@ -64,20 +71,148 @@ def _requests(questions, certified):
     return items
 
 
-def _plan(item):
-    labels = {s: s for s in FLOW_STAGES}
+def _context(certified):
+    """Only a trusted checklist may declare flow roles or max/min semantics."""
+    if not isinstance(certified, dict):
+        return certified, {s: s for s in FLOW_STAGES}, None, None
+    stages = certified.get("stages")
+    current = certified.get("current")
+    check = certified.get("path_check")
+    if (
+        set(certified) - {"stages", "current", "path_check", "reports"}
+        or not isinstance(certified.get("reports"), list)
+        or not isinstance(stages, list)
+        or not stages
+        or any(
+            not isinstance(s, str) or not re.fullmatch("[a-zA-Z][a-zA-Z0-9_]*", s)
+            for s in stages
+        )
+        or len(set(stages)) != len(stages)
+        or ("current" in certified and current not in stages)
+        or ("path_check" in certified and check not in ("setup", "hold"))
+    ):
+        raise ValueError(
+            "expected ordered distinct stages, bound current stage and a single path check"
+        )
+    return certified["reports"], {s: s for s in stages}, current, check
+
+
+def _plan(item, labels, current, check, scoped):
     question = item["question"]
     schema = item.get("answer_schema")
-    power = _power_plan(question, labels, None, schema, None, report=schema is not None)
+    if schema is None and (exact := _path_fields(question, labels)):
+        item["answer_schema"] = exact[1]
+        return exact[0]
+    power = _power_plan(
+        question, labels, current, schema, None, report=schema is not None
+    )
     if power:
         return power
     if schema is None:
         return compile_inspection(question, labels)
-    return compile_report(question, labels, schema)
+    return checklist_report(
+        question, labels, schema, current=current, path_check=check, scoped=scoped
+    )
+
+
+def _compile(questions, certified):
+    scoped = isinstance(certified, dict)
+    reports, labels, current, check = _context(certified)
+    if questions is None or certified is None:
+        items = _requests(questions, reports)
+        return items, [_plan(item, labels, current, check, scoped) for item in items]
+    items = _requests(questions, None)
+    templates = [
+        (
+            row["question"],
+            row["answer_schema"],
+            _plan(row, labels, current, check, scoped),
+        )
+        for row in _requests(None, reports)
+    ]
+    plans = []
+    for item in items:
+        match = match_report(
+            item["question"],
+            labels,
+            templates,
+            current=current,
+            path_check=check,
+            scoped=scoped,
+        )
+        if match:
+            item["answer_schema"] = match[0]
+        plans.append(match[1] if match else None)
+    return items, plans
 
 
 def _stages(plan):
     return [plan[key] for key in ("snapshot", "via", "to", "stage") if key in plan]
+
+
+def _saved_path(prior):
+    """Only a complete, single-observation file can supply an implicit path."""
+    from .stored_path import StoredPath
+
+    summary = prior.get("summary")
+    if (
+        len(prior["proofs"]) != 1
+        or not isinstance(summary, dict)
+        or summary.get("status") != "available"
+        or summary.get("pending") != []
+    ):
+        return None
+    ((receipt, packet),) = prior["proofs"].items()
+    try:
+        q = packet["data"]["selectors"]
+        if not isinstance(q, dict):
+            raise ValueError("invalid saved path selectors")
+    except (TypeError, KeyError) as exc:
+        raise ValueError("invalid saved path proof") from exc
+    if q.get("task") != "path_trace" or any(
+        k in q for k in ("timing", "via_timing", "to_timing")
+    ):
+        return None
+    view = StoredPath(packet, receipt=receipt)
+    if not view.stages or set(view.stages) != set(prior["scopes"]):
+        return None
+    keys = ("snapshot", "via", "to") if len(view.stages) == 3 else ("snapshot", "to")
+    return dict(
+        zip(keys, view.stages),
+        task="path_trace",
+        **{k: q[k] for k in ("startpoint", "endpoint", "check")},
+    )
+
+
+def _followups(items, plans, prior):
+    """A single explicit anchor followed only by same-path questions, or offline."""
+    from .path_questions import compile_path_question
+    from .path_view import field_schema, sections_for
+
+    prefixes = [
+        re.fullmatch(
+            r"(?:同一路径|same path) *[，,:：] *(.+)", item["question"], re.I | re.ASCII
+        )
+        if len(item["question"]) <= 4096
+        else None
+        for item in items
+    ]
+    if not any(prefixes):
+        return
+    if all(prefixes) and prior:
+        anchor = _saved_path(prior)
+    elif not prefixes[0] and all(prefixes[1:]) and "answer_schema" in items[0]:
+        anchor = plans[0]
+    else:
+        return
+    if not anchor or anchor.get("task") != "path_trace":
+        return
+    count = len(_stages(anchor))
+    for i, prefix in enumerate(prefixes):
+        if prefix and (fields := compile_path_question(prefix[1], count=count)):
+            schema = field_schema(fields, count)
+            items[i]["answer_schema"] = schema
+            plans[i] = dict(anchor, sections=sections_for(schema, count))
 
 
 def _bind(client, run_id, labels, saved, offline):
@@ -206,6 +341,7 @@ class _Reads(StageSession):
             self._identities[sid] = dict(scopes[stage], snapshot_id=sid)
         self.packets = {}
         self.cached = {}
+        self.saved_paths = {}
         self.offline = offline
         self.reads = 0
         for receipt, packet in prior.items():
@@ -221,6 +357,14 @@ class _Reads(StageSession):
                 if key in self.cached:
                     raise ValueError("conflicting packets for the same request")
                 self.cached[key] = packet
+                query = dict(data["selectors"])
+                if (
+                    query.get("task") == "path_trace"
+                    and packet["status"] == "available"
+                ):
+                    query.pop("sections", None)
+                    base = _key(data["snapshot_id"], query)
+                    self.saved_paths.setdefault(base, []).append(packet)
 
     def call(self, arguments):
         _, sid, query = self._bind_call(arguments)
@@ -237,6 +381,79 @@ class _Reads(StageSession):
             self.cached[key] = packet
         self.packets[result["receipt"]] = packet
         return result
+
+
+def _paths(session, scopes, items, plans):
+    """Bind the complete list first. Never combine different scopes or endpoints."""
+    from .stored_path import StoredPath
+
+    groups = {}
+    for item, plan in zip(items, plans):
+        if not plan or plan.get("task") != "path_trace" or "answer_schema" not in item:
+            continue
+        stages = tuple(_stages(plan))
+        if any(s not in scopes for s in stages):
+            continue
+        # Only vary the requested sections. Keep every other bound selector,
+        # including the ordered snapshot IDs, in the lookup key.
+        _, sid, query = session._bind_call(plan)
+        query.pop("sections", None)
+        key = _key(sid, query)
+        _, _, entries = groups.setdefault(key, (stages, query, {}))
+        entries[item["id"]] = dict(schema=item["answer_schema"])
+    results = {}
+    for key, (stages, query, entries) in groups.items():
+        for packet in session.saved_paths.get(key, ()):
+            receipt = packet["data"]["receipt"]
+            prior = StoredPath(packet, receipt=receipt)
+            session.replay(packet, receipt=receipt)
+            if prior.stages != stages:
+                raise ValueError("saved path has different stages")
+            for name, request in entries.items():
+                row = prior.select(**request)
+                if row["status"] == "available":
+                    if name in results:
+                        # Multiple saved sections can include the same timing.
+                        # Keep the first proof only if the requested values agree.
+                        other = results[name]["answer"]
+                        if any(
+                            other[k] != value
+                            for k, value in row["answer"].items()
+                            if k != "evidence_ids"
+                        ):
+                            raise ValueError("conflicting saved path observations")
+                        continue
+                    session.packets[receipt] = packet
+                    results[name] = dict(row, task="path_trace", receipt=receipt)
+        entries = {
+            name: request for name, request in entries.items() if name not in results
+        }
+        if not entries:
+            continue
+        try:
+            reader = session.path_reader(
+                list(stages),
+                startpoint=query["startpoint"],
+                endpoint=query["endpoint"],
+                check=query["check"],
+            )
+            batch = reader.reports(entries)
+        except _MALFORMED:
+            # A missing grouped read must not discard independently saved answers.
+            # In particular, a failed verification is never a successful row.
+            for name in entries:
+                results[name] = (
+                    dict(status="needs_evidence", reason="no saved path read")
+                    if session.offline
+                    else dict(
+                        status="needs_investigation",
+                        reason="path read or verification failed",
+                    )
+                )
+            continue
+        for name, row in batch["results"].items():
+            results[name] = dict(row, task="path_trace", receipt=row["source_receipt"])
+    return results
 
 
 def _answer(session, scopes, plan, schema, extra, problems):
@@ -269,7 +486,7 @@ def read_sheet(
     run_id: str,
     questions: list[str] | None = None,
     *,
-    certified: list[dict[str, Any]] | None = None,
+    certified: list[dict[str, Any]] | dict[str, Any] | None = None,
     saved: bytes | None = None,
     receipt: str | None = None,
     offline: bool = False,
@@ -300,23 +517,9 @@ def read_sheet(
             raise ValueError("expected a saved sheet for this run")
     elif receipt is not None or offline:
         raise ValueError("supply saved sheet and trusted receipt together")
-    if questions is not None and certified is not None:
-        items = _requests(questions, None)
-        templates = [
-            (row["question"], row["answer_schema"], _plan(row))
-            for row in _requests(None, certified)
-        ]
-        plans = []
-        for item in items:
-            match = match_report(
-                item["question"], {s: s for s in FLOW_STAGES}, templates
-            )
-            if match:
-                item["answer_schema"] = match[0]
-            plans.append(match[1] if match else None)
-    else:
-        items = _requests(questions, certified)
-        plans = [_plan(item) for item in items]
+    items, plans = _compile(questions, certified)
+    if certified is None:
+        _followups(items, plans, prior if offline else None)
     labels = dict.fromkeys(s for plan in plans if plan for s in _stages(plan))
     scopes = _bind(client, run_id, labels, prior.get("scopes", {}), offline)
     extra, problems = _supplements(
@@ -327,10 +530,15 @@ def read_sheet(
         if scopes
         else None
     )
+    traces = _paths(session, scopes, items, plans)
     results = {}
     pending = []
     for item, plan in zip(items, plans):
-        row = _answer(session, scopes, plan, item.get("answer_schema"), extra, problems)
+        row = traces.get(item["id"])
+        if row is None:
+            row = _answer(
+                session, scopes, plan, item.get("answer_schema"), extra, problems
+            )
         results[item["id"]] = row
         if row["status"] != "available":
             pending.append(

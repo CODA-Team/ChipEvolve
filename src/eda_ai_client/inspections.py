@@ -12,7 +12,7 @@ from . import stage_view
 from .client import EdaAiClient
 from .facts import FactSession, selectors
 from .measurement_questions import compile_measurement, prepare_measurements
-from .preparation import _IDENT
+from .preparation import _IDENT, _QUOTED_IDENT
 
 FLOW_STAGES = (
     "input",
@@ -137,6 +137,42 @@ def _trace_request(text: str) -> dict[str, str] | None:
         endpoint=match[5] or match[6],
         sections="pins,peaks,footprint,increments",
     )
+
+
+def _path_fields(question, stages):
+    """Resolve an explicit path and every requested field without a report template."""
+    from .path_questions import compile_path_question
+    from .path_view import field_schema, sections_for
+
+    if (
+        not isinstance(question, str)
+        or len(question) > 4096
+        or not question.isprintable()
+    ):
+        return None
+    label = rf"(?:{_STAGE}|{'|'.join(_LABELS)})"
+    pin = rf'(?:"{_QUOTED_IDENT}"|{_IDENT})'
+    match = re.fullmatch(
+        rf"{_PROMPT}(?P<scope>(?:at |从)?{label}(?: *(?:->|→|到| to ) *{label}){{0,2}})[，,：: ]+"
+        rf"(?P<check>{_CHECK}) *(?:data path|path|数据路径|路径) *(?:from |从)?"
+        rf"(?P<a>{pin}) *(?: to |->|→|到) *(?P<b>{pin}) *[，,：:] *(?P<body>.+)",
+        question.strip(),
+        _FLAGS,
+    )
+    if not match:
+        return None
+    # Reuse the full-trace scope rules. Only the literal pin spans transfer.
+    scoped = f"{match['scope']}, {match['check']} trace {match['a']} -> {match['b']}"
+    plan = _inspection(scoped, stages)
+    if not plan or plan["task"] != "path_trace":
+        return None
+    count = 1 + ("via" in plan) + ("to" in plan)
+    fields = compile_path_question(match["body"], count=count)
+    if not fields:
+        return None
+    schema = field_schema(fields, count)
+    plan["sections"] = sections_for(schema, count)
+    return plan, schema
 
 
 def _short(text: str) -> dict[str, Any] | None:
@@ -697,7 +733,14 @@ class StageSession(FactSession):
                 if not isinstance(name, str) or not re.fullmatch(_STAGE, name):
                     raise ValueError("invalid stage name")
                 labels[name] = name
-        plan = compile_inspection(question, labels, current=current, baseline=baseline)
+        exact = _path_fields(question, labels)
+        plan = (
+            exact[0]
+            if exact
+            else compile_inspection(
+                question, labels, current=current, baseline=baseline
+            )
+        )
         if not plan:
             raise ValueError(
                 "name a stage in a complete stored read (e.g. 'place clocks') "
@@ -881,6 +924,8 @@ class StageSession(FactSession):
         supplement: str | None = None,
     ) -> dict[str, Any]:
         args = self._question(question, schema=schema, supplement=supplement)
+        if "path_schema" in args:
+            return self.inspect(args["read"], schema=args["path_schema"])
         if "task" not in args:
             return args
         return self.inspect(args, schema=schema, supplement=supplement)
@@ -888,6 +933,9 @@ class StageSession(FactSession):
     def _question(
         self, question: str, *, schema=None, supplement=None
     ) -> dict[str, Any]:
+        if schema is None and supplement is None:
+            if exact := _path_fields(question, {s: s for s in self.stages}):
+                return dict(read=exact[0], path_schema=exact[1])
         plan = _power_plan(question, self.stages, self.current, schema, supplement)
         if plan:
             return plan

@@ -59,7 +59,7 @@ def review(url, run_id):
 
 ## 只有运行号，怎样一次交付多项检查
 
-安装 SDK 0.2.3.dev26。给出数据服务、流程运行号和每项的完整原话。
+安装 SDK 0.2.3.dev27。给出数据服务、流程运行号和每项的完整原话。
 
 ```bash
 chip-sheet --url "$DATA_URL" --run "$RUN" \
@@ -80,6 +80,19 @@ pending = batch["summary"]["pending"]
 ```
 
 `questions` 是非空字符串列表。可用 `--questions questions.json` 读取同样的数组。缺少阶段、要求归因或需要新计算的项保留待查。若已收集同一端点的原始条件补查，SDK 会查找唯一匹配并让服务复核来源。
+
+### 一条路径只写一次
+
+首问写明阶段顺序、setup 或 hold、原始起终点和所需读数。下面的引脚名要换成设计里的真实名称。一个清单只用一个起始问题时，其余各项可以写“同一路径”或“same path”。这些问题共用一次取证。普通短问不需要报表配置。
+
+```bash
+chip-sheet --url "$DATA_URL" --run "$RUN" --save path.json \
+  '从布局到全局布线，setup 路径 core/A/Q → core/B/D，各阶段的裕量和末阶段减首阶段的裕量差' \
+  '同一路径，实例数和网数' 'same path, cell delay and wire delay'
+chip-sheet --run "$RUN" --reuse path.json --receipt "$SHA" --offline '同一路径，网数'
+```
+
+把首次返回的摘要单独保存为 `SHA`。离线简写要求完整清单中只有一份可用的原始路径证明。多条路径、多份证明、混合问题或缺失字段时，请显式指定阶段和路径，或补充所需证据。涉及重算、额外条件或归因的要求会留在待办里。已存样本缺路径不能证明设计中没有这条路径。末阶段减首阶段只反映观测差异。
 
 ### 同样的工程报表换一批对象
 
@@ -113,6 +126,23 @@ chip-sheet --url "$DATA_URL" --run "$RUN" --certified approved.json \
 ```
 
 传新问题时，只有唯一匹配才执行。上例只允许换对象名。额外限制、改单位或改数量都会保留待查。单独传 `--certified approved.json` 则执行原清单。Python 入口使用 `certified=reports`，传入已读取的数组。模板不包含上一轮的答案、快照或回执。
+
+如果流程已确定阶段顺序，可以把报表数组放进以下配置的 `reports` 字段。当前阶段 `current` 和路径类型 `path_check` 按需提供。指定路径报表必须有检查类型。使用 max 或 min 表达的报表需要先核对导出器语义。下例只交付当前阶段同一起终点的 setup 裕量，传入新的完整原话时可替换两个引脚名。
+
+```json
+{
+  "stages": ["place", "global_route"],
+  "current": "global_route",
+  "path_check": "setup",
+  "reports": [
+    {
+      "id": "slack",
+      "question": "For setup path A/Q -> B/D, report slack.",
+      "answer_schema": {"type": "object", "properties": {"slack_ns": {"type": "number"}}}
+    }
+  ]
+}
+```
 
 同一次运行重试时，在原命令中加 `--reuse answers.json --receipt "$SHA"`，另选一个新文件保存结果。摘要使用第一次返回并单独保存的值。在线重新确认快照和补查清单，只重取未完成或缺失的事实。另加 `--offline` 后完全不访问服务，仅使用原来精确匹配的证明。详见[清单契约](CONTRACT.md#stage-work-lists)。
 

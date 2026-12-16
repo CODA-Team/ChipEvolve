@@ -193,7 +193,8 @@ def read_questions(
         raise ValueError("expected a nonempty sequence of questions")
     plans = {q: session._question(q) for q in dict.fromkeys(items)}
     checks = {q: p["ppa_check"] for q, p in plans.items() if "ppa_check" in p}
-    for q in checks:
+    path_schemas = {q: p["path_schema"] for q, p in plans.items() if "path_schema" in p}
+    for q in (*checks, *path_schemas):
         plans[q] = plans[q]["read"]
     proofs = {}
     exact = {}
@@ -282,6 +283,11 @@ def read_questions(
                 )
             )
         results[question] = result
+    if path_schemas:
+        from .path_view import project_trace
+
+        for q, schema in path_schemas.items():
+            results[q] = project_trace(results[q], schema)
     if checks:
         from .ppa_checks import checked
 

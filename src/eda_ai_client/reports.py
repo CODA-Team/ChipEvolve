@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .facts import selectors
-from .preparation import _IDENT
+from .preparation import _IDENT, _QUOTED_IDENT
 
 _FLAGS = re.I | re.ASCII
 _DIGITS = {
@@ -131,13 +131,19 @@ def _single(
     return dict(snapshot=stage, **selectors(opts.pop("task"), opts))
 
 
-def _connection(text, stages, fields, current):
-    """Bind explicit slots for host-certified connectivity contracts only."""
+def _link_match(text):
     ident = rf'(?:{_IDENT}|"[^"\n]+")'
     cell = re.match(
         rf"^for (instance|macro|(?:shared )?net) ({ident})(?=,| at )", text, _FLAGS
     )
     pair = re.match(rf"^for ({ident}) and ({ident}),", text, _FLAGS)
+    return cell, pair
+
+
+def _connection(text, stages, fields, current):
+    """Bind explicit slots for host-certified connectivity contracts only."""
+    cell, pair = _link_match(text)
+    ident = rf'(?:{_IDENT}|"[^"\n]+")'
     if not (cell or pair):
         return None
     if pair:
@@ -339,6 +345,18 @@ def compile_report(
         return None
 
 
+def _path_match(question):
+    name = rf'(?:{_IDENT}|"[^"\n]+")'
+    return re.fullmatch(
+        rf"(?:for |report |show )?(?:the |that same )?(?:(?!(?:setup|hold|max|min|exact|data) )(?P<stage>{_STAGE}) )?"
+        rf"(?:exact )?(?:(?P<kind>setup|hold|max|min) )?(?:data )?path "
+        rf"(?P<open>\()?(?:from )?(?P<a>{name}) *(?: to |->|→) *(?P<b>{name})(?P<close>\))?"
+        rf"(?:[,;] *(?P<body>.+))?\.?",
+        question.strip(),
+        _FLAGS,
+    )
+
+
 def path_report(question, stages, schema, *, current, check, order):
     """Bind named slots only after the host certifies the exact trace contract.
 
@@ -355,15 +373,7 @@ def path_report(question, stages, schema, *, current, check, order):
         or not question.isprintable()
     ):
         raise ValueError("expected one certified trace and a single check")
-    name = rf'(?:{_IDENT}|"[^"\n]+")'
-    prefix = re.fullmatch(
-        rf"(?:for |report |show )?(?:the |that same )?(?:(?!(?:setup|hold|max|min|exact|data) )(?P<stage>{_STAGE}) )?"
-        rf"(?:exact )?(?:(?P<kind>setup|hold|max|min) )?(?:data )?path "
-        rf"(?P<open>\()?(?:from )?(?P<a>{name}) *(?: to |->|→) *(?P<b>{name})(?P<close>\))?"
-        rf"(?:[,;] *(?P<body>.+))?\.?",
-        question.strip(),
-        _FLAGS,
-    )
+    prefix = _path_match(question)
     if not prefix or bool(prefix["open"]) != bool(prefix["close"]):
         return None
     stage = prefix["stage"]
@@ -432,6 +442,53 @@ def path_report(question, stages, schema, *, current, check, order):
         return None
 
 
+def _cell_history(text):
+    return re.fullmatch(
+        rf'compare (macro|instance) ("{_QUOTED_IDENT}"|{_IDENT}) in (both|all two|all three) (?:stages|states): '
+        r"(?:bbox|bounding box), orientation, signal pin count and distinct signal net count\. "
+        r"(?:report|state) whether all four facts stayed unchanged\."
+        r'(?: Return \{"answer": \.\.\.\} using the supplied schema\.(?: Names must retain hierarchy and bus indices\.)?)?',
+        text,
+        _FLAGS,
+    )
+
+
+def checklist_report(text, labels, schema, *, current, path_check, scoped):
+    """Only an ordered host checklist can supply the meaning of 'all stages'."""
+    if scoped:
+        if len(text) > 4096 or not text.isprintable():
+            return None
+        if m := _cell_history(text):
+            props = schema.get("properties")
+            order = list(labels)
+            count = 3 if m[3].lower() == "all three" else 2
+            if (
+                len(order) != count
+                or (current and order[-1] != current)
+                or schema.get("type") != "object"
+                or not isinstance(props, dict)
+                or set(props) - {"evidence_ids"} != {"stages", "unchanged"}
+            ):
+                return None
+            return dict(
+                snapshot=order[0],
+                task=m[1].lower() + "_links",
+                name=m[2].strip('"'),
+                to=order[-1],
+                **({"via": order[1]} if count == 3 else {}),
+            )
+        if path_check and _path_match(text):
+            return path_report(
+                text,
+                labels,
+                schema,
+                current=current,
+                check=path_check,
+                order=list(labels),
+            )
+    return compile_report(text, labels, schema, current=current)
+
+
 # A checked report may be reused with different native names. Delimiters,
 # surrounding prose, stages, check types, counts and units must stay literal.
 _ROLES = {
@@ -445,9 +502,46 @@ _ROLES = {
 }
 
 
-def _signature(text, plan):
+def _bound_names(text, plan):
+    """In scoped templates only, compare literal text outside parsed name spans."""
+    if plan["task"] == "path_trace":
+        if text != text.strip():
+            return None
+        hit = _path_match(text)
+        slots = (("a", "startpoint"), ("b", "endpoint"))
+    else:
+        cell, pair = _link_match(text)
+        hit = cell or pair or _cell_history(text)
+        slots = ((1, "name"), (2, "with_instance")) if pair else ((2, "name"),)
+    if not hit:
+        return None
+    fixed = dict(plan)
+    words = []
+    start = 0
+    for group, key in slots:
+        value = hit[group]
+        # Keep quote boundaries literal. Embedded spaces that could swallow
+        # additional instructions are not accepted as replacement slots.
+        name = value.strip('"')
+        if name != fixed.pop(key, None) or not re.fullmatch(
+            _QUOTED_IDENT if value.startswith('"') else _IDENT, name, _FLAGS
+        ):
+            return None
+        quoted = int(value.startswith('"'))
+        words.append(text[start : hit.start(group) + quoted])
+        start = hit.end(group) - quoted
+    words.append(text[start:])
+    return tuple(words), fixed
+
+
+def _signature(text, plan, scoped=False):
     """Separate verified role spans from the unchanged text around them."""
     task = plan["task"]
+    if scoped and (
+        task == "path_trace"
+        or task in ("macro_links", "net_links", "shared_links", "instance_links")
+    ):
+        return _bound_names(text, plan)
     if task not in _ROLES:
         return (text,), plan
     pattern, fields = _ROLES[task]
@@ -476,7 +570,9 @@ def _signature(text, plan):
     return tuple(words), fixed
 
 
-def match_report(text, labels, templates):
+def match_report(
+    text, labels, templates, *, current=None, path_check=None, scoped=False
+):
     """Require a unique approved contract. Never source names from the example."""
     if not isinstance(text, str) or not 0 < len(text) <= 4096:
         return None
@@ -484,14 +580,16 @@ def match_report(text, labels, templates):
     for example, schema, plan in templates:
         if not plan or "task" not in plan:
             continue
-        signature = _signature(example, plan)
+        signature = _signature(example, plan, scoped)
         if not signature or not text.startswith(signature[0][0]):
             continue
         # Check the entire new request with the original binding rules too.
-        proposed = compile_report(text, labels, schema)
+        proposed = checklist_report(
+            text, labels, schema, current=current, path_check=path_check, scoped=scoped
+        )
         if not proposed or proposed["task"] != plan["task"]:
             continue
-        if signature != _signature(text, proposed):
+        if signature != _signature(text, proposed, scoped):
             continue
         if match is not None:
             return None

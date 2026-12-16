@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Mapping
+from collections.abc import Mapping
 
 from . import grid
 from .facts import selectors
@@ -11,6 +11,8 @@ from .facts import selectors
 # Preserve bus indices, local punctuation and hierarchy. Ambiguous names,
 # multiple paths, fresh executions and cross-stage comparisons require planning.
 _IDENT = r"[A-Za-z0-9_$][A-Za-z0-9_.$/\[\]:-]*"
+# Inside quotes, permit native ODB escapes without normalizing the lookup key.
+_QUOTED_IDENT = r"[A-Za-z0-9_$](?:[A-Za-z0-9_.$/\[\]:-]|\\[\[\]$])*"
 _FLAGS = re.I | re.ASCII
 _EXCLUDED = re.compile(
     r"\b(?:fresh|rerun|recompute|submit|execute|run|compare|versus|instead|except|ignore|without|exclude these|do not|not)\b"
