@@ -18,7 +18,20 @@ _PATH = {
     "required_ns",
 }
 _TIMING = {kind + "_" + key for kind in ("setup", "hold") for key in _PATH}
-_FIELDS = _CHANGES | _INVENTORY | _NET | _TIMING
+_CLOCK = {
+    "max_period_ns",
+    "min_period_ns",
+    "virtual_clock_count",
+    "physical_clock_count",
+}
+_STAGE = {
+    "macro_area_percent": "core",
+    **dict.fromkeys(_CLOCK, "clocks"),
+    "max_slack_ns": "max",
+    "min_slack_ns": "min",
+}
+_DELTAS = {"delta_" + k for k in _INVENTORY | _STAGE.keys()}
+_FIELDS = _CHANGES | _INVENTORY | _NET | _TIMING | _STAGE.keys() | _DELTAS
 _COMPARE = {
     "<": operator.lt,
     "<=": operator.le,
@@ -40,8 +53,14 @@ def parse(raw, fields=_FIELDS, *, conditions_only=False):
         if not match or match[1] not in fields:
             raise ValueError("invalid field, relation or threshold")
         key, op, value = match.groups()
-        if op and not key.endswith("_ns") and not value.isdigit():
-            raise ValueError("count thresholds require unsigned integers")
+        if (
+            op
+            and not key.endswith(("_ns", "_percent"))
+            and not (
+                value[1:] if key in _DELTAS and value.startswith("-") else value
+            ).isdigit()
+        ):
+            raise ValueError("expected an integer count (signed for changes)")
         if (conditions_only and not op) or (result and bool(op) != bool(result[0][1])):
             raise ValueError("supply only comparisons or only field names")
         result.append((key, op, value))
@@ -127,10 +146,8 @@ def _inventory(book, target, fields):
 def measure(book, main):
     terms = parse(book.query["measures"])
     fields = {key for key, _, _ in terms}
-    if bool(fields & _CHANGES) != ("to" in book.query):
-        raise ValueError(
-            "specify a destination exactly when measuring instance changes"
-        )
+    if bool(fields & (_CHANGES | _DELTAS)) != ("to" in book.query):
+        raise ValueError("specify a destination exactly when measuring changes")
     values = {}
 
     def read(label, snapshot, task, **options):
@@ -152,8 +169,58 @@ def measure(book, main):
         change = read("changes", main, "turnover", to=book.query["to"])
         values.update(change)
         target = book.store.snapshot(book.query["to"])
-    if fields & _INVENTORY:
-        values.update(_inventory(book, target, fields))
+    elif fields & _DELTAS:
+        from .inspections import destination
+
+        target = destination(book, main)
+
+    def sample(label, snap, requested):
+        sampled = {}
+        if requested & _INVENTORY:
+            child = type(book)(book.store, {})
+            sampled.update(_inventory(child, snap, requested))
+            prefix = "" if label == "target" else label + "."
+            book.proof.update({prefix + k: v for k, v in child.proof.items()})
+            book.missing.extend(prefix + k for k in child.missing)
+        sections = {_STAGE[k] for k in requested if k in _STAGE}
+        if sections:
+            record = read(
+                label, snap, "stage_facts", sections=",".join(sorted(sections))
+            )
+            if not record:
+                return {}
+            if "core" in sections:
+                sampled["macro_area_percent"] = record["macro_area_percent"]
+            for kind in sections & {"max", "min"}:
+                sampled[kind + "_slack_ns"] = record[kind]["slack_ns"]
+            if "clocks" in sections:
+                clocks = record["clocks"]
+                periods = [c["period_ns"] for c in clocks]
+                n = sum(c["virtual"] for c in clocks)
+                sampled.update(
+                    min_period_ns=min(periods),
+                    max_period_ns=max(periods),
+                    virtual_clock_count=n,
+                    physical_clock_count=len(clocks) - n,
+                )
+        return sampled
+
+    delta = {k.removeprefix("delta_") for k in fields & _DELTAS}
+    values.update(sample("target", target, fields | delta))
+    operands = {}
+    if delta:
+        initial = sample("origin", main, delta)
+        if book.missing:
+            return {}
+        for key in sorted(delta):
+            a, b = initial[key], values[key]
+            operands[key] = {"from": a, "to": b}
+            values["delta_" + key] = (
+                b - a
+                if type(a) is type(b) is int
+                else float(Decimal(str(b)) - Decimal(str(a)))
+            )
+
     if "receiving_instance_count" in fields:
         net = read("signal", target, "fanout_review")
         if net:
@@ -183,6 +250,10 @@ def measure(book, main):
     answer = dict(stage=target["stage"])
     if target is not main:
         answer["from_stage"] = main["stage"]
+    if operands:
+        answer["operands"] = operands
+    if (fields | delta) & {"max_slack_ns", "min_slack_ns"}:
+        answer["path_domain"] = "minimum stored slack across all groups per path_type"
     if fields & _TIMING:
         answer["timing_domain"] = "minimum slack in stored samples"
     if fields & _NET:

@@ -81,3 +81,20 @@ The service reads records through the snapshot connection. Pin inventories cross
 - Example lists default to three and allow 1–10. Totals precede slicing. One stage returns a flat record. Ordered comparisons return stages, plus last minus first load_change for nets or unchanged over bbox, orientation, SIGNAL pin and distinct connected net counts for cells. Missing coverage or inconsistent evidence yields a partial report with no answer.
 
 The proof uses `links.<stage>` for ordered scope verification. Check `tests/test_connectivity.py` for ports, disconnections, multi-driver networks, corrupt relationships, owner deduplication, empty unions and comparison boundaries.
+
+## Stage reports and limits
+
+In 0.2.2.dev12, a single snapshot can supply `task=stage_facts&sections=inventory,core,clocks,max,min`. Select any nonempty subset without duplicates. The receipt covers the selected sections and source bindings. Request `detail=full` to retain the proof. A missing required section gives `partial` with no answer. Omitted sections do not require evidence.
+
+| Section | Returned fields and scope |
+| --- | --- |
+| inventory | Declared and indexed instance and net counts, native macro classification and standard cells counted as non-macros |
+| core | `core_bbox_um`, `macro_area_um2`, `macro_area_percent`. Add full macro bbox areas in integer DBU². Each macro contributes once, even across overlaps. Divide by core rectangle area for the percentage. This says nothing about occupied union area or standard-cell utilization. |
+| clocks | At most 256 distinct named clocks, sorted by name, with period converted to ns using the source unit and a boolean virtual flag. The loaded constraints must resolve to one source. An empty table is insufficient evidence. |
+| max, min | Minimum slack across all stored checks of each requested path_type, including asynchronous groups. Ties use native startpoint then endpoint. Count and report references must agree. Directed or filtered samples are ineligible. The result describes recorded checks and cannot establish exhaustive signoff. |
+
+Use `task=region_macros&bbox_um=[0,0,10,10]` for positive-area instance counts and the sorted complete macro names. Coordinates accept up to 18 decimal places, with exact conversion at DBU edges. Above 256 matching macros or when names are ambiguous, the whole list is unavailable. Use `region_counts` for counts alone. Encode query parameters with an HTTP client.
+
+The existing `measure` selector accepts `macro_area_percent`, `max_period_ns`, `min_period_ns`, `virtual_clock_count`, `physical_clock_count` (non-virtual), `max_slack_ns` and `min_slack_ns` with the definitions above. Prefix these or the four inventory fields with `delta_` for destination minus origin. Supply `to` exactly when requesting transitions. Distinct stages must share a design, revision and run. Other fields read the destination when present. A delta includes both operands and separate proofs. Count deltas may be signed. A request comprises 1–8 distinct names or 1–8 comparisons, all combined by AND. Equality and strict inequality differ. A false `all_match` is a measured outcome. Missing evidence gives no verdict.
+
+Tests in `tests/test_stage_facts.py` cover units, ties, evidence damage, transitions, filtered paths, incomplete geometry, microscopic overlap and the macro list bound.

@@ -5,6 +5,7 @@ import math
 import re
 from collections import Counter
 from decimal import Decimal
+from fractions import Fraction
 
 from . import inspection_index, measurements
 from .discovery import list_objects
@@ -19,6 +20,8 @@ TASKS = {
     "critical_review": ({"check", "group", "corner"}, {"check"}),
     "inventory_history": ({"via", "to"}, {"to"}),
     "region_counts": ({"bbox_um"}, {"bbox_um"}),
+    "region_macros": ({"bbox_um"}, {"bbox_um"}),
+    "stage_facts": ({"sections"}, {"sections"}),
     "instance_links": ({"name", "limit", "via", "to"}, {"name"}),
     "macro_links": ({"name", "limit", "via", "to"}, {"name"}),
     "net_links": ({"name", "limit", "via", "to"}, {"name"}),
@@ -332,11 +335,11 @@ def _region(book, snap):
     raw = book.query["bbox_um"]
     # Keep boundaries exact even when one edge is a fraction of a DBU.
     if not re.fullmatch(
-        r"\[ *-?[0-9]{1,10}(?:\.[0-9]{1,12})? *(?:, *-?[0-9]{1,10}(?:\.[0-9]{1,12})? *){3}\]",
+        r"\[ *-?[0-9]{1,10}(?:\.[0-9]{1,18})? *(?:, *-?[0-9]{1,10}(?:\.[0-9]{1,18})? *){3}\]",
         raw,
     ):
         raise ValueError("bbox_um needs four decimal micron coordinates")
-    coords = [Decimal(v) for v in raw[1:-1].split(",")]
+    coords = [Fraction(Decimal(v)) for v in raw[1:-1].split(",")]
     if coords[0] >= coords[2] or coords[1] >= coords[3]:
         raise ValueError("bbox_um needs positive width and height")
     sid = snap["snapshot_id"]
@@ -375,10 +378,35 @@ def _region(book, snap):
     if type(count) is not int or row["n"] != count or row["valid"] != count:
         book.missing.append("region.complete_geometry_and_classification")
         return {}
-    return dict(standard_cell_count=row["cells"], macro_count=row["macros"])
+    result = dict(standard_cell_count=row["cells"], macro_count=row["macros"])
+    if book.query["task"] == "region_macros":
+        if row["macros"] > 256 or book.missing:
+            book.missing.append("region.complete_macro_list")
+            return {}
+        ids = [
+            r[0]
+            for r in conn.execute(
+                f"""WITH cells AS ({boxes})
+            SELECT record_id FROM cells WHERE is_macro=1 AND x1<x2 AND y1<y2
+              AND x1<:rx AND x2>:lx AND y1<:ry AND y2>:ly""",
+                dict(sid=sid, lx=edges[0], ly=edges[1], rx=edges[2], ry=edges[3]),
+            )
+        ]
+        names = (
+            [r.get("name") for r in book.store.entities_by_ids(sid, ids)] if ids else []
+        )
+        if (
+            len(names) != row["macros"]
+            or not all(isinstance(n, str) and n.strip() for n in names)
+            or len(set(names)) != len(names)
+        ):
+            book.missing.append("region.macro_names")
+            return {}
+        result.update(macro_names=sorted(names))
+    return result
 
 
-def _stages(book, left, task):
+def destination(book, left):
     right = book.store.snapshot(book.query["to"])
     if (
         left["snapshot_id"] == right["snapshot_id"]
@@ -391,6 +419,11 @@ def _stages(book, left, task):
         raise ValueError(
             "stage comparison requires distinct stages of the same design, revision and run"
         )
+    return right
+
+
+def _stages(book, left, task):
+    right = destination(book, left)
     for label, snap in (("from", left), ("to", right)):
         _cite(
             book,
@@ -625,6 +658,10 @@ def inspect(book, main, task):
         from .connectivity import review
 
         return review(book, main, task)
+    if task == "stage_facts":
+        from .stage_facts import read
+
+        return read(book, main)
     if task == "measure":
         return measurements.measure(book, main)
     if task == "stage_review":
@@ -644,7 +681,7 @@ def inspect(book, main, task):
         if receivers["load_pin_count"] != winner["load_pin_count"]:
             book.missing.append("fanout_review.load_count")
         return dict(receivers, name=winner["name"])
-    if task == "region_counts":
+    if task in ("region_counts", "region_macros"):
         return _region(book, main)
     if task in ("fanout", "largest", "nearest"):
         return _ranking(book, main, task)
