@@ -163,6 +163,10 @@ out = Path('query-data')
 out.mkdir(exist_ok=True)
 script = Path(sys.argv[-1]).name
 if script == 'opendb_extract.tcl':
+    (out / 'coverage.json').write_text(json.dumps(dict(
+        source='opendb', instances='parsed', pins='empty', nets='empty', location='partial',
+        geometry='partial', routing='empty', pin_direction='empty',
+        macro_classification='parsed', driver_loads='empty')))
     (out / 'manifest.json').write_text(json.dumps({
         'snapshot_id': 'snap-1', 'design_id': 'chip', 'revision_id': 'rev-1',
         'run_id': 'run-1', 'stage': 'route', 'created_at': '2026-01-01T00:00:00Z'
@@ -189,6 +193,9 @@ else:
 
     assert result["status"] == "succeeded"
     with zipfile.ZipFile(tmp_path / "query-data.zip") as archive:
+        coverage = json.loads(archive.read("coverage.json"))
+        assert coverage["instances"] == coverage["timing"] == "parsed"
+        assert coverage["geometry"] == "partial"
         assert json.loads(archive.read("objects.jsonl").splitlines()[0])["object_id"] == "inst:2"
         assert json.loads(archive.read("timing_points.jsonl").splitlines()[0])["instance_id"] == "inst:2"
 

@@ -39,3 +39,14 @@ propagation, parasitics and units), `constraints` (timing, legality, power and
 separate cell/core/die area limits), and a canonical `objective_id`. Goals are
 explicit opt-ins; professional native evaluation and final measurement are
 labelled separately. Runtime goal files belong outside source repositories.
+
+## Combined snapshot coverage
+
+Since 0.1.1.dev3 an `openroad` extraction retains the physical declarations from
+its own successful OpenDB step before normalizing timing. It writes one
+`coverage.json` with source `openroad`, preserving partial geometry, empty
+reports and unsupported timing as declared. Stale, malformed or missing
+OpenDB coverage fails the combined extraction. Standalone `opensta` reports
+carry no inferred physical coverage. Re-export old combined snapshots to
+obtain the missing evidence. Archive tests exercise actual normalization for
+populated, empty and unsupported reports and reject stale and invalid inputs.

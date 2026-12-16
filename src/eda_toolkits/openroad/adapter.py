@@ -43,6 +43,18 @@ def progress(stage: str, phase: str, **extra: Any) -> None:
     print("[progress] " + json.dumps({"stage": stage, "phase": phase, **extra}), flush=True)
 
 
+def _physical_coverage(path: Path) -> dict[str, str]:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or raw.get("source") != "opendb":
+        raise ValueError("expected OpenDB coverage from this extraction")
+    fields = ("instances", "pins", "nets", "location", "geometry", "routing",
+              "pin_direction", "macro_classification", "driver_loads")
+    if any(raw.get(key) not in ("parsed", "partial", "unsupported", "empty")
+           for key in fields):
+        raise ValueError("invalid OpenDB coverage declaration")
+    return {key: raw[key] for key in fields}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--request", required=True)
@@ -106,11 +118,17 @@ def main() -> int:
             raise ValueError("inputs.environment must be a string mapping")
         environment.update(supplied)
         progress("extract", "started")
+        coverage = output_dir / "coverage.json"
+        physical = None
+        if mode == "openroad" and (coverage.exists() or coverage.is_symlink()):
+            raise ValueError("combined extraction requires a fresh coverage file")
         completed = None
         for index, plan in enumerate(plans):
             completed = run_logged(plan["command"], workspace, environment=environment, append=index>0)
             if completed:
                 break
+            if mode == "openroad" and index == 0:
+                physical = _physical_coverage(coverage)
         assert completed is not None
         receipt = {"commands": [plan["command"] for plan in plans],
                    "output_directory": output_name, "returncode": completed,
@@ -133,6 +151,13 @@ def main() -> int:
             )
         if mode in {"opensta", "openroad"}:
             normalize_opensta(output_dir, inputs)
+            if physical is not None:
+                timing = json.loads(coverage.read_text(encoding="utf-8"))
+                if not isinstance(timing, dict) or timing.get("source") != "opensta" or (
+                        timing.get("timing") not in ("parsed", "empty", "unsupported")):
+                    raise ValueError("invalid OpenSTA coverage declaration")
+                combined = {**timing, **physical, "source": "openroad"}
+                coverage.write_text(json.dumps(combined, indent=2), encoding="utf-8")
         _attach_source_artifacts(output_dir, inputs)
         manifest = output_dir / "manifest.json"
         if not manifest.is_file():
