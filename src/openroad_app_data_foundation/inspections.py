@@ -16,6 +16,7 @@ from .metadata import placement_geometry
 TASKS = {
     "measure": ({"measures", "to"}, {"measures"}),
     "stage_review": ({"to", "criteria"}, {"to"}),
+    "timing_regressions": ({"to", "check", "limit"}, {"to"}),
     "fanout_review": (set(), set()),
     "critical_review": ({"check", "group", "corner"}, {"check"}),
     "inventory_history": ({"via", "to"}, {"to"}),
@@ -668,6 +669,10 @@ def _timing(book, snap, task):
 
 
 def inspect(book, main, task):
+    if task == "timing_regressions":
+        from .timing_regressions import review
+
+        return review(book, main, destination(book, main))
     if book.query.get("check") == "both":
         raise ValueError("choose exactly one check for this task")
     if task in ("instance_links", "macro_links", "net_links", "shared_links"):

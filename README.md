@@ -93,6 +93,8 @@ For a scoped numeric request use `GET /snapshots/{id}/facts` with `task=measure`
 
 The read-only facts tasks `critical_review`, `fanout_review`, `region_counts` and `inventory_history` use native object IDs, exact geometry boundaries or explicitly ordered scopes. `stage_review` compares two stages of one design, revision and run. It covers exact-name turnover, inventories, destination setup and hold samples, and the highest fanout SIGNAL net. Its optional `criteria` selector compares measured quantities against caller-supplied thresholds. Missing sections suppress the aggregate decision. The same proof receipt covers the selected scopes, predicates and result. No fresh analysis is implied.
 
+For timing changes without known endpoints use [timing_regressions](docs/facts-v1.md#paired-timing-regressions). It scans both stored samples, separates newly negative checks from unmatched negative samples and decomposes the largest paired slack losses. Inputs and raw report references remain in the full receipt.
+
 ## 单实例功耗的提交与恢复
 
 在接入执行服务且允许显式分析的实例中，向 `POST /snapshots/{id}/analyses/instance-power` 提交 `{"name":"top/u[2]","request_id":"unique-job-key"}`。可加原生 `scene`。只接受原始实例名，按原始库、约束、时钟和 RC 设置运行 OpenROAD。提交响应的 `available` 只表示已取得 `data.ticket`。执行服务负责同键去重，键在该执行服务中应全局唯一。丢失回包可用相同键和完全相同请求重试。改参数后须用新键。
