@@ -287,3 +287,117 @@ def test_ports_are_excluded_from_distinct_owners():
         task="receivers", snapshot="a", name="C1"
     )
     assert not compile_report(text.replace("ports", "macros"), STAGES, schema)
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("place → finish 阶段体检", dict(task="stage_review", snapshot="b", to="a")),
+        (
+            "从布局到finish，做一次阶段体检",
+            dict(task="stage_review", snapshot="b", to="a"),
+        ),
+        (
+            "place to finish inventory history",
+            dict(task="inventory_history", snapshot="b", to="a"),
+        ),
+        (
+            "finish 详查最差保持路径",
+            dict(task="critical_review", check="hold", snapshot="a"),
+        ),
+        (
+            "finish review the worst stored setup path",
+            dict(task="critical_review", check="setup", snapshot="a"),
+        ),
+        ("finish 扇出最高的信号网的接收端", dict(task="fanout_review", snapshot="a")),
+        (
+            "finish region counts [-1,0,2,5.2] um",
+            dict(task="region_counts", snapshot="a", bbox_um="[-1,0,2,5.2]"),
+        ),
+    ],
+)
+def test_compound_reports(text, expected):
+    assert compile_inspection(text, STAGES) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "finish worst setup path review and fix",
+        "finish 区域统计 [0,0,1,2]",
+        "finish 区域统计 [0,0,NaN,1] 微米",
+        "finish 区域统计 [0,0,0,1] 微米",
+        "place to finish stage review and run STA",
+        "place to finish inventory history excluding buffers",
+        "finish receivers of the highest fanout power net",
+        "finish 复核最差建立路径并解释根因",
+    ],
+)
+def test_unknown_qualifier_never_converted_to_standard_report(text):
+    assert StageSession(object(), STAGES).ask(text)["status"] == "needs_investigation"
+
+
+def test_typed_region_request():
+    from eda_ai_client.facts import selectors
+
+    assert (
+        selectors("region_counts", dict(bbox_um=[0, 1, 2.5, 3]))["bbox_um"]
+        == "[0,1,2.5,3]"
+    )
+    for bad in ([True, 0, 1, 2], [0, 0, float("nan"), 1], [1, 2, 3], "[0,0,1,2] um"):
+        with pytest.raises(ValueError):
+            selectors("region_counts", dict(bbox_um=bad))
+    with pytest.raises(ValueError):
+        selectors("critical_review", dict(check="both"))
+
+
+def test_stage_review_thresholds_preserve_units_and_direction():
+    request = compile_inspection(
+        "place→finish 阶段体检：建立裕量 < 0 ns 且 最高扇出 ≥ 50", STAGES
+    )
+    assert request == dict(
+        snapshot="b",
+        to="a",
+        task="stage_review",
+        criteria="setup_slack_ns<0,max_fanout>=50",
+    )
+    assert request == compile_inspection(
+        "place to finish stage review: setup slack < 0 ns and max fanout >= 50", STAGES
+    )
+    for clause in (
+        "hold slack < 0",
+        "hold slack > 0 ps",
+        "added instances = 1 ns",
+        "hold slack < NaN ns",
+        "max fanout > 1.2",
+        "max fanout > 1 or master changes < 2",
+        "最高扇出 > 9 且 自动修复",
+    ):
+        assert not compile_inspection("place to finish stage review: " + clause, STAGES)
+
+
+def test_syntax_hints_require_no_service_or_schema_and_all_bind():
+    for stages in (STAGES, {"finish": "a"}):
+        for text in ("为什么时序变差了", "Can you explain a change?"):
+            result = StageSession(object(), stages).ask(text)
+            assert result["status"] == "needs_investigation"
+            assert all(compile_inspection(q, stages) for q in result["examples"])
+    expected = dict(
+        task="stage_review",
+        snapshot="b",
+        to="a",
+        criteria="hold_slack_ns>=0.1,max_fanout<20",
+    )
+    for q in (
+        "place到finish，保持裕量不低于0.1纳秒且最高扇出小于20吗？",
+        "place to finish is hold slack at least 0.1 ns and max fanout below 20?",
+    ):
+        assert compile_inspection(q, STAGES) == expected
+    assert not compile_inspection("place to finish is hold slack below 1 ps?", STAGES)
+    assert not compile_inspection(
+        "place to finish max fanout below 20 and explain why", STAGES
+    )
+    assert (
+        compile_inspection("place to finish holdBuffer 的位移", STAGES)["task"]
+        == "movement"
+    )

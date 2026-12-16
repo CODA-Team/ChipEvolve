@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import OrderedDict
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping
 
 if TYPE_CHECKING:
@@ -29,6 +31,11 @@ METRIC_NAMES = (
 METRICS = {"names", "corner", "scene"}
 TIMING = {"corner", "check", "startpoint", "endpoint", "group", "limit"}
 TASKS = {
+    "stage_review": ({"to", "criteria"}, {"to"}),
+    "fanout_review": (set(), set()),
+    "critical_review": ({"check", "group", "corner"}, {"check"}),
+    "inventory_history": ({"via", "to"}, {"to"}),
+    "region_counts": ({"bbox_um"}, {"bbox_um"}),
     "pin_counts": ({"members"}, {"members"}),
     "receivers": ({"name", "limit"}, {"name"}),
     "largest": ({"limit"}, set()),
@@ -75,6 +82,20 @@ TASKS = {
 SCOPES = ("via", "to", "physical", "timing", "to_timing", "to_physical")
 
 
+def _bbox(value: Any) -> str:
+    if isinstance(value, (list, tuple)) and all(type(x) in (float, int) for x in value):
+        value = json.dumps(value, allow_nan=False, separators=(",", ":"))
+    if not isinstance(value, str) or not re.fullmatch(
+        r"\[ *-?[0-9]{1,10}(?:\.[0-9]{1,12})? *(?:, *-?[0-9]{1,10}(?:\.[0-9]{1,12})? *){3}\]",
+        value,
+    ):
+        raise ValueError("bbox_um needs four decimal micron coordinates")
+    edges = [Decimal(v) for v in value[1:-1].split(",")]
+    if edges[0] >= edges[2] or edges[1] >= edges[3]:
+        raise ValueError("bbox_um needs positive width and height")
+    return value
+
+
 def selectors(task: str, options: Mapping[str, Any]) -> dict[str, str]:
     if not isinstance(task, str) or task not in TASKS:
         raise ValueError("task must be one of " + ",".join(TASKS))
@@ -90,6 +111,24 @@ def selectors(task: str, options: Mapping[str, Any]) -> dict[str, str]:
                 value = str(value)
             if value not in tuple(map(str, range(1, 11))):
                 raise ValueError("limit must be an integer from 1 to 10")
+        if key == "criteria":
+            if not isinstance(value, str):
+                raise ValueError("expected stage review conditions")
+            terms = value.split(",")
+            if (
+                len(terms) > 8
+                or len(set(terms)) != len(terms)
+                or any(
+                    not re.fullmatch(
+                        r"(?:(?:setup|hold)_slack_ns(?:<=|>=|<|>|=)-?[0-9]{1,12}(?:\.[0-9]{1,12})?|(?:added_count|removed_count|master_changed_count|max_fanout|receiving_instance_count)(?:<=|>=|<|>|=)[0-9]{1,12})",
+                        term,
+                    )
+                    for term in terms
+                )
+            ):
+                raise ValueError("invalid stage review conditions")
+        if key == "bbox_um":
+            value = _bbox(value)
         if key == "members" and isinstance(value, (list, tuple)):
             value = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
         if key == "members":
@@ -107,7 +146,14 @@ def selectors(task: str, options: Mapping[str, Any]) -> dict[str, str]:
             key == "check"
             and value == "both"
             and task
-            in {"path_review", "path_history", "peak_load", "path_map", "directed"}
+            in {
+                "critical_review",
+                "path_review",
+                "path_history",
+                "peak_load",
+                "path_map",
+                "directed",
+            }
         ):
             raise ValueError("select exactly one timing check")
         if key == "names":
@@ -320,6 +366,7 @@ class FactSession:
             for k in (
                 "name",
                 "with_instance",
+                "criteria",
                 "startpoint",
                 "endpoint",
                 "group",
@@ -329,6 +376,12 @@ class FactSession:
         }
         properties.update({k: scope for k in (*SCOPES, "snapshot")})
         properties.update(
+            bbox_um={
+                "type": "array",
+                "items": {"type": "number"},
+                "minItems": 4,
+                "maxItems": 4,
+            },
             members={
                 "type": "array",
                 "items": {"type": "string"},
@@ -348,7 +401,7 @@ class FactSession:
             "type": "function",
             "name": "chip_facts",
             "strict": False,
-            "description": "Read stored EDA facts. metrics needs names. critical ranks sampled paths with delay split (check defaults setup, limit 1 per check). profile adds peak reported slew/load. instance/net need name. pair adds with_instance for distance and shared SIGNAL nets. inventory counts. changes or compare (metrics with names) need to, candidate minus baseline. summary on metrics needs timing and physical aliases. review combines compare, worst paths and master changes with to, timing, physical, to_timing, to_physical. pin_counts needs members. receivers, nearest need name. fanout, largest, nearest use limit. movement needs name and to, turnover needs to. path_map, peak_load (startpoint and endpoint) join physical. path_review takes check and exact endpoints. path_history adds to, optional via. net_history takes name, to and optional via. directed needs endpoint, check and a timing supplement. Respect missing fields and sample limits.",
+            "description": "Read stored EDA facts. metrics needs names. critical ranks sampled paths with delay split (check defaults setup, limit 1 per check). profile adds peak reported slew/load. instance/net need name. pair adds with_instance for distance and shared SIGNAL nets. inventory counts. changes or compare (metrics with names) need to, candidate minus baseline. summary on metrics needs timing and physical aliases. review combines compare, worst paths and master changes with to, timing, physical, to_timing, to_physical. pin_counts needs members. receivers, nearest need name. fanout, largest, nearest use limit. movement needs name and to, turnover needs to. path_map, peak_load (startpoint and endpoint) join physical. path_review takes check and exact endpoints. path_history adds to, optional via. net_history takes name, to and optional via. directed needs endpoint, check and a timing supplement. stage_review needs to for inventory, changes and destination worst paths and fanout. Optional criteria e.g. setup_slack_ns<0,max_fanout>=100 (all must match). critical_review needs check for the worst stored path. fanout_review joins the highest fanout SIGNAL net to its receivers. inventory_history needs to, optional via. region_counts needs bbox_um [left,bottom,right,top] with positive intersection. Respect missing fields and sample limits.",
             "parameters": {
                 "type": "object",
                 "properties": properties,

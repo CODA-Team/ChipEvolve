@@ -26,6 +26,12 @@ def main(argv: list[str] | None = None) -> int:
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--schema", action="store_true")
     group.add_argument(
+        "--question-schema",
+        action="store_true",
+        help="minimal tool for forwarding the complete question to --ask",
+    )
+
+    group.add_argument(
         "--ask", help="stored facts, e.g. 'WNS是多少？' or 'worst hold path'"
     )
     group.add_argument("--call", help="JSON object or - for stdin")
@@ -58,8 +64,9 @@ def main(argv: list[str] | None = None) -> int:
             )
         if bool(args.replay) != bool(args.receipt):
             raise ValueError("--replay and --receipt must be used together")
-        if args.schema:
-            print(json.dumps(session.tool(), ensure_ascii=False))
+        if args.schema or args.question_schema:
+            tool = session.question_tool() if args.question_schema else session.tool()
+            print(json.dumps(tool, ensure_ascii=False))
             return 0
         if args.ask is not None:
             result = session.ask(args.ask)

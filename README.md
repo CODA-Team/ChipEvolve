@@ -9,6 +9,22 @@ python -m pip install --no-index ./eda_ai_client-*.whl
 python examples/verify_example.py
 ```
 
+## 一次拿到阶段体检
+
+宿主绑定同一设计、修订和运行中的两个阶段。目标阶段需要物理数据和已存时序样本。模型可以原样转交问题，宿主也可直接调用 SDK。
+
+```bash
+chip-facts --url "$DATA_URL" --stage "place=$PLACE_ID" --stage "global_route=$ROUTE_ID" \
+  --ask '从布局到全局布线，阶段体检' --save stage-proof.json
+
+chip-facts --url "$DATA_URL" --stage "place=$PLACE_ID" --stage "global_route=$ROUTE_ID" \
+  --ask '布局到全局布线，建立裕量 < 0 ns 且 最高扇出 ≥ 50'
+```
+
+第一条对比规模、实例增删和换型，复核目标阶段已存的最差 setup 与 hold 路径，并核对最高扇出 SIGNAL 网的接收范围。第二条只返回所问的数值、逐项判断和合取结果。条件由提问者给出，判断成立不表示满足设计规范。仅在 `status=available` 时引用结论。`partial` 需补证，`needs_investigation` 提供语法示例，示例不会自动执行。
+
+向模型暴露单个工具时，运行带相同阶段参数的 `chip-facts --question-schema`，将 `question` 交给 `StageSession.ask`。只在确实需要任意字段选择时暴露完整 `--schema`。其他工程问题见 [公共契约](CONTRACT.md#stage-inspections)。
+
 ## 用实验结果直接提问
 
 服务在线时可绑定一次已完成实验的 result.json。模型和用户无需记住快照编号。

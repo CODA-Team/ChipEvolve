@@ -30,6 +30,18 @@ def _short(text: str) -> dict[str, Any] | None:
         return re.fullmatch(pattern, text, _FLAGS)
 
     if match(
+        r"(?:highest (?:signal )?fanout (?:review|with receivers)|receivers of (?:the )?highest fanout (?:signal )?net|(?:扇出最[高大]的?(?:信号网|网络|网)(?:的|及其)?(?:接收端|负载分布|负载范围)|最高扇出网复核))"
+    ):
+        return dict(task="fanout_review")
+    if m := match(
+        rf"(?:(?:review (?:the )?worst (?:stored )?({_CHECK}) (?:data )?path|worst (?:stored )?({_CHECK}) (?:data )?path review)|(?:复核|详查)最差\s*({_CHECK})\s*(?:数据)?路径|最差\s*({_CHECK})\s*(?:数据)?路径(?:详查|复核))"
+    ):
+        return dict(task="critical_review", check=_check(m[1] or m[2] or m[3] or m[4]))
+    if m := match(
+        r"(?:region counts|overlap counts|区域重叠统计|区域统计)\s*(\[[-.0-9, ]+\])\s*(?:um|µm|μm|微米)"
+    ):
+        return dict(task="region_counts", bbox_um=m[1])
+    if match(
         r"(?:哪个|哪条)(?:信号网|网|网络)(?:的)?扇出最(?:高|大)|(?:highest|largest) (?:signal )?fanout"
     ):
         return dict(task="fanout", limit="1")
@@ -101,6 +113,63 @@ def _short(text: str) -> dict[str, Any] | None:
     return None
 
 
+def _conditions(text: str) -> str:
+    names = {
+        "setup slack": "setup_slack_ns",
+        "setup裕量": "setup_slack_ns",
+        "建立裕量": "setup_slack_ns",
+        "hold slack": "hold_slack_ns",
+        "hold裕量": "hold_slack_ns",
+        "保持裕量": "hold_slack_ns",
+        "max fanout": "max_fanout",
+        "最高扇出": "max_fanout",
+        "receiving instances": "receiving_instance_count",
+        "接收实例数": "receiving_instance_count",
+        "added instances": "added_count",
+        "新增实例数": "added_count",
+        "removed instances": "removed_count",
+        "移除实例数": "removed_count",
+        "master changes": "master_changed_count",
+        "换型实例数": "master_changed_count",
+    }
+    operators = {
+        "≤": "<=",
+        "≥": ">=",
+        "至少": ">=",
+        "不低于": ">=",
+        "不超过": "<=",
+        "至多": "<=",
+        "小于": "<",
+        "低于": "<",
+        "大于": ">",
+        "超过": ">",
+        "等于": "=",
+        "at least": ">=",
+        "at most": "<=",
+        "below": "<",
+        "above": ">",
+        "less than": "<",
+        "more than": ">",
+        "equals": "=",
+    }
+    words = "|".join(map(re.escape, operators))
+    result = []
+    for clause in re.split(r"\s*且\s*|\s+and\s+", text, flags=_FLAGS):
+        m = re.fullmatch(
+            rf"(.+?)\s*(>=|<=|=|>|<|{words})\s*(-?[0-9]+(?:\.[0-9]+)?)(?:\s*(ns|纳秒))?",
+            clause,
+            _FLAGS,
+        )
+        if not m:
+            raise ValueError("expected a comparison")
+        key = names.get(m[1].lower().replace(" 裕量", "裕量"))
+        if not key or key.endswith("_ns") != bool(m[4]):
+            raise ValueError("unknown field or wrong units")
+        op = operators.get(m[2].lower(), m[2])
+        result.append(key + op + m[3])
+    return ",".join(result)
+
+
 def compile_inspection(
     question: str, stages: Mapping[str, str]
 ) -> dict[str, str] | None:
@@ -159,12 +228,26 @@ def compile_inspection(
                     endpoint=trace[4] or trace[5],
                     to=stages[end],
                 )
+            elif re.fullmatch(
+                r"(?:inventory history|instance and net counts|各阶段实例和网数量|实例和网络数量变化|各阶段规模统计)",
+                request,
+                _FLAGS,
+            ):
+                opts = dict(task="inventory_history", to=stages[end])
             elif net := re.fullmatch(
                 rf"(?:net history |网络变化\s*|网络追踪\s*){_NAME}", request, _FLAGS
             ):
                 opts = dict(task="net_history", name=net[1] or net[2], to=stages[end])
             elif via:
                 return None
+            elif review := re.fullmatch(
+                r"(?:stage review|review (?:the )?stage transition|阶段体检|阶段复核|做一次阶段体检)(?:[：:,，] *(.+))?",
+                request,
+                _FLAGS,
+            ):
+                opts = dict(task="stage_review", to=stages[end])
+                if review[1]:
+                    opts["criteria"] = _conditions(review[1])
             elif re.fullmatch(
                 r"(?:instance )?turnover|实例增删(?:和换型)?|实例变化", request, _FLAGS
             ):
@@ -181,6 +264,15 @@ def compile_inspection(
                 _FLAGS,
             ):
                 opts = dict(task="movement", to=stages[end], name=m[1] or m[2])
+            elif re.match(
+                r"(?:is |are |setup|hold|建立|保持|最高扇出|新增实例数|移除实例数|换型实例数|接收实例数|master changes|max fanout|added instances|removed instances|receiving instances)",
+                request,
+                _FLAGS,
+            ):
+                terms = re.sub(r"^(?:is |are )|吗$", "", request, flags=_FLAGS)
+                opts = dict(
+                    task="stage_review", to=stages[end], criteria=_conditions(terms)
+                )
             if opts and via:
                 opts["via"] = stages[via]
         elif single and single[1] in stages:
@@ -254,6 +346,32 @@ class StageSession(FactSession):
         self._identities = {sid: {"stage": key} for key, sid in stages.items()}
         self._identities.update({sid: {} for sid in self.supplements.values()})
 
+    def _examples(self, question: str) -> list[str]:
+        """Syntax hints only. Never guess the intended binding or execute a suggestion."""
+        cn = isinstance(question, str) and bool(re.search(r"[一-鿿]", question[:4096]))
+        labels = list(self.stages)
+        first = labels[0]
+        examples = [
+            first
+            + (" 复核最差建立路径" if cn else " review the worst stored setup path")
+        ]
+        if len(labels) > 1:
+            prefix = first + " -> " + labels[1] + " "
+            examples.append(prefix + ("阶段体检" if cn else "stage review"))
+            examples.append(
+                prefix
+                + (
+                    "建立裕量 < 0 ns 且 最高扇出 ≥ 50"
+                    if cn
+                    else "setup slack < 0 ns and max fanout >= 50"
+                )
+            )
+        else:
+            examples.append(
+                first + (" 最高扇出网复核" if cn else " highest fanout review")
+            )
+        return examples
+
     def ask(
         self,
         question: str,
@@ -264,7 +382,9 @@ class StageSession(FactSession):
         args = compile_inspection(question, {s: s for s in self.stages})
         if not args:
             return dict(
-                status="needs_investigation", reason="unrecognized request or stage"
+                status="needs_investigation",
+                reason="unrecognized request or stage",
+                examples=self._examples(question),
             )
         return self.inspect(args, schema=schema, supplement=supplement)
 
