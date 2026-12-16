@@ -2,15 +2,23 @@
 
 import json
 import math
+import operator
 import re
 from collections import Counter
+from decimal import Decimal
 
+from . import inspection_index
 from .discovery import list_objects
 from .engineering import _entity, _path_objects, net_engineering, point_extrema
 from .instance_changes import instance_changes
 from .metadata import placement_geometry
 
 TASKS = {
+    "stage_review": ({"to", "criteria"}, {"to"}),
+    "fanout_review": (set(), set()),
+    "critical_review": ({"check", "group", "corner"}, {"check"}),
+    "inventory_history": ({"via", "to"}, {"to"}),
+    "region_counts": ({"bbox_um"}, {"bbox_um"}),
     "pin_counts": ({"members"}, {"members"}),
     "receivers": ({"name", "limit"}, {"name"}),
     "largest": ({"limit"}, set()),
@@ -140,13 +148,13 @@ def _members(book, snap):
     return {"instances": result}
 
 
-def _receivers(book, snap):
+def _receivers(book, snap, selected_id=None):
     sid = snap["snapshot_id"]
     limit = int(book.query.get("limit", "3"))
     row = net_engineering(
         book.store,
         sid,
-        book.query["name"],
+        selected_id if selected_id is not None else book.query["name"],
         dict(
             limit="10",
             instance_limit=str(limit),
@@ -200,36 +208,32 @@ def _receivers(book, snap):
     )
 
 
-def _ranking(book, snap, task):
+def _ranking(book, snap, task, *, top_only=False):
     # Invalid candidates sort ahead of every valid result, including when the
     # caller asks for only one row. LEFT JOIN keeps missing placement visible.
     sid = snap["snapshot_id"]
     kind = "net" if task == "fanout" else "instance"
-    limit = int(book.query.get("limit", "3"))
+    limit = 1 if top_only else int(book.query.get("limit", "3"))
     declared = snap.get("run_summary", {}).get(kind + "_count")
-    total = book.store.count_records(
-        sid, "entities", where="json_extract(payload,'$.kind')=?", params=[kind]
-    )
     connection = book.store.connection_for(sid)
+    meta = inspection_index.catalog(connection, sid)
+    total = meta[kind + "s"] if meta else None
+    ready = total is not None
+    if not ready:
+        total = book.store.count_records(
+            sid, "entities", where="json_extract(payload,'$.kind')=?", params=[kind]
+        )
     args = {"sid": sid, "limit": limit}
     if task == "fanout":
         required = ("nets", "driver_loads", "pins")
-        query = """SELECT record_id,replace(json_extract(payload,'$.name'),char(92),'') AS name,
-             json_extract(payload,'$.attributes.fanout') AS score,
-             CASE WHEN json_type(payload,'$.attributes.signal_type')='text'
-               AND json_extract(payload,'$.attributes.signal_type')='SIGNAL'
-               AND json_type(payload,'$.attributes.fanout')='integer'
-               AND json_extract(payload,'$.attributes.fanout')>=0 THEN 1 ELSE 0 END AS valid
-             FROM records WHERE snapshot_id=:sid AND record_type='entities'
-             AND json_extract(payload,'$.kind')='net'
-             AND (coalesce(json_type(payload,'$.attributes.signal_type'),'')!='text'
-                  OR json_extract(payload,'$.attributes.signal_type') IN ('SIGNAL',''))
-             ORDER BY valid ASC,score DESC,name ASC,record_id LIMIT :limit"""
-        candidates = book.store.count_records(
-            sid,
-            "entities",
-            where="json_extract(payload,'$.kind')='net' AND json_extract(payload,'$.attributes.signal_type')='SIGNAL'",
-        )
+        if ready and limit <= 10:
+            candidates = meta["signals"]
+            page = json.loads(meta["top_nets"])[:limit]
+        else:
+            candidates = book.store.count_records(
+                sid, "entities", where=inspection_index.SIGNALS
+            )
+            page = connection.execute(inspection_index.FANOUT, args).fetchall()
         basis = "SIGNAL nets by native load-pin count descending"
     else:
         required = ("instances", "location")
@@ -255,23 +259,12 @@ def _ranking(book, snap, task):
             order = "score DESC,name DESC"
             exclude = ""
             basis = "placed bbox area descending in DBU squared"
-        typed = " AND ".join(
-            f"json_type(p.payload,'$.bbox.{k}')='integer'" for k in _COORDS
-        )
-        query = f"""WITH boxes AS (
-             SELECT o.record_id, replace(json_extract(o.payload,'$.name'),char(92),'') AS name,
-             json_extract(o.payload,'$.attributes.master') AS master,
-             json_extract(p.payload,'$.bbox.x_min') AS x1,json_extract(p.payload,'$.bbox.y_min') AS y1,
-             json_extract(p.payload,'$.bbox.x_max') AS x2,json_extract(p.payload,'$.bbox.y_max') AS y2,
-             ({typed}) AS typed
-             FROM records o LEFT JOIN records p ON p.snapshot_id=o.snapshot_id
-             AND p.record_type='physical_context' AND p.record_id=o.record_id
-             WHERE o.snapshot_id=:sid AND o.record_type='entities'
-             AND json_extract(o.payload,'$.kind')='instance' {exclude})
+        boxes = inspection_index.boxes(ready) + exclude
+        query = f"""WITH boxes AS ({boxes})
              SELECT *, {score} AS score,
              CASE WHEN typed AND x1<=x2 AND y1<=y2 THEN 1 ELSE 0 END AS valid
              FROM boxes ORDER BY valid ASC,{order},record_id LIMIT :limit"""
-    page = connection.execute(query, args).fetchall()
+        page = connection.execute(query, args).fetchall()
     _cite(
         book,
         snap,
@@ -314,6 +307,56 @@ def _ranking(book, snap, task):
     return {kind + "s": rows}
 
 
+def _region(book, snap):
+    raw = book.query["bbox_um"]
+    # Keep boundaries exact even when one edge is a fraction of a DBU.
+    if not re.fullmatch(
+        r"\[ *-?[0-9]{1,10}(?:\.[0-9]{1,12})? *(?:, *-?[0-9]{1,10}(?:\.[0-9]{1,12})? *){3}\]",
+        raw,
+    ):
+        raise ValueError("bbox_um needs four decimal micron coordinates")
+    coords = [Decimal(v) for v in raw[1:-1].split(",")]
+    if coords[0] >= coords[2] or coords[1] >= coords[3]:
+        raise ValueError("bbox_um needs positive width and height")
+    sid = snap["snapshot_id"]
+    conn = book.store.connection_for(sid)
+    summary = snap.get("run_summary", {})
+    count = summary.get("instance_count")
+    meta = inspection_index.catalog(conn, sid)
+    indexed = bool(meta and meta["instances"] is not None)
+    scale = _scale(snap)
+    edges = [
+        (math.floor if i < 2 else math.ceil)(v * scale) for i, v in enumerate(coords)
+    ]
+    if any(abs(v) >= 2**63 for v in edges):
+        raise ValueError("bbox_um exceeds integer coordinate range")
+    boxes = inspection_index.boxes(indexed)
+    row = conn.execute(
+        f"""WITH boxes AS ({boxes}),
+        classified AS (SELECT *, x1<x2 AND y1<y2 AND x1<:rx AND x2>:lx AND y1<:ry AND y2>:ly AS hit
+        FROM boxes)
+        SELECT count(*) AS n, count(CASE WHEN typed AND x1<=x2 AND y1<=y2 AND is_macro IN (0,1) THEN 1 END) AS valid,
+            count(CASE WHEN hit AND is_macro=1 THEN 1 END) AS macros,
+            count(CASE WHEN hit AND is_macro=0 THEN 1 END) AS cells
+        FROM classified""",
+        dict(sid=sid, lx=edges[0], ly=edges[1], rx=edges[2], ry=edges[3]),
+    ).fetchone()
+    _cite(
+        book,
+        snap,
+        "region",
+        ("instances", "location", "macro_classification"),
+        declared=count,
+        indexed=row["n"],
+        dbu_per_micron=scale,
+        basis="positive bbox intersection area, partial overlaps included, edge contact excluded",
+    )
+    if type(count) is not int or row["n"] != count or row["valid"] != count:
+        book.missing.append("region.complete_geometry_and_classification")
+        return {}
+    return dict(standard_cell_count=row["cells"], macro_count=row["macros"])
+
+
 def _stages(book, left, task):
     right = book.store.snapshot(book.query["to"])
     if (
@@ -336,6 +379,11 @@ def _stages(book, left, task):
             basis="exact native instance name, to minus from",
         )
     if task == "turnover":
+        connection = book.store.connection_for(left["snapshot_id"])
+        if connection is book.store.connection_for(right["snapshot_id"]):
+            result = inspection_index.turnover(connection, left, right)
+            if result is not None:
+                return result
         diff = instance_changes(
             book.store, left["snapshot_id"], right["snapshot_id"], {"limit": "1"}
         )
@@ -496,8 +544,15 @@ def _timing(book, snap, task):
             answer["endpoints"].append(item)
         return answer
     data = book.selected_points[path["path_id"]]
-    if task == "path_review":
-        return _review(book, snap, physical, path, data)
+    if task in ("path_review", "critical_review"):
+        result = _review(book, snap, physical, path, data)
+        if task == "critical_review" and result:
+            result.update(
+                domain="worst stored source_path only",
+                matching=matches["matching"],
+                check=book.query["check"],
+            )
+        return result
     peak = point_extrema(data, "source_order")["load"]
     point = peak["selected_point"]
     if (
@@ -545,19 +600,164 @@ def _timing(book, snap, task):
 def inspect(book, main, task):
     if book.query.get("check") == "both":
         raise ValueError("choose exactly one check for this task")
+    if task == "stage_review":
+        return _stage_review(book, main)
     if task == "pin_counts":
         return _members(book, main)
     if task == "receivers":
         return _receivers(book, main)
+    if task == "fanout_review":
+        ranked = _ranking(book, main, "fanout", top_only=True)
+        if book.missing or not ranked.get("nets"):
+            book.missing.append("fanout_review.no_ranked_signal")
+            return {}
+        # Carry the native ID through the join. Display spellings may collide.
+        winner = ranked["nets"][0]
+        receivers = _receivers(book, main, book.proof["ranking"]["selected_ids"][0])
+        if receivers["load_pin_count"] != winner["load_pin_count"]:
+            book.missing.append("fanout_review.load_count")
+        return dict(receivers, name=winner["name"])
+    if task == "region_counts":
+        return _region(book, main)
     if task in ("fanout", "largest", "nearest"):
         return _ranking(book, main, task)
     if task in ("movement", "turnover"):
         return _stages(book, main, task)
-    if task in ("path_history", "net_history"):
+    if task in ("path_history", "net_history", "inventory_history"):
         return _history(book, main, task)
     if task == "directed":
         return _directed(book, main)
     return _timing(book, main, task)
+
+
+_FIELDS = {
+    "setup_slack_ns": ("setup", "slack_ns"),
+    "hold_slack_ns": ("hold", "slack_ns"),
+    "added_count": ("changes", "added_count"),
+    "removed_count": ("changes", "removed_count"),
+    "master_changed_count": ("changes", "master_changed_count"),
+    "max_fanout": ("highest_signal_fanout", "load_pin_count"),
+    "receiving_instance_count": ("highest_signal_fanout", "receiving_instance_count"),
+}
+_COMPARE = {
+    "<": operator.lt,
+    "<=": operator.le,
+    ">": operator.gt,
+    ">=": operator.ge,
+    "=": operator.eq,
+}
+
+
+def _criteria(raw):
+    terms = raw.split(",")
+    if not 1 <= len(terms) <= 8 or len(set(terms)) != len(terms):
+        raise ValueError("expected 1..8 distinct review conditions")
+    result = []
+    for term in terms:
+        match = re.fullmatch(
+            r"([a-z_]+)(<=|>=|<|>|=)(-?[0-9]{1,12}(?:\.[0-9]{1,12})?)", term
+        )
+        if (
+            not match
+            or match[1] not in _FIELDS
+            or (not match[1].endswith("_ns") and not match[3].isdigit())
+        ):
+            raise ValueError("invalid field, relation or threshold")
+        result.append(match.groups())
+    return result
+
+
+def _stage_review(book, left):
+    """One scoped receipt. Compare inventory, then inspect the destination stage."""
+    criteria = _criteria(book.query["criteria"]) if "criteria" in book.query else []
+    target = book.query["to"]
+    right = book.store.snapshot(target)
+
+    def read(label, snap, task, **opts):
+        child = type(book)(book.store, dict(task=task, **opts))
+        answer = inspect(child, snap, task)
+        for key, entry in child.proof.items():
+            book.proof[label + "." + key] = entry
+        if child.missing:
+            book.missing.extend(label + "." + key for key in child.missing)
+            return None
+        return answer
+
+    inventory = read("inventory", left, "inventory_history", to=target)
+    changes = read("changes", left, "turnover", to=target)
+    summary = dict(
+        from_stage=left["stage"],
+        to_stage=right["stage"],
+        domain="stored samples at destination, no causal inference",
+    )
+    if inventory:
+        summary["stages"] = inventory["stages"]
+    if changes:
+        summary["changes"] = {
+            k: changes[k]
+            for k in ("added_count", "removed_count", "master_changed_count")
+        }
+    for check in ("setup", "hold"):
+        path = read(check, right, "critical_review", check=check)
+        if path:
+            summary[check] = {
+                k: path[k]
+                for k in (
+                    "matching",
+                    "startpoint",
+                    "endpoint",
+                    "slack_ns",
+                    "cell_increment_ns",
+                    "wire_increment_ns",
+                    "largest_increment_ns",
+                    "from_pin",
+                    "to_pin",
+                    "max_capacitance_ff",
+                    "max_slew_ns",
+                    "bbox_um",
+                )
+            }
+    winner = read("fanout", right, "fanout_review")
+    if winner:
+        summary["highest_signal_fanout"] = {
+            k: winner[k]
+            for k in (
+                "name",
+                "load_pin_count",
+                "driver_pins",
+                "receiving_instance_count",
+                "receiving_bbox_union_um",
+            )
+        }
+    if not criteria:
+        return summary
+    # A review is a whole report. A missing section is never a negative decision.
+    if book.missing:
+        return {}
+    results = []
+    for field, relation, target_value in criteria:
+        section, key = _FIELDS[field]
+        actual = summary[section][key]
+        if type(actual) not in (int, float) or not math.isfinite(actual):
+            book.missing.append("stage_review." + field)
+            return {}
+        matched = _COMPARE[relation](Decimal(str(actual)), Decimal(target_value))
+        results.append(
+            dict(
+                field=field,
+                observed=actual,
+                relation=relation,
+                threshold=target_value,
+                matched=matched,
+            )
+        )
+    return dict(
+        from_stage=left["stage"],
+        to_stage=right["stage"],
+        domain=summary["domain"],
+        checks=results,
+        all_match=all(item["matched"] for item in results),
+    )
 
 
 def _review(book, timing, physical, path, points):
@@ -679,7 +879,21 @@ def _history(book, main, task):
     rows = []
     for s in snaps:
         item = {"stage": s["stage"]}
-        if task == "path_history":
+        if task == "inventory_history":
+            section = type(book)(book.store, book.query)
+            counts = section.inventory(s)["indexed"]
+            book.proof["inventory." + s["stage"]] = section.proof["inventory"]
+            if section.missing or any(
+                s.get("coverage", {}).get(key) != "parsed"
+                for key in ("instances", "nets", "macro_classification")
+            ):
+                book.missing.append(s["stage"] + ".inventory")
+                continue
+            item.update(
+                counts,
+                standard_cell_count=counts["instance_count"] - counts["macro_count"],
+            )
+        elif task == "path_history":
             section = type(book)(book.store, book.query)
             match = section.ranked(s, book.query["check"])
             book.proof.update(
@@ -753,5 +967,11 @@ def _history(book, main, task):
             stages=rows,
             slack_change_ns=rows[-1]["slack_ns"] - rows[0]["slack_ns"],
             domain="same endpoints in stored samples, final minus first, no causal inference",
+        )
+    if task == "inventory_history":
+        return dict(
+            stages=rows,
+            instance_change=rows[-1]["instance_count"] - rows[0]["instance_count"],
+            net_change=rows[-1]["net_count"] - rows[0]["net_count"],
         )
     return dict(stages=rows, load_change=rows[-1]["load_count"] - rows[0]["load_count"])

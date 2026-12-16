@@ -73,3 +73,18 @@ metric comparisons. The default stage mode still requires one run/revision.
 Experiment mode keeps the two scopes distinct, computes observed matched-path
 arrival/required/slack deltas, and exposes registered input hashes and unknowns.
 It does not label a changed-constraint result as physical improvement.
+
+## Repeated engineering inspections
+
+New registrations prepare a narrow per-snapshot instance table and the first ten ranked SIGNAL nets in the snapshot transaction. Preparation checks declared populations and requires unambiguous instance names, known masters and integer coordinates for the instance table. Writes to source records or projected cells invalidate the corresponding catalog entry. Readers use original records for missing projections. Comparisons across databases use the original join. Existing archives require no migration.
+
+To accelerate an older **writable copy** offline, stop its writer and run
+
+```bash
+python -m openroad_app_data_foundation.prepare_inspections --db "$STORE" \
+  --snapshot "$PLACE_ID" --snapshot "$ROUTE_ID"
+```
+
+This modifies the copy and its file digest. Keep immutable archives intact. The command checks all requested IDs before opening a writer, commits once per snapshot and reports the ready counts. Repeated execution skips published entries. An incomplete population can leave a component unprepared.
+
+The read-only facts tasks `critical_review`, `fanout_review`, `region_counts` and `inventory_history` use native object IDs, exact geometry boundaries or explicitly ordered scopes. `stage_review` compares two stages of one design, revision and run. It covers exact-name turnover, inventories, destination setup and hold samples, and the highest fanout SIGNAL net. Its optional `criteria` selector compares measured quantities against caller-supplied thresholds. Missing sections suppress the aggregate decision. The same proof receipt covers the selected scopes, predicates and result. No fresh analysis is implied.

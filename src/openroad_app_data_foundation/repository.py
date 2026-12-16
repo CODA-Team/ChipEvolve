@@ -26,6 +26,7 @@ from openroad_platform_contracts import (
     validate_sha256,
 )
 
+from . import inspection_index
 from .ingest import PairedRows
 from .identity import (
     _entity_rows,
@@ -307,6 +308,7 @@ class DataStore:
                                    '$.attributes.hierarchical_name') IS NOT NULL;
             """
         )
+        self.connection.executescript(inspection_index.SCHEMA)
         self.connection.commit()
         self._attach_archives()
 
@@ -471,6 +473,7 @@ class DataStore:
                 # marked imported and fragment_sources empty - and the next run
                 # skipped it silently because imported() was already true.
                 self._write_fragment_rows(snapshot_id, pack)
+                inspection_index.prepare(self.connection, snapshot)
         except sqlite3.IntegrityError as exc:
             # Since the snapshot, its records and its artifact identity share one
             # transaction, an integrity error can come from any of them; naming the

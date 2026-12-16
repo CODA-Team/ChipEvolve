@@ -11,7 +11,7 @@ import json
 import math
 import re
 
-from . import inspections
+from . import inspection_index, inspections
 from .engineering import (
     instance_engineering,
     net_engineering,
@@ -367,16 +367,30 @@ class _Book:
 
     def inventory(self, snapshot):
         sid, summary = snapshot["snapshot_id"], snapshot.get("run_summary", {})
-        stats = object_statistics(
-            self.store, sid, {"kind": "instance", "group_by": "is_macro", "limit": "3"}
-        )
-        groups = {g["value"]: g["count"] for g in stats["groups"]}
-        counts = {
-            "instance_count": stats["object_count"],
-            "net_count": self.store.count_records(
-                sid, "entities", where="json_extract(payload,'$.kind')='net'"
-            ),
-        }
+        conn = self.store.connection_for(sid)
+        meta = inspection_index.catalog(conn, sid)
+        if meta and meta["instances"] is not None and meta["nets"] is not None:
+            grouped = conn.execute(
+                "SELECT is_macro,count(*) FROM main.inspection_cells_v1 WHERE snapshot_id=? GROUP BY is_macro",
+                (sid,),
+            )
+            groups = dict(grouped.fetchall())
+            counts = dict(instance_count=meta["instances"], net_count=meta["nets"])
+            truncated = False
+        else:
+            stats = object_statistics(
+                self.store,
+                sid,
+                {"kind": "instance", "group_by": "is_macro", "limit": "3"},
+            )
+            groups = {g["value"]: g["count"] for g in stats["groups"]}
+            counts = {
+                "instance_count": stats["object_count"],
+                "net_count": self.store.count_records(
+                    sid, "entities", where="json_extract(payload,'$.kind')='net'"
+                ),
+            }
+            truncated = stats["truncated"]
         for key, val in counts.items():
             coverage = snapshot.get("coverage", {}).get(key.split("_")[0] + "s")
             if (
@@ -387,7 +401,7 @@ class _Book:
                 self.missing.append("inventory." + key + ".native_coverage")
         if (
             set(groups) - {0, 1}
-            or stats["truncated"]
+            or truncated
             or snapshot.get("coverage", {}).get("macro_classification")
             not in (None, "parsed")
         ):
