@@ -1,7 +1,7 @@
-agentic-eda-query-agent==0.3.0.dev8
+agentic-eda-query-agent==0.3.0.dev9
 annotated-types==0.8.0
 click==8.5.1
-eda-ai-client==0.2.3.dev10
+eda-ai-client==0.2.3.dev11
 eda-toolkits==0.1.1.dev3
 grimp==3.20
 import-linter==2.15

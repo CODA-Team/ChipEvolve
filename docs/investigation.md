@@ -85,3 +85,7 @@ checks; this iteration connects only one real Codex ECO receiver.
 The investigation workflow and model adapters are implemented, but their
 diagnosis accuracy and advantage over strong reusable scripts are experimental.
 Consult the frozen comparison results before treating this build as validated.
+
+## Stored connectivity
+
+Version 0.3.0.dev9 uses the installed Data Interface 0.2.3.dev11 or later. A read such as `place -> global_route shared links "A" and "B"` or `全局布线 复核宏连接 "M"` needs physical facts for every named stage, including an intermediate one. The planner keeps the stated stage order, and the evidence reader verifies scope identity. Shared connections alone cannot establish a timing path. Additional actions or a request for causal explanation remain investigation work. The contract test covers timing-only scopes, extra clauses and three-stage ordering.

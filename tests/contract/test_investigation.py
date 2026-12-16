@@ -1718,3 +1718,31 @@ def test_trace_requires_timing_and_physical_for_every_stage() -> None:
         incomplete = stages[1].model_copy(update={"fact_domains": domains})
         assert planner.plan(text, [stages[0], incomplete]) is None
     assert planner.plan(text + " 并重新运行", stages) is None
+
+
+def test_connection_reads_require_physical_evidence_including_middle_stage() -> None:
+    from query_agent.adapters.investigation.questions import StoredQuestions
+
+    stages = [
+        scope().model_copy(
+            update={
+                "stage": name,
+                "snapshot_id": "snap-" + name,
+                "fact_domains": ("physical",),
+            }
+        )
+        for name in ("place", "cts", "global_route")
+    ]
+    planner = StoredQuestions()
+    text = 'place -> cts -> global_route shared links "top/A[1]" and "top/B"'
+    op = planner.plan(text, stages[::-1])
+    assert op and op.path == "/snapshots/snap-place/facts"
+    args = {a.name: a.value for a in op.arguments}
+    assert args["task"] == "shared_links" and args["to"] == "snap-global_route"
+    assert args["via"] == "snap-cts" and args["name"] == "top/A[1]"
+    for i in range(3):
+        wrong = stages.copy()
+        wrong[i] = stages[i].model_copy(update={"fact_domains": ("timing",)})
+        assert planner.plan(text, wrong) is None
+    for tail in (" and explain why", " 并重新运行", " excluding clock buffers"):
+        assert planner.plan(text + tail, stages) is None
