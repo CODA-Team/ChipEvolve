@@ -9,11 +9,13 @@ from typing import Any
 
 from .sta_inputs import native_command, timing_commands, directed_options
 from .opendb_adapter import _tcl
+from .timing_batch import batch_commands
 
 
 REPORTS = {
     "native": ("native.rpt", None),
     "timing": ("timing.json", "report_checks -path_delay max -format json -digits 6"),
+    "timing_pairs": ("timing_pairs.json", None),
     "area": ("area.rpt", "report_design_area"),
     "power": ("power.json", "report_power -format json"),
 }
@@ -34,7 +36,8 @@ def prepare(inputs: dict[str, Any], workspace: Path) -> dict[str, Any]:
             raise ValueError('native query script must be nonempty and at most 64 KiB')
     report_path = output_dir / report_name_on_disk
     script = workspace / "openroad_report.tcl"
-    script.write_text(_script(inputs, odb_path, report_path, command), encoding="utf-8")
+    target = report_path.relative_to(workspace) if report_name == "timing_pairs" else report_path
+    script.write_text(_script(inputs, odb_path, target, command), encoding="utf-8")
     return {
         "report": report_name,
         "report_path": report_path.relative_to(workspace).as_posix(),
@@ -219,6 +222,9 @@ def _script(inputs: dict[str, Any], odb_path: str, report_path: Path,
         f"read_db {_tcl(odb_path)}",
     ]
     lines.extend(timing_commands(inputs, _tcl))
+    if inputs.get("report") == "timing_pairs":
+        lines.extend(batch_commands(inputs.get("pairs"), report_path.as_posix()))
+        return "\n".join(lines) + "\n"
     if inputs.get("report") == "timing":
         extra_lines, extra_options = directed_options(inputs, _tcl)
         lines.extend(extra_lines)

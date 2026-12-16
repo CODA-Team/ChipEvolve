@@ -50,3 +50,20 @@ OpenDB coverage fails the combined extraction. Standalone `opensta` reports
 carry no inferred physical coverage. Re-export old combined snapshots to
 obtain the missing evidence. Archive tests exercise actual normalization for
 populated, empty and unsupported reports and reject stale and invalid inputs.
+
+## Directed timing batches
+
+Version 0.1.1.dev4 adds `timing_pairs_task(snapshot, targets, request_id)`
+in `eda_toolkits.jobs`. The named `timing_pairs` report loads the original
+database and analysis inputs in recorded library order. Each of up to 256
+pairs gets its own max or min check with exact start and end filters,
+20 paths per group and one per endpoint. Names are data. No caller Tcl
+is needed. Use the installed adapter on the worker as well as the client.
+
+The raw report is a JSON array of [index, native JSON] entries. Null means
+a lookup failed. The extractor log and generated script are separate
+artifacts. The public `eda_toolkits.openroad.timing_batch.parse_batch`
+checks order, group, path type, endpoints, clocks, edges and source path.
+It accepts constrained checks and output delays. It returns ps readings
+or a reason for each unresolved pair. A malformed report fails validation.
+The caller must independently bind the original corner and analysis.

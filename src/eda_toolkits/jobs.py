@@ -60,3 +60,16 @@ def native_task(snapshot: dict[str, Any], original: dict[str, Any], staged: list
             'resources': {'cpu_cores': 2, 'memory_bytes': 6 * 1024**3, 'processes': 128},
             'timeout_seconds': 180, 'max_attempts': 1, 'expected_artifacts': ['analysis_report']}
     return task
+
+
+def timing_pairs_task(snapshot, targets, request_id):
+    """Use only the original inputs and the library order recorded by STA."""
+    inputs, staged = snapshot_inputs(snapshot)
+    inputs["liberty_paths"] = list(snapshot["run_summary"]["timing_context"]["libraries"])
+    task = native_task(snapshot, inputs, staged, "")
+    task["task_id"] = "timing-pairs-v1-" + request_id
+    del task["inputs"]["script"]
+    task["inputs"].update(report="timing_pairs", pairs=[
+        {k: row[k] for k in ("startpoint", "endpoint", "path_type")} for row in targets
+    ])
+    return task
