@@ -9,6 +9,30 @@ python -m pip install --no-index ./eda_ai_client-*.whl
 python examples/verify_example.py
 ```
 
+## 只有运行名时，直接问阶段和对象
+
+```bash
+chip-facts --url "$DATA_URL" --run "$RUN" \
+  --ask '从布局到全局布线，复核网络连接 "N"' --fields load_count,drivers,load_change
+```
+
+把 N 换成实际网络名。也可以问 `全局布线 复核宏连接 "M"`、`布局 实例连接 "U"`、`从布局到全局布线，复核共网 "A" 与 "B"`。默认返回一个有界的报告和收据。省略 `--fields` 可以查看可用值。用 `--save proof.json` 将完整证据保存在宿主。收据另存，证明包中可能有私有路径。
+
+```python
+from eda_ai_client import EdaAiClient, StageSession
+
+def read(url, run, name):
+    client = EdaAiClient(data_url=url)
+    stages = ["place", "global_route"]
+    session = StageSession.from_run(client, run, stages)
+    result = session.links(stages, kind="net", name=name, fields="load_change")
+    if result["status"] != "available":
+        return result
+    return session.select_links(result["receipt"], fields="instance_count,macro_count")
+```
+
+同一收据的追问只在本地取字段。服务必须已有唯一匹配的流程快照。出现歧义时请明确绑定快照。未识别的附加要求仍需调查。详见[连接报告契约](CONTRACT.md#connectivity-reports)。
+
 ## 先试一条原话
 
 宿主一次绑定阶段。已知当前阶段后，用户可以省略阶段名。只有问实例变化时才需要基准。模型无需选择表、调用顺序或证据字段。

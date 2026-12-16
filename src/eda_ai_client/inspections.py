@@ -16,6 +16,13 @@ _COUNT = r"(?:10|[1-9])"
 _CHECK = r"(?:setup|hold|建立|保持)"
 _STAGE = r"[a-zA-Z][a-zA-Z0-9_]*"
 _NAME = rf'(?:"([^"\n]+)"|({_IDENT}))'
+_LABELS = {
+    "全局布线": "global_route",
+    "详细布线": "detailed_route",
+    "布局": "place",
+    "布图规划": "floorplan",
+}
+_KINDS = {"实例": "instance", "宏": "macro", "网络": "net"}
 _FLAGS = re.I | re.ASCII
 _PROMPT = (
     r"(?:please |show (?:me )?|list |give (?:me )?|请|查询|列出|帮我查|查一下|看看)?"
@@ -24,6 +31,81 @@ _PROMPT = (
 
 def _check(value: str) -> str:
     return {"建立": "setup", "保持": "hold"}.get(value, value.lower())
+
+
+def _trailing_link_scope(text: str, stages: Mapping[str, str]) -> dict[str, str] | None:
+    """Only consume complete two-stage requests. Names may themselves contain stage words."""
+    label = rf"(?:{_STAGE}|{'|'.join(_LABELS)})"
+    suffix = rf"\s+from ({_STAGE}) to ({_STAGE})\.?"
+    kind = r"(instance|macro|net)"
+    subject = rf"(?:the )?(?:connections|connectivity) of {kind} {_NAME}"
+    opening = (
+        r"(?:(?:can you |could you )?(?:review|show|compare|check)|what (?:are|is)) "
+    )
+    m = re.fullmatch(opening + subject + suffix, text, _FLAGS)
+    if not m:
+        m = re.fullmatch(
+            opening + rf"{kind} {_NAME} (?:connections|connectivity)" + suffix,
+            text,
+            _FLAGS,
+        )
+    if not m:
+        m = re.fullmatch(
+            rf"(实例|宏|网络)\s*{_NAME}\s*从({label})到({label})的?连接(?:情况)?(?:怎么样|如何)?",
+            text,
+            _FLAGS,
+        )
+    if m:
+        task = _KINDS.get(m[1], m[1].lower()) + "_links"
+        args = dict(task=task, name=m[2] or m[3])
+        a, b = m[4], m[5]
+    else:
+        m = re.fullmatch(
+            opening
+            + rf"(?:the )?shared (?:connections|links) (?:of|between) {_NAME} and {_NAME}"
+            + suffix,
+            text,
+            _FLAGS,
+        )
+        if not m:
+            m = re.fullmatch(
+                rf"{_NAME}\s*[和与]\s*{_NAME}\s*从({label})到({label})的?共网(?:情况)?(?:怎么样|如何)?",
+                text,
+                _FLAGS,
+            )
+        if not m:
+            return None
+        args = dict(task="shared_links", name=m[1] or m[2], with_instance=m[3] or m[4])
+        a, b = m[5], m[6]
+    start, end = (_LABELS.get(s, s) for s in (a, b))
+    if start not in stages or end not in stages or stages[start] == stages[end]:
+        return None
+    try:
+        return dict(
+            snapshot=stages[start],
+            **selectors(args.pop("task"), dict(args, to=stages[end])),
+        )
+    except ValueError:
+        return None
+
+
+def _link_request(text: str) -> dict[str, str] | None:
+    m = re.fullmatch(
+        rf"(?:(?:review )?(instance|macro|net) (?:links|connections) (?:of )?|(?:复核|查看)?(实例|宏|网络)连接\s*){_NAME}",
+        text,
+        _FLAGS,
+    )
+    if m:
+        kind = m[1].lower() if m[1] else _KINDS[m[2]]
+        return dict(task=kind + "_links", name=m[3] or m[4])
+    m = re.fullmatch(
+        rf"(?:(?:review )?shared links (?:between )?|(?:复核|查看)?共网\s*){_NAME}(?: and |\s*[和与]\s*){_NAME}",
+        text,
+        _FLAGS,
+    )
+    if m:
+        return dict(task="shared_links", name=m[1] or m[2], with_instance=m[3] or m[4])
+    return None
 
 
 def _trace_request(text: str) -> dict[str, str] | None:
@@ -219,12 +301,9 @@ def compile_inspection(
 def _inspection(question: str, stages: Mapping[str, str]) -> dict[str, str] | None:
     text = re.sub("^" + _PROMPT, "", question.strip().rstrip("?？。"), flags=_FLAGS)
     # Human stage names only expand to explicitly bound canonical keys.
-    labels = {
-        "全局布线": "global_route",
-        "详细布线": "detailed_route",
-        "布局": "place",
-        "布图规划": "floorplan",
-    }
+    if request := _trailing_link_scope(text, stages):
+        return request
+    labels = _LABELS
     for label, key in labels.items():
         if key in stages:
             text = re.sub(
@@ -253,7 +332,9 @@ def _inspection(question: str, stages: Mapping[str, str]) -> dict[str, str] | No
                 start, end, request = pair.groups()
             if start not in stages or end not in stages or stages[start] == stages[end]:
                 return None
-            if path_trace := _trace_request(request):
+            if links := _link_request(request):
+                opts = dict(links, to=stages[end])
+            elif path_trace := _trace_request(request):
                 opts = dict(path_trace, to=stages[end])
             elif trace := re.fullmatch(
                 rf"({_CHECK})\s*(?:path history|路径变化|路径追踪)\s*(?:from |从)?{_NAME}\s*(?: to |->|→|到)\s*{_NAME}",
@@ -316,7 +397,11 @@ def _inspection(question: str, stages: Mapping[str, str]) -> dict[str, str] | No
                 opts["via"] = stages[via]
         elif single and single[1] in stages:
             start = single[1]
-            opts = _trace_request(single[2]) or _short(single[2])
+            opts = (
+                _link_request(single[2])
+                or _trace_request(single[2])
+                or _short(single[2])
+            )
         else:
             return None
         if not opts:
@@ -476,6 +561,122 @@ class StageSession(FactSession):
         super().__init__(client, {**stages, **self.supplements}, capacity=capacity)
         self._identities = {sid: {"stage": key} for key, sid in stages.items()}
         self._identities.update({sid: {} for sid in self.supplements.values()})
+
+    @classmethod
+    def from_run(
+        cls,
+        client: EdaAiClient,
+        run_id: str,
+        stages: list[str],
+        *,
+        current: str | None = None,
+        baseline: str | None = None,
+        design_id: str | None = None,
+        revision_id: str | None = None,
+        capacity: int = 32,
+    ) -> StageSession:
+        """Pin one unambiguous original flow snapshot per named stage."""
+        from .client import EdaAiError
+
+        expected = {"run_id": run_id}
+        for key, value in (("design_id", design_id), ("revision_id", revision_id)):
+            if value is not None:
+                expected[key] = value
+        if (
+            not isinstance(stages, list)
+            or not stages
+            or any(
+                not isinstance(s, str) or not re.fullmatch(_STAGE, s) for s in stages
+            )
+            or len(set(stages)) != len(stages)
+            or any(not isinstance(v, str) or not v.strip() for v in expected.values())
+        ):
+            raise ValueError("expected a run and distinct stage names")
+        snapshots = {}
+        identity = {}
+        keys = ("design_id", "revision_id", "run_id", "stage", "snapshot_id")
+        for stage in stages:
+            reply = client.resolve_scope(**expected, stage=stage, origin="flow")
+            try:
+                scope = reply["scope"]
+                if (
+                    reply["contract_version"] != "0.2"
+                    or reply["tool"] != "resolve_scope"
+                    or reply["status"] != "available"
+                    or reply["missing"] != []
+                    or not isinstance(scope, dict)
+                    or scope != reply["data"]["snapshot"]
+                    or reply["data"]["candidates"] != [scope]
+                    or any(
+                        not isinstance(scope[k], str) or not scope[k].strip()
+                        for k in keys
+                    )
+                    or scope["stage"] != stage
+                    or any(scope[k] != v for k, v in expected.items())
+                    or scope["snapshot_id"] in identity
+                ):
+                    raise ValueError
+            except (KeyError, TypeError, ValueError) as exc:
+                raise EdaAiError(
+                    f"expected a unique matching flow snapshot for {stage}"
+                ) from exc
+            expected.update(
+                design_id=scope["design_id"], revision_id=scope["revision_id"]
+            )
+            snapshots[stage] = sid = scope["snapshot_id"]
+            identity[sid] = {k: scope[k] for k in keys}
+        session = cls(
+            client, snapshots, current=current, baseline=baseline, capacity=capacity
+        )
+        session._identities = identity
+        return session
+
+    def links(
+        self,
+        stages: list[str],
+        *,
+        kind: str,
+        name: str,
+        with_instance: str | None = None,
+        limit: int = 3,
+        fields: str | None = None,
+        schema: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """One stored connectivity review in caller-specified stage order."""
+        from .link_view import project_links
+
+        if (
+            not isinstance(stages, list)
+            or not 1 <= len(stages) <= 3
+            or any(not isinstance(s, str) or s not in self.stages for s in stages)
+            or len(set(stages)) != len(stages)
+            or kind not in ("instance", "macro", "net", "shared")
+            or (fields is not None and schema is not None)
+        ):
+            raise ValueError(
+                "select one connectivity kind and one to three distinct bound stages"
+            )
+        keys = ("snapshot", "via", "to") if len(stages) == 3 else ("snapshot", "to")
+        args = dict(zip(keys, stages))
+        if with_instance is not None:
+            args["with_instance"] = with_instance
+        result = self.call(dict(args, task=kind + "_links", name=name, limit=limit))
+        return project_links(result, int(limit), fields=fields, schema=schema)
+
+    def select_links(
+        self,
+        receipt: str,
+        *,
+        fields: str | None = None,
+        schema: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Use retained proof for a follow-up without a service or model call."""
+        from .link_view import project_links
+
+        packet = self.proof(receipt)
+        result = self.replay(packet, receipt=receipt)
+        limit = int(packet["data"]["selectors"].get("limit", "3"))
+        return project_links(result, limit, fields=fields, schema=schema)
 
     def _examples(self, question: str) -> list[str]:
         """Syntax hints only. Never guess the intended binding or execute a suggestion."""
@@ -667,7 +868,9 @@ class StageSession(FactSession):
         )
         if plan:
             return plan
-        args = compile_report(question, {s: s for s in self.stages}, schema)
+        args = compile_report(
+            question, {s: s for s in self.stages}, schema, current=self.current
+        )
         if not args:
             return dict(
                 status="needs_investigation", reason="unrecognized report contract"
@@ -717,6 +920,10 @@ class StageSession(FactSession):
         result = self.call(args)
         if result["status"] != "available":
             return result
+        if task.endswith("_links") and schema is not None:
+            from .link_view import project_links
+
+            return project_links(result, int(args.get("limit", 3)), schema=schema)
         fields = dict(result["answer"])
         if task == "pair":
             if fields["examples_truncated"]:

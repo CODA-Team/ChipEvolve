@@ -130,8 +130,127 @@ def _single(
     return dict(snapshot=stage, **selectors(opts.pop("task"), opts))
 
 
+def _connection(text, stages, fields, current):
+    """Bind explicit slots for host-certified connectivity contracts only."""
+    ident = rf'(?:{_IDENT}|"[^"\n]+")'
+    cell = re.match(
+        rf"^for (instance|macro|(?:shared )?net) ({ident})(?=,| at )", text, _FLAGS
+    )
+    pair = re.match(rf"^for ({ident}) and ({ident}),", text, _FLAGS)
+    if not (cell or pair):
+        return None
+    if pair:
+        task = "shared_links"
+        opts = dict(name=pair[1].strip('"'), with_instance=pair[2].strip('"'))
+        if not fields.intersection(
+            {"first_three_shared_nets", "first_shared_nets", "shared_net_count"}
+        ):
+            return None
+    else:
+        task = cell[1].lower().split()[-1] + "_links"
+        opts = dict(name=cell[2].strip('"'))
+        if not fields.intersection(
+            {
+                "orientation",
+                "signal_pin_count",
+                "pins",
+                "nets",
+                "load_count",
+                "drivers",
+                "macro_count",
+                "load_change",
+            }
+        ):
+            return None
+    body = text[(pair or cell).end() :]
+
+    def has(pattern):
+        return bool(re.search(pattern, body, _FLAGS))
+
+    if (
+        has(
+            r"\b(?:or|where|except|not including|either|region|most|fewest|largest|sort by|run|update|second|bottom|constraint|fix|omit|total length|less than|more than|greater than|at least|at most)\b|[<>]"
+        )
+        or has(rf"\b(?:for|and) (?:instance|macro|net) ({ident})(?=,| at )")
+        or has(
+            r"\b(?:across|between (?!macros\b|instances\b)|from|during|before|after|previous|current|latest|stage|snapshot)\b"
+        )
+        or has(r"\b(?:name|names|pin|pins) descending|load count ascending")
+        or (task != "net_links" and has(r"\blast\b"))
+        or has(
+            r"\b(?:alter|patch|edit|modify|recompute|recalculate|repeat|additional|apply|change settings|save|generate|rebuild)\b"
+        )
+    ):
+        raise ValueError
+    if "pins" in fields and not has(r"\binput signal\b"):
+        raise ValueError
+    if "nets" in fields and not (
+        has(r"\boutput signal\b")
+        and has("load count descending")
+        and has("name ascending")
+    ):
+        raise ValueError
+    if task == "shared_links" and not (
+        has("shared")
+        and has("signal")
+        and ("distance_um" not in fields or has("manhattan"))
+    ):
+        raise ValueError
+    if task == "net_links" and not has(r"\b(?:load|receiving|drivers?)\b"):
+        raise ValueError
+    limit = re.findall(rf"\b(?:top|first(?:/last)?|last) ({_N})\b", body, _FLAGS)
+    if len(limit) > 1:
+        raise ValueError
+    if limit:
+        word = limit[0].lower()
+        opts["limit"] = _DIGITS.get(word, word)
+    elif fields.intersection(
+        {"pins", "nets", "first_macros", "last_macros", "first_shared_nets"}
+    ):
+        raise ValueError
+    if (
+        any(k.startswith(("first_three_", "last_three_")) for k in fields)
+        and opts.get("limit") != "3"
+    ):
+        raise ValueError
+    if "load_change" in fields:
+        start, end = _one(rf"\bin ({_STAGE}) and ({_STAGE})(?=[,;. ]|$)", body)
+        if (
+            task != "net_links"
+            or start == end
+            or stages[start] == stages[end]
+            or fields - {"load_change", start, end}
+            or has(r"\bat\b")
+            or len(re.findall(r"\bin\b(?! (?:each|both) states?\b)", body, _FLAGS)) != 1
+        ):
+            raise ValueError
+        opts["to"] = stages[end]
+    else:
+        if has(r"\bin\b|\bstates?\b"):
+            raise ValueError
+        if has(r"\bat\b"):
+            start = _one(rf"\bat ({_STAGE})(?=[,;.]|$)", body)[0]
+        else:
+            start = current
+        if start not in stages or any(
+            s != start
+            and re.search(
+                rf"\b{re.escape(s)}\b",
+                re.sub(r"\binput signal\b", "", body, flags=_FLAGS),
+                _FLAGS,
+            )
+            for s in stages
+        ):
+            raise ValueError
+    return dict(snapshot=stages[start], **selectors(task, opts))
+
+
 def compile_report(
-    question: str, stages: Mapping[str, str], schema: Mapping[str, Any]
+    question: str,
+    stages: Mapping[str, str],
+    schema: Mapping[str, Any],
+    *,
+    current: str | None = None,
 ) -> dict[str, str] | None:
     """Propose one canonical report for a structured host. Unknowns fall back."""
     if not isinstance(question, str) or not question or len(question) > 4096:
@@ -145,6 +264,13 @@ def compile_report(
         # An owner aggregation never counts ports. Permit this clarification
         # only for a request about receiving instances.
         modifiers = question
+        if fields.intersection({"distinct_signal_net_count", "nets"}):
+            modifiers = re.sub(
+                r"\bdistinct nets on (?:its output signal|those) pins\b",
+                "",
+                modifiers,
+                flags=_FLAGS,
+            )
         if "receiving_instance_count" in fields:
             modifiers = re.sub(
                 r"\bexclud(?:e|ing) (?:top(?:[ -]level)? )?ports?\b",
@@ -164,6 +290,8 @@ def compile_report(
             _FLAGS,
         ):
             return None
+        if connection := _connection(question, stages, fields, current):
+            return connection
         # Explicit syntax prevents a pin named INPUT or a path containing a
         # stage name from accidentally selecting a different snapshot.
         pair = re.search(

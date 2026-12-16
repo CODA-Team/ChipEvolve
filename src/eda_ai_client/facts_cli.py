@@ -9,15 +9,19 @@ from pathlib import Path
 
 from .client import DEFAULT_DATA_URL, EdaAiClient, EdaAiError
 from .facts import FactSession
-from .inspections import StageSession
+from .inspections import StageSession, compile_inspection
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="chip-facts")
     parser.add_argument("--url", default=DEFAULT_DATA_URL)
-    source = parser.add_mutually_exclusive_group(required=True)
+    parser.add_argument(
+        "--run",
+        help="pin original flow snapshots using the stages named in --ask, or supply --stage NAME",
+    )
+    source = parser.add_mutually_exclusive_group()
     source.add_argument("--bind", action="append", metavar="ALIAS=SNAPSHOT_ID")
-    source.add_argument("--stage", action="append", metavar="STAGE=SNAPSHOT_ID")
+    source.add_argument("--stage", action="append", metavar="STAGE[=SNAPSHOT_ID]")
     source.add_argument("--result", type=Path, help="experiment result.json")
     parser.add_argument("--current", help="bound stage for unqualified measurements")
     parser.add_argument("--baseline", help="bound reference for changes at --current")
@@ -50,12 +54,70 @@ def main(argv: list[str] | None = None) -> int:
         "--replay", type=Path, help="offline proof JSON, requires --receipt"
     )
     parser.add_argument("--receipt", help="trusted SHA-256 of the saved fact packet")
+    view = parser.add_mutually_exclusive_group()
+    view.add_argument("--fields", help="connectivity fields, e.g. load_count,drivers")
+    view.add_argument(
+        "--answer-schema",
+        type=Path,
+        help="typed inner answer object for stage --ask or connectivity --replay",
+    )
+    parser.add_argument(
+        "--answer-only",
+        action="store_true",
+        help="return just the answer wrapper on success",
+    )
     args = parser.parse_args(argv)
     try:
         client = EdaAiClient(data_url=args.url)
         if (args.current is not None or args.baseline is not None) and not args.stage:
             raise ValueError("--current and --baseline require --stage")
-        if args.result:
+        if bool(args.replay) != bool(args.receipt):
+            raise ValueError("--replay and --receipt must be used together")
+        if args.candidate and not args.result:
+            raise ValueError("--candidate requires --result")
+        if args.kind is not None and args.mentions is None:
+            raise ValueError("--kind requires --mentions")
+        schema = None
+        if args.answer_schema or args.fields is not None:
+            if not (
+                (args.ask is not None or args.replay)
+                and (args.stage or args.run is not None)
+            ):
+                raise ValueError(
+                    "select fields on a stage question or saved stage report"
+                )
+            if args.answer_schema:
+                schema = json.loads(args.answer_schema.read_text(encoding="utf-8"))
+                if not isinstance(schema, dict):
+                    raise ValueError("expected inner answer schema object")
+        if args.run is not None:
+            if (
+                args.bind
+                or args.result
+                or args.schema
+                or args.question_schema
+                or args.replay
+            ):
+                raise ValueError("--run requires an online stage read")
+            stages = args.stage
+            if not stages:
+                labels = (
+                    "input",
+                    "floorplan",
+                    "place",
+                    "cts",
+                    "global_route",
+                    "detailed_route",
+                    "finish",
+                )
+                plan = compile_inspection(args.ask, {k: k for k in labels})
+                if not plan:
+                    raise ValueError("name the stage in --ask or supply --stage NAME")
+                stages = [plan[k] for k in ("snapshot", "via", "to") if k in plan]
+            session = StageSession.from_run(
+                client, args.run, stages, current=args.current, baseline=args.baseline
+            )
+        elif args.result:
             candidate = None
             if args.candidate:
                 candidate = json.loads(args.candidate.read_text(encoding="utf-8"))
@@ -65,8 +127,8 @@ def main(argv: list[str] | None = None) -> int:
                 client, json.loads(args.result.read_text(encoding="utf-8")), candidate
             )
         else:
-            if args.candidate:
-                raise ValueError("--candidate requires --result")
+            if not (args.stage or args.bind):
+                raise ValueError("supply --run, --stage, --bind or --result")
             bindings = dict(b.split("=", 1) for b in (args.stage or args.bind))
             if len(bindings) != len(args.stage or args.bind):
                 raise ValueError("duplicate snapshot alias")
@@ -77,14 +139,10 @@ def main(argv: list[str] | None = None) -> int:
                 if args.stage
                 else FactSession(client, bindings)
             )
-        if bool(args.replay) != bool(args.receipt):
-            raise ValueError("--replay and --receipt must be used together")
         if args.schema or args.question_schema:
             tool = session.question_tool() if args.question_schema else session.tool()
             print(json.dumps(tool, ensure_ascii=False))
             return 0
-        if args.kind is not None and args.mentions is None:
-            raise ValueError("--kind requires --mentions")
         if args.mentions is not None:
             if not isinstance(session, StageSession) or not args.current or args.save:
                 raise ValueError(
@@ -92,7 +150,11 @@ def main(argv: list[str] | None = None) -> int:
                 )
             result = session.mentions(args.mentions, kind=args.kind or "instance")
         elif args.ask is not None:
-            result = session.ask(args.ask)
+            result = (
+                session.ask(args.ask, schema=schema)
+                if schema is not None
+                else session.ask(args.ask)
+            )
         elif args.replay:
             packet = json.loads(args.replay.read_text(encoding="utf-8"))
             result = session.replay(packet, receipt=args.receipt)
@@ -101,10 +163,21 @@ def main(argv: list[str] | None = None) -> int:
             if not isinstance(request, dict):
                 raise ValueError("expected a JSON object")
             result = session.call(request)
+        if (args.fields is not None or (args.replay and schema is not None)) and result[
+            "status"
+        ] == "available":
+            result = session.select_links(
+                result["receipt"], fields=args.fields, schema=schema
+            )
         if args.save and "receipt" in result:
             with args.save.open("x", encoding="utf-8") as file:
                 json.dump(session.proof(result["receipt"]), file, ensure_ascii=False)
-        print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+        output = (
+            {"answer": result["answer"]}
+            if args.answer_only and result["status"] == "available"
+            else result
+        )
+        print(json.dumps(output, ensure_ascii=False, separators=(",", ":")))
         return 0 if result["status"] == "available" else 2
     except (ValueError, EdaAiError, OSError) as exc:
         print(json.dumps({"error": str(exc)}), file=sys.stderr)

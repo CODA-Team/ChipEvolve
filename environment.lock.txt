@@ -1,4 +1,4 @@
-eda-ai-client==0.2.3.dev10
+eda-ai-client==0.2.3.dev11
 iniconfig==2.3.1
 packaging==26.3
 pip==23.2.1

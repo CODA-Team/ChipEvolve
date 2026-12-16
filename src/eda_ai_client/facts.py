@@ -39,6 +39,13 @@ TASKS = {
     "critical_review": ({"check", "group", "corner"}, {"check"}),
     "inventory_history": ({"via", "to"}, {"to"}),
     "region_counts": ({"bbox_um"}, {"bbox_um"}),
+    "instance_links": ({"name", "limit", "via", "to"}, {"name"}),
+    "macro_links": ({"name", "limit", "via", "to"}, {"name"}),
+    "net_links": ({"name", "limit", "via", "to"}, {"name"}),
+    "shared_links": (
+        {"name", "with_instance", "limit", "via", "to"},
+        {"name", "with_instance"},
+    ),
     "pin_counts": ({"members"}, {"members"}),
     "receivers": ({"name", "limit"}, {"name"}),
     "largest": ({"limit"}, set()),
@@ -121,6 +128,8 @@ def selectors(task: str, options: Mapping[str, Any]) -> dict[str, str]:
         raise ValueError(
             f"{task} requires {sorted(required)} and accepts {sorted(allowed)}"
         )
+    if task.endswith("_links") and "via" in options and "to" not in options:
+        raise ValueError("an intermediate stage requires a destination")
     if task == "path_trace":
         if (
             "via" in options
@@ -215,6 +224,40 @@ def selectors(task: str, options: Mapping[str, Any]) -> dict[str, str]:
     return query
 
 
+def _verified_links(data, snapshot, query):
+    if not query["task"].endswith("_links"):
+        return True
+    answer = data["answer"]
+    if data["missing_fields"]:
+        return not answer
+    ids = [snapshot] + [query[k] for k in ("via", "to") if k in query]
+    rows = answer["stages"] if len(ids) > 1 else [answer]
+    if not isinstance(rows, list) or len(rows) != len(ids) or len(set(ids)) != len(ids):
+        return False
+    labels = set()
+    for sid, row in zip(ids, rows):
+        label = "links." + row["stage"]
+        origin = data["proof"][label]["snapshot"]
+        if (
+            label in labels
+            or origin["snapshot_id"] != sid
+            or origin["stage"] != row["stage"]
+            or any(
+                origin[k] != data["scope"][k]
+                for k in ("design_id", "revision_id", "run_id")
+            )
+            or any(
+                re.sub(r"\\(?=[\[\]$])", "", query[k])
+                != re.sub(r"\\(?=[\[\]$])", "", row[k])
+                for k in ("name", "with_instance")
+                if k in query
+            )
+        ):
+            return False
+        labels.add(label)
+    return set(data["proof"]) - {"database_sha256"} == labels
+
+
 def verify_facts(
     response: dict[str, Any],
     snapshot_id: str,
@@ -267,6 +310,7 @@ def verify_facts(
                 if label != "database_sha256"
             )
             and data["selectors"] == query
+            and _verified_links(data, snapshot_id, query)
             and actual == data["receipt"] == response["evidence"][0]["sha256"]
             and (receipt is None or actual == receipt)
             and isinstance(data["answer"], dict)
@@ -440,7 +484,7 @@ class FactSession:
             "type": "function",
             "name": "chip_facts",
             "strict": False,
-            "description": "Read stored EDA facts. metrics needs names. critical ranks sampled paths with delay split (check defaults setup, limit 1 per check). profile adds peak reported slew/load. instance/net need name. pair adds with_instance for distance and shared SIGNAL nets. inventory counts. changes or compare (metrics with names) need to, candidate minus baseline. summary on metrics needs timing and physical aliases. review combines compare, worst paths and master changes with to, timing, physical, to_timing, to_physical. pin_counts needs members. receivers, nearest need name. fanout, largest, nearest use limit. movement needs name and to, turnover needs to. path_map, peak_load (startpoint and endpoint) join physical. path_review takes check and exact endpoints. path_history adds to, optional via. path_trace takes check and exact endpoints, optional via/to and sections (timing,pins,peaks,footprint,increments). net_history takes name, to and optional via. directed needs endpoint, check and a timing supplement. measure takes comma-separated measures (names or comparisons), with to for changes. stage_review needs to for inventory, changes and destination worst paths and fanout. Optional criteria e.g. setup_slack_ns<0,max_fanout>=100 (all must match). critical_review needs check for the worst stored path. fanout_review joins the highest fanout SIGNAL net to its receivers. inventory_history needs to, optional via. region_counts needs bbox_um [left,bottom,right,top] with positive intersection. Respect missing fields and sample limits.",
+            "description": "Read stored EDA facts. metrics needs names. critical ranks sampled paths with delay split (check defaults setup, limit 1 per check). profile adds peak reported slew/load. instance/net need name. pair adds with_instance for distance and shared SIGNAL nets. inventory counts. changes or compare (metrics with names) need to, candidate minus baseline. summary on metrics needs timing and physical aliases. review combines compare, worst paths and master changes with to, timing, physical, to_timing, to_physical. instance_links, macro_links, net_links take name. shared_links adds with_instance. All accept limit, to and optional via. pin_counts needs members. receivers, nearest need name. fanout, largest, nearest use limit. movement needs name and to, turnover needs to. path_map, peak_load (startpoint and endpoint) join physical. path_review takes check and exact endpoints. path_history adds to, optional via. path_trace takes check and exact endpoints, optional via/to and sections (timing,pins,peaks,footprint,increments). net_history takes name, to and optional via. directed needs endpoint, check and a timing supplement. measure takes comma-separated measures (names or comparisons), with to for changes. stage_review needs to for inventory, changes and destination worst paths and fanout. Optional criteria e.g. setup_slack_ns<0,max_fanout>=100 (all must match). critical_review needs check for the worst stored path. fanout_review joins the highest fanout SIGNAL net to its receivers. inventory_history needs to, optional via. region_counts needs bbox_um [left,bottom,right,top] with positive intersection. Respect missing fields and sample limits.",
             "parameters": {
                 "type": "object",
                 "properties": properties,

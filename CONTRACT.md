@@ -577,3 +577,24 @@ The SDK trace helper defaults to all sections. Direct `path_trace` facts default
 `eda_ai_client.trace.analyze_path` requires explicit `mode="missing"` or `mode="fresh"`, a dedicated `pathlib.Path` journal and a mapping ordered by stage. Keep a single writer. A request is saved before each new submission and the execution ID is persisted before polling. Reuse the same request after transport failure. `resume_path(client, journal)` may poll and import only previously submitted runs. Missing execution IDs require the explicit original command. The journal binds service URL, ordered stages, check, endpoints, sections, mode and initial receipt. Protect it like other design metadata. CLI exit codes are 0 for available, 2 for partial or pending, 1 for failures or investigation. The wait budget applies per stage and excludes submission, transport and actual import work.
 
 GET timing status uses the v0.2 envelope. Submission and import POSTs return plain receipts. A directed job checks both the parent and task before import. `pending` with `execution_status=succeeded` and `import_status=waiting_for_writer` means resume the same job when the importer is available. Never treat a timeout or success of a native process as a timing value.
+
+## Connectivity reports
+
+Since 0.2.3.dev11, `StageSession.from_run(client, run_id, stages, *, design_id=None, revision_id=None, current=None, baseline=None, capacity=32)` pins original flow snapshots by exact stage. Each resolution must have one matching candidate. It verifies the design, revision and run across stages and checks returned proof identities. Missing or ambiguous bindings raise an error. The order of lookup never sets a default stage. Resolve once per investigation.
+
+Use `chip-facts --run RUN --ask QUESTION` for recognized questions naming input, floorplan, place, cts, global_route, detailed_route or finish. For other names or a host-selected current stage use repeated `--stage NAME` with `--run`. Without a run keep `--stage NAME=ID`. Schema inspection and offline replay require existing explicit bindings. For connectivity requests, `--fields` selects comma-separated keys and `--answer-schema FILE` takes the inner answer object schema instead. On success `--answer-only` emits the answer wrapper. On failure check the status or CLI error. Never interpret it as an empty answer.
+
+`session.links(stages, kind=..., name=..., with_instance=None, limit=3, fields=None, schema=None)` uses one to three distinct bound stages in the order supplied. Quote names in natural questions to preserve bus escapes and spaces. Read only complete reports. An absent owner bbox is null. More than ten drivers, incomplete proof or unverified connectivity prevents delivery.
+
+| Kind | Example question | Selected facts |
+| --- | --- | --- |
+| instance | `place instance links "U"` | Master, orientation, bbox_um, SIGNAL pin counts, pins and nets |
+| macro | `place -> global_route macro links "M"` | Same facts for a verified macro |
+| net | `place -> global_route net connections of "N"` | Load count, drivers, receiving owner counts by class, union bbox and macro examples |
+| shared | `place shared links "A" and "B"` | Requires with_instance, returns bbox-center Manhattan distance and directly shared SIGNAL net count and examples |
+
+The first snapshot is followed by optional via and to. The 1–10 limit applies to examples. Inputs use ascending native local pin names, outputs use distinct nets by decreasing load count then ascending name. Multi-stage `unchanged` covers exactly the four fields in `compared_fields` (box, orientation and two SIGNAL counts). Network load change is last minus first. No connectivity result establishes timing reachability or causation. The older `shared nets` question continues to require the full list.
+
+`session.select_links(receipt, fields=...)` or `schema=...` revalidates a retained response without HTTP. For a saved report first use `session.replay(packet, receipt=trusted_receipt)` in a session with the original bindings. Multi-stage field lists include the stage label. Typed schemas can select rows by actual stage name, distinct SIGNAL net count as signal_net_count, macro count as receiving_macro_count, or first_three_macros, last_three_macros and first_three_shared_nets if limit permits. Unknown columns and incompatible nulls require investigation.
+
+Use `session.report` only under the canonical English contract described above. A named instance, macro, net or pair can supply the object slots. Single-stage requests without an explicit stage need a host-bound current. Changes require an explicit ordered pair. Bind unspecified three-stage orders yourself with `links`. Never use a schema as authorization for a side effect or as a substitute for interpreting arbitrary user text.
