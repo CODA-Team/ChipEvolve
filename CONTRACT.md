@@ -610,6 +610,58 @@ The SDK trace helper defaults to all sections. Direct `path_trace` facts default
 
 `StageSession.path_reader(...).tool()` offers only read access to fields of the already selected path. Its `call` returns `needs_investigation` and optional `evidence`. An empty field list abstains. Always verify intent independently. Model-selected fields alone cannot establish causes, recommendations, complete coverage or permission to execute.
 
+**Read-only follow-ups (0.2.3.dev19).** With `chip-trace --run RUN` supply bare
+`--stage NAME` in observation order. Each must resolve to one original flow
+snapshot. Alternatively supply explicit `--stage NAME=ID` without a run.
+`--path START END --check setup|hold --ask TEXT` recognizes a complete field
+request before a read. This never authorizes execution. For a future review,
+`--save FILE` writes the full underlying response to a new private file.
+Keep the returned receipt separately. Neither saving nor using a field question
+is supported for submissions or resume. Saving requires a visible receipt.
+
+`StoredPath(packet, receipt=trusted_sha)` verifies a private copy once,
+including identity, ordered stages, check, pins, group, corner and proof
+references for an available observation. A digest is not authentication.
+Use `.select(fields=...)`, `.select(schema=...)` or `.ask(text)`, optionally with
+`at=stage`. Only an explicit stage selects a single row from a longer trace.
+The CLI equivalent is `chip-trace --replay FILE --receipt SHA [--at STAGE]`
+with optional `--fields`, `--schema` or `--ask`. Projected views refer to the
+original `source_receipt`. They cannot create evidence, refresh, change scope
+or fill gaps. Absent sections and unsupported questions stay
+`needs_investigation`. Incomplete packets stay `partial`. CLI code 2 covers both.
+`compile_path_question(text, count=n, at=stage)` is a pure field recognizer
+for a preselected scope. It returns a comma-separated selection or None.
+
+`reader.reports({label: request, ...})` accepts exactly one of `fields`,
+`schema`, `question` per request plus optional `at`. Invalid bindings or
+shapes fail before any read. Group requests for the same stage sequence,
+reuse a verified wider observation where possible, and retry a narrower
+explicit section set at most once per scope if a combined read is incomplete.
+Never replace a missing stage. Check each item in `results`, keep `proofs`
+by receipt even if the session evicts them, and investigate `pending`.
+No execution or model fallback is implicit.
+
+For an already imported directed result, use `chip-trace --collect JOB
+--receipt FINAL_SHA [--save FILE]` on the original service. Bind the regular
+private job file and a separately trusted receipt from a successful response
+using the job's original sections. The initial receipt in the journal cannot
+authorize a different result. `eda_ai_client.trace.collect_path` returns the
+original packet via one verified GET. This checks observation identity, not
+the scheduler's history. No polling, import, rewriting the job or re-execution.
+Apply projections to the verified observation as for replay.
+
+Only a host that already certifies the meaning of the output schema, report
+text and check may call `StageSession.report(question, schema, path_check="setup",
+stage_order=[...])`. Use an English exact path header such as
+`For setup path "A/Q" -> "B/D", report slack per stage.`. Supply all ordered
+bound stages for comparisons. For single-stage reports the header must agree
+with any current stage. The host must confirm the producer's max/setup or
+min/hold convention before accepting such labels. The header identifies
+literal pins. Checks on the body reject common conflicts, but cannot validate
+arbitrary conditions. Never route arbitrary text to this method. In
+`chip-facts --report ... --answer-schema FILE --path-check setup`, pass
+explicit stage bindings in observation order. No implicit directed queries.
+
 `eda_ai_client.trace.analyze_path` requires explicit `mode="missing"` or `mode="fresh"`, a dedicated `pathlib.Path` journal and a mapping ordered by stage. Keep a single writer. A request is saved before each new submission and the execution ID is persisted before polling. Reuse the same request after transport failure. `resume_path(client, journal)` may poll and import only previously submitted runs. Missing execution IDs require the explicit original command. The journal binds service URL, ordered stages, check, endpoints, sections, mode and initial receipt. Protect it like other design metadata. CLI exit codes are 0 for available, 2 for partial or pending, 1 for failures or investigation. The wait budget applies per stage and excludes submission, transport and actual import work.
 
 GET timing status uses the v0.2 envelope. Submission and import POSTs return plain receipts. A directed job checks both the parent and task before import. `pending` with `execution_status=succeeded` and `import_status=waiting_for_writer` means resume the same job when the importer is available. Never treat a timeout or success of a native process as a timing value.

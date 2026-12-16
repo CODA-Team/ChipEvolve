@@ -170,6 +170,28 @@ chip-facts --url "$DATA_URL" --stage "place=$PLACE_ID" --stage "global_route=$RO
 
 ## 追踪同一条路径
 
+已知运行、观察顺序、两个引脚和检查类型，就能直接问。无需先枚举快照或字段。
+
+```bash
+chip-trace --url "$DATA_URL" --run "$RUN" --stage place --stage global_route \
+  --path "$START_PIN" "$END_PIN" --check setup --ask '各阶段的单元延迟和连线延迟'
+```
+
+同一路径要反复问，首次把上面的 `--ask '…'` 换成 `--save trace.json` 保存全量只读证据。单独保存响应中的 `receipt`。只读部分字段时也可以保存，但后续只能复用已读取的章节。离线追问时无需服务地址、原始参数或执行权限。
+
+```bash
+chip-trace --replay trace.json --receipt "$SHA" --at global_route --ask '实例数和网数'
+chip-trace --replay trace.json --receipt "$SHA" --ask '末阶段减首阶段的裕量差'
+```
+
+已有完成并导入的定向任务时，使用原服务、原任务文件和最终成功回执取回证据。它只读取已交付的观测，不会轮询、导入或提交。后续可用上面的 `--replay` 追问。
+
+```bash
+chip-trace --url "$DATA_URL" --collect "$JOB" --receipt "$FINAL_SHA" --save collected.json
+```
+
+原始结果缺一个阶段会阻止全量比较。要同时交付独立问题，用下文的 `reader.reports`。只问某一阶段时直接指定该阶段。检查类型与顺序由宿主确认。不能由观测差值推断原因。
+
 指定阶段顺序、起点、终点和 setup 或 hold。只要几个值时，用 `--fields` 选择要交付的字段。
 
 ```bash
@@ -187,9 +209,17 @@ path = dict(startpoint=start_pin, endpoint=end_pin, check="setup")
 order = ["place", "global_route"]
 # 调用方已经知道交付要求
 values = session.trace(order, **path, fields="slack_ns,slack_change_ns")
-# 用户已选定路径，需要模型判断要看哪些证据
+# 已选好路径，分别提出跨阶段和单阶段问题
 reader = session.path_reader(order, **path)
-tool = reader.tool()  # 模型只选择 fields
+batch = reader.reports({
+    "trend": {"fields": "slack_ns,slack_change_ns"},
+    "size": {"at": "global_route", "question": "实例数和网数"},
+    "pins": {"at": "global_route", "question": "数据路径引脚序列"},
+})
+print(batch["results"]["size"], batch["pending"])
+# 留存 batch["proofs"]，只把未完成的问题交给调查者。
+# 需要模型提出候选字段时才调用以下两行
+tool = reader.tool()
 proposal = reader.call({"fields": ["net_count", "instance_count"]})
 ```
 

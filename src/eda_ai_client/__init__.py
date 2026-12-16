@@ -19,15 +19,19 @@ from .client import DEFAULT_DATA_URL, EdaAiClient, EdaAiError
 from .facts import FactSession, verify_facts
 from .inspections import StageSession, compile_inspection
 from .measurement_questions import prepare_measurements
+from .path_questions import compile_path_question
 from .power_budgets import compile_power_budgets, prepare_power_budgets
 from .preparation import prepare_evidence
 from .questions import compile_question
 from .scan import scan_runs
 from .schemas import TOOL_NAMES, TOOL_SCHEMAS
 from .screen import compile_screen, screen_results, screen_text
+from .stored_path import StoredPath
 
 __all__ = [
     "StageSession",
+    "StoredPath",
+    "compile_path_question",
     "scan_runs",
     "compile_screen",
     "compile_power_budgets",

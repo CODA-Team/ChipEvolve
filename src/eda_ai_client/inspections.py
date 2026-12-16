@@ -1020,10 +1020,38 @@ class StageSession(FactSession):
         return dict(status="needs_investigation", evidence=self.call(plans[0]))
 
     def report(
-        self, question: str, schema: Mapping[str, Any], *, supplement: str | None = None
+        self,
+        question: str,
+        schema: Mapping[str, Any],
+        *,
+        supplement: str | None = None,
+        path_check: str | None = None,
+        stage_order: list[str] | None = None,
     ) -> dict[str, Any]:
         """Use only for a fixed canonical report contract. Free text goes to ask."""
-        from .reports import compile_report
+        from .reports import compile_report, path_report
+
+        if path_check is not None:
+            if supplement is not None:
+                raise ValueError(
+                    "a stored path report cannot use a directed supplement"
+                )
+            args = path_report(
+                question,
+                {s: s for s in self.stages},
+                schema,
+                current=self.current,
+                check=path_check,
+                order=stage_order,
+            )
+            if args is None:
+                return dict(
+                    status="needs_investigation",
+                    reason="unknown path contract or inconsistent stage binding",
+                )
+            return self.inspect(args, schema=schema)
+        if stage_order is not None:
+            raise ValueError("stage_order requires path_check")
 
         plan = _power_plan(
             question, self.stages, self.current, schema, supplement, report=True

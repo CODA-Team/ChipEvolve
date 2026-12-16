@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 from .facts import selectors
 from .preparation import _IDENT
@@ -335,4 +336,97 @@ def compile_report(
             return None
         return _single(question, stages[stage], fields, members)
     except (KeyError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def path_report(question, stages, schema, *, current, check, order):
+    """Bind named slots only after the host certifies the exact trace contract.
+
+    The host supplies the check, the meaning of max/min in its exporter and the
+    stage sequence. It must also verify the prose and schema agree. This is
+    intentionally unavailable to the general question planner.
+    """
+    from .path_view import sections_for
+
+    if (
+        check not in ("setup", "hold")
+        or not isinstance(question, str)
+        or len(question) > 4096
+        or not question.isprintable()
+    ):
+        raise ValueError("expected one certified trace and a single check")
+    name = rf'(?:{_IDENT}|"[^"\n]+")'
+    prefix = re.fullmatch(
+        rf"(?:for |report |show )?(?:the |that same )?(?:(?!(?:setup|hold|max|min|exact|data) )(?P<stage>{_STAGE}) )?"
+        rf"(?:exact )?(?:(?P<kind>setup|hold|max|min) )?(?:data )?path "
+        rf"(?P<open>\()?(?:from )?(?P<a>{name}) *(?: to |->|→) *(?P<b>{name})(?P<close>\))?"
+        rf"(?:[,;] *(?P<body>.+))?\.?",
+        question.strip(),
+        _FLAGS,
+    )
+    if not prefix or bool(prefix["open"]) != bool(prefix["close"]):
+        return None
+    stage = prefix["stage"]
+    kind = (prefix["kind"] or "").lower()
+    if prefix["b"].endswith((".", ":")) or (not stage and kind and kind in stages):
+        return None
+    if kind and {"max": "setup", "min": "hold"}.get(kind, kind) != check:
+        return None
+    body = prefix["body"] or ""
+    if (
+        re.search(
+            r"\b(?:without|please|instead of|ignoring|using different|reroute|clock tree|assume|choose|modify|new|at|another|other path|recompute|native|fresh|rerun|run|execute|submit|write|also|adopt|fix|why|explain|change settings|corner|group|setup|hold|max|min|median|average|instead|only|ignore|except|last occurrence|clock path delay|ps|us|pf|nm|excluding|reverse|estimate|cause|recommend|under|threshold|compare to|filter)\b|->|→|[<>一-鿿]",
+            body,
+            _FLAGS,
+        )
+        or re.search(
+            r"\b(?:for|in) (?:stage )?(?:" + "|".join(map(re.escape, stages)) + r")\b",
+            body,
+            _FLAGS,
+        )
+        or re.search(r"\bties?\b(?! (?:use |by )?first\b)", body, _FLAGS)
+    ):
+        return None
+    all_stages = re.search(
+        r"\b(?:(?:every|each|all) (?:stage|state)s?|across (?:stages|states)|per (?:stage|state))\b",
+        body,
+        _FLAGS,
+    )
+    if all_stages:
+        if (
+            stage
+            or not isinstance(order, list)
+            or not 2 <= len(order) <= 3
+            or any(not isinstance(s, str) or s not in stages for s in order)
+            or set(order) != set(stages)
+            or len(set(order)) != len(order)
+            or (current and order[-1] != current)
+            or (re.search(r"final.minus.input", body, _FLAGS) and order[0] != "input")
+            or re.search(r"input.minus.final|first.minus.last|revers", body, _FLAGS)
+        ):
+            return None
+        selected = order
+    else:
+        if stage and current and stage != current:
+            return None
+        if (stage or current) not in stages or re.search(
+            r"\b(?:stage|state)s?\b|minus|difference|slack change", body, _FLAGS
+        ):
+            return None
+        selected = [stage or current]
+    # Select only sections addressable by this output shape, before I/O.
+    try:
+        sections = sections_for(schema, len(selected))
+        options = dict(
+            check=check,
+            startpoint=prefix["a"].strip('"'),
+            endpoint=prefix["b"].strip('"'),
+            sections=sections,
+        )
+        if len(selected) > 1:
+            options["to"] = stages[selected[-1]]
+        if len(selected) > 2:
+            options["via"] = stages[selected[1]]
+        return dict(snapshot=stages[selected[0]], **selectors("path_trace", options))
+    except (ValueError, TypeError):
         return None

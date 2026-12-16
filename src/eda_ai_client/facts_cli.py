@@ -14,6 +14,7 @@ from .grid import grid_text
 from .inspections import FLOW_STAGES, StageSession, compile_inspection
 from .scan import scan_runs
 from .screen import compile_screen, screen_results, screen_text
+from .stored_path import StoredPath
 
 
 def _screen(client, args):
@@ -233,6 +234,11 @@ def main(argv: list[str] | None = None) -> int:
         metavar="TEXT",
         help="host-certified canonical report with --stage and --answer-schema",
     )
+    parser.add_argument(
+        "--path-check",
+        choices=("setup", "hold"),
+        help="certified exact path --report only, supply stages in observation order",
+    )
     group.add_argument("--call", help="JSON object or - for stdin")
     group.add_argument(
         "--replay", type=Path, help="offline proof JSON, requires --receipt"
@@ -254,6 +260,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     try:
+        if args.path_check and (
+            args.report is None or args.baseline or args.fields is not None
+        ):
+            raise ValueError(
+                "--path-check requires a certified --report without --baseline or --fields"
+            )
         if args.loss_ps is not None and not args.tradeoffs:
             raise ValueError("--loss-ps requires --tradeoffs")
         client = EdaAiClient(data_url=args.url)
@@ -382,7 +394,15 @@ def main(argv: list[str] | None = None) -> int:
         elif args.brief is not None:
             result = session.brief(args.brief, fields=args.fields, schema=schema)
         elif args.report is not None:
-            result = session.report(args.report, schema)
+            if args.path_check:
+                result = session.report(
+                    args.report,
+                    schema,
+                    path_check=args.path_check,
+                    stage_order=list(session.stages),
+                )
+            else:
+                result = session.report(args.report, schema)
         elif args.ask is not None:
             result = (
                 session.ask(args.ask, schema=schema)
@@ -406,15 +426,21 @@ def main(argv: list[str] | None = None) -> int:
                 result = session.select_brief(
                     result["receipt"], fields=args.fields, schema=schema
                 )
+            elif result["task"] == "path_trace":
+                packet = session.proof(result["receipt"])
+                result = StoredPath(packet, receipt=result["receipt"]).select(
+                    fields=args.fields, schema=schema
+                )
             else:
                 result = session.select_links(
                     result["receipt"], fields=args.fields, schema=schema
                 )
         if args.text and result.get("task") not in ("grid_rank", "hotspots"):
             raise ValueError("--text requires a grid response or a saved grid proof")
-        if args.save and "receipt" in result:
+        if args.save and ("receipt" in result or "source_receipt" in result):
+            saved_receipt = result.get("receipt") or result["source_receipt"]
             with args.save.open("x", encoding="utf-8") as file:
-                json.dump(session.proof(result["receipt"]), file, ensure_ascii=False)
+                json.dump(session.proof(saved_receipt), file, ensure_ascii=False)
         if args.text:
             print(grid_text(result, session.proof(result["receipt"])))
             if args.save:

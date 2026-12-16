@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 from .inspections import _project
 
@@ -62,6 +63,18 @@ def _type(value):
             type(value)
         ]
     )
+
+
+def validate_row(row, sections):
+    """Check the fields advertised in a saved successful response."""
+    for name in {"timing", *sections}:
+        for field, witness in _FIELDS[name].items():
+            value = row[field]
+            if field == "parasitic_mode" and value is None:
+                continue  # An exporter may not report this optional setting.
+            _project(value, _type(witness))
+            if value == "" or (field == "bbox_um" and len(value) != 4):
+                raise ValueError("incomplete trace row")
 
 
 def field_schema(fields: str, count: int) -> dict:
@@ -138,6 +151,118 @@ class PathReader:
             v not in session.supplements for v in self._supplements.values()
         ):
             raise ValueError("expected bound supplements")
+
+    def reports(self, requests: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+        """Read explicit single-stage and whole-path outputs without conflating gaps.
+
+        Group only identical observation scopes. A verified wider observation can
+        satisfy narrower requests. Keep all underlying proofs outside the answers.
+        """
+        from .path_questions import compile_path_question
+        from .stored_path import StoredPath
+
+        if not isinstance(requests, Mapping) or not requests:
+            raise ValueError("expected named path reports")
+        groups = {}
+        results = {}
+        proofs = {}
+        # Check every scope and contract before issuing the first read.
+        for name, request in requests.items():
+            if (
+                not isinstance(name, str)
+                or not name.strip()
+                or not isinstance(request, Mapping)
+            ):
+                raise ValueError("expected named path reports")
+            at = request.get("at")
+            if "at" in request and at not in self._stages:
+                raise ValueError("expected a bound stage")
+            scope = tuple(self._stages) if at is None else (at,)
+            keys = set(request) - {"at"}
+            if keys == {"schema"}:
+                schema = request["schema"]
+            else:
+                if keys == {"question"} and isinstance(request["question"], str):
+                    fields = compile_path_question(
+                        request["question"], count=len(self._stages), at=at
+                    )
+                    if fields is None:
+                        results[name] = dict(
+                            status="needs_investigation", question=request["question"]
+                        )
+                        continue
+                elif keys == {"fields"} and isinstance(request["fields"], str):
+                    fields = request["fields"]
+                else:
+                    raise ValueError("choose one of fields, schema or question")
+                schema = field_schema(fields, len(scope))
+            required = set(sections_for(schema, len(scope)).split(",")) - {"timing"}
+            groups.setdefault(scope, {})[name] = (schema, required)
+
+        def fetch(scope, sections):
+            chosen = ",".join(sorted(sections)) or "timing"
+            read = self._session.trace(
+                list(scope),
+                **self._path,
+                sections=chosen,
+                supplements={k: v for k, v in self._supplements.items() if k in scope},
+            )
+            receipt = read["receipt"]
+            packet = self._session.proof(receipt)
+            view = StoredPath(packet, receipt=receipt)
+            data = packet["data"]
+            q = data["selectors"]
+            if (
+                any(q[key] != value for key, value in self._path.items())
+                or q.get("sections") != chosen
+                or (view.stages and view.stages != scope)
+                or data["snapshot_id"] != self._session.stages[scope[0]]
+            ):
+                raise ValueError("unexpected path observation")
+            proofs[receipt] = packet
+            return view
+
+        complete = None
+        for scope, entries in sorted(groups.items(), key=lambda row: -len(row[0])):
+            remaining = {}
+            for name, (schema, required) in entries.items():
+                if complete is not None:
+                    prior = complete.select(at=scope[0], schema=schema)
+                    if prior["status"] == "available":
+                        results[name] = prior
+                        continue
+                remaining[name] = (schema, required)
+            if not remaining:
+                continue
+            sections = set().union(*(r for _, r in remaining.values()))
+            view = fetch(scope, sections)
+            if len(scope) > 1 and view.stages:
+                complete = view
+            retries = {}
+            for name, (schema, required) in remaining.items():
+                output = view.select(schema=schema)
+                # A missing section (e.g. placement coverage) must not hide
+                # independently requested timing. Never fill a missing stage.
+                if (
+                    output["status"] == "partial"
+                    and required != sections
+                    and not any(
+                        m.endswith((".no_stored_match", ".no_directed_match"))
+                        for m in output["missing"]
+                    )
+                ):
+                    key = frozenset(required)
+                    if key not in retries:
+                        retries[key] = fetch(scope, required)
+                    output = retries[key].select(schema=schema)
+                results[name] = output
+        pending = [k for k in requests if results[k]["status"] != "available"]
+        return dict(
+            status="partial" if pending else "available",
+            pending=pending,
+            results={k: results[k] for k in requests},
+            proofs=proofs,
+        )
 
     def tool(self) -> dict[str, Any]:
         names = [name for group in _FIELDS.values() for name in group]

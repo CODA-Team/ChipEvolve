@@ -10,15 +10,18 @@ import re
 import sys
 import tempfile
 import uuid
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from http.client import HTTPException
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 from urllib.parse import quote
 
 from .client import DEFAULT_DATA_URL, EdaAiClient, EdaAiError
 from .inspections import StageSession, compile_inspection
+from .path_questions import compile_path_question
 from .path_view import DEFAULT, field_schema, project_trace, sections_for
+from .stored_path import StoredPath
 
 
 def _persist(file: Path, record: dict, prior: bytes | None = None) -> bytes:
@@ -237,22 +240,12 @@ def analyze_path(
     )
 
 
-def resume_path(
-    client: EdaAiClient,
-    journal: Path,
-    *,
-    wait_seconds: int = 60,
-    schema: Mapping[str, Any] | None = None,
-    fields: str | None = None,
-) -> dict[str, Any]:
-    """Poll and import saved runs only. No submission, even after a lost response."""
+def _read_job(client, journal):
     if not isinstance(journal, Path) or journal.is_symlink() or not journal.is_file():
         raise ValueError("expected a regular job file")
     try:
         record = json.loads(journal.read_bytes())
         request = record["request"]
-        if schema is None and fields is None:
-            schema = record.get("schema")
         stages = dict(request["stages"])
         if (
             not all(isinstance(v, str) for pair in stages.items() for v in pair)
@@ -266,6 +259,58 @@ def resume_path(
         }
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError("invalid job or different service") from exc
+    return record, stages, options
+
+
+def collect_path(client: EdaAiClient, journal: Path, *, receipt: str) -> dict[str, Any]:
+    """GET a previously delivered packet. Never poll, import, or submit a run."""
+    record, stages, options = _read_job(client, journal)
+    entries = record.get("jobs")
+    if (
+        not isinstance(receipt, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", receipt)
+        or not isinstance(entries, dict)
+        or not entries
+        or set(entries) - set(stages)
+        or record["request"]["stages"] != [list(pair) for pair in stages.items()]
+        or options["mode"] not in ("missing", "fresh")
+        or (options["mode"] == "fresh" and set(entries) != set(stages))
+    ):
+        raise ValueError("expected a completed path job and its final receipt")
+    aliases = {}
+    supplements = {}
+    for stage, entry in entries.items():
+        if (
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("run_id"), str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", entry["run_id"])
+            or not isinstance(entry.get("request_id"), str)
+            or not re.fullmatch(r"[0-9a-f]{32}", entry["request_id"])
+        ):
+            raise ValueError("expected a submitted path job")
+        alias = f"trace-{len(aliases)}"
+        aliases[stage] = alias
+        supplements[alias] = _ticket(stages[stage], entry)["snapshot_id"]
+    session = StageSession(client, stages, supplements=supplements)
+    options.pop("mode")
+    result = session.trace(list(stages), **options, supplements=aliases)
+    if result["receipt"] != receipt or result["status"] != "available":
+        raise EdaAiError("expected the original completed path observation")
+    return session.proof(receipt)
+
+
+def resume_path(
+    client: EdaAiClient,
+    journal: Path,
+    *,
+    wait_seconds: int = 60,
+    schema: Mapping[str, Any] | None = None,
+    fields: str | None = None,
+) -> dict[str, Any]:
+    """Poll and import saved runs only. No submission, even after a lost response."""
+    record, stages, options = _read_job(client, journal)
+    if schema is None and fields is None:
+        schema = record.get("schema")
     if fields is not None:
         if schema is not None:
             raise ValueError("choose fields or schema")
@@ -288,7 +333,7 @@ def main(argv: list[str] | None = None) -> int:
         "--stage",
         action="append",
         default=[],
-        metavar="STAGE=ID",
+        metavar="STAGE[=ID]",
         help="repeat in observation order",
     )
     source = parser.add_mutually_exclusive_group(required=True)
@@ -298,12 +343,31 @@ def main(argv: list[str] | None = None) -> int:
         metavar="JOB",
         help="poll and import existing runs only, without resubmission",
     )
+    source.add_argument("--replay", type=Path, help="reuse a trusted trace offline")
+    source.add_argument(
+        "--collect",
+        type=Path,
+        metavar="JOB",
+        help="read an already imported observation without polling or importing",
+    )
+    parser.add_argument(
+        "--receipt", help="trusted final receipt for replay or collection"
+    )
+    parser.add_argument(
+        "--save", type=Path, help="save read-only trace proof to a new file"
+    )
+    parser.add_argument("--at", help="one stage in the saved trace")
+    parser.add_argument("--run", help="resolve --stage names for a read-only trace")
     source.add_argument("--path", nargs=2, metavar=("START", "END"))
     source.add_argument("--question", help="read-only exact path trace request")
     parser.add_argument("--check", choices=("setup", "hold"))
     view_args = parser.add_mutually_exclusive_group()
     view_args.add_argument(
         "--schema", type=Path, help="JSON output schema for the answer object"
+    )
+    view_args.add_argument(
+        "--ask",
+        help="field question with --path, --collect or --replay, e.g. '各阶段的单元延迟和连线延迟'",
     )
     view_args.add_argument("--fields", help="e.g. slack_change_ns,slack_ns,net_count")
     view_args.add_argument(
@@ -327,16 +391,72 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--answer-only", action="store_true")
     args = parser.parse_args(argv)
     try:
-        client = EdaAiClient(data_url=args.url)
-        stages = dict(item.split("=", 1) for item in args.stage)
-        if len(stages) != len(args.stage):
-            raise ValueError("duplicate stage")
         file = args.fresh or args.complete_missing
         schema = None
         if args.schema is not None:
             schema = json.loads(args.schema.read_bytes())
             if not isinstance(schema, dict):
                 raise ValueError("expected an answer object contract")
+        if args.save and (file or args.resume or args.answer_only):
+            raise ValueError("save requires a read-only trace and visible receipt")
+        if args.replay is not None or args.collect is not None:
+            if (
+                args.stage
+                or args.run is not None
+                or args.check
+                or args.sections is not None
+                or file
+                or (args.replay and args.save)
+                or not args.receipt
+            ):
+                raise ValueError(
+                    "replay and collect require --receipt and restore the recorded bindings"
+                )
+            if args.collect:
+                with EdaAiClient(data_url=args.url) as client:
+                    packet = collect_path(client, args.collect, receipt=args.receipt)
+            else:
+                packet = json.loads(args.replay.read_bytes())
+            path = StoredPath(packet, receipt=args.receipt)
+            result = (
+                path.ask(args.ask, at=args.at)
+                if args.ask is not None
+                else path.select(fields=args.fields, schema=schema, at=args.at)
+            )
+            if args.save:
+                _persist(args.save, packet)
+            return _print(result, args.answer_only)
+        if any(v is not None for v in (args.receipt, args.at)):
+            raise ValueError("--receipt and --at require --replay or --collect")
+        if args.ask is not None:
+            if not args.path or not args.check or file:
+                raise ValueError(
+                    "--ask requires a read-only --path with --check or --replay"
+                )
+            args.fields = compile_path_question(args.ask, count=len(args.stage))
+            if args.fields is None:
+                return _print(
+                    dict(status="needs_investigation", question=args.ask), False
+                )
+        client = EdaAiClient(data_url=args.url)
+        if args.run is not None:
+            if (
+                file
+                or args.resume
+                or not args.run
+                or any("=" in stage for stage in args.stage)
+            ):
+                raise ValueError(
+                    "use --run only with a stored read and bare stage names"
+                )
+            session = StageSession.from_run(client, args.run, args.stage)
+            stages = session.stages
+        else:
+            stages = dict(item.split("=", 1) for item in args.stage)
+            if len(stages) != len(args.stage):
+                raise ValueError("duplicate stage")
+            if args.resume is None:
+                session = StageSession(client, stages)
         if args.resume is not None:
             if args.stage or args.check or args.sections is not None or file:
                 raise ValueError("resume takes the original bindings from the job")
@@ -348,7 +468,6 @@ def main(argv: list[str] | None = None) -> int:
                 wait_seconds=args.wait_seconds,
             )
         elif args.question is not None:
-            session = StageSession(client, stages)
             if args.check or args.sections is not None or file:
                 raise ValueError(
                     "question is read-only and supplies its own check and sections"
@@ -381,17 +500,25 @@ def main(argv: list[str] | None = None) -> int:
                     wait_seconds=args.wait_seconds,
                 )
                 if file
-                else StageSession(client, stages).trace(list(stages), **opts)
+                else session.trace(list(stages), **opts)
             )
-        view = (
-            {"answer": result["answer"]}
-            if args.answer_only and result["status"] == "available"
-            else result
-        )
-        print(
-            json.dumps(view, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
-        )
-        return {"available": 0, "partial": 2, "pending": 2}.get(result["status"], 1)
+        if args.save and "receipt" in result:
+            packet = session.proof(result["receipt"])
+            StoredPath(packet, receipt=result["receipt"])
+            _persist(args.save, packet)
+        return _print(result, args.answer_only)
     except (ValueError, EdaAiError, OSError, HTTPException) as exc:
         print(json.dumps(dict(error=str(exc))), file=sys.stderr)
         return 1
+
+
+def _print(result, answer_only):
+    view = (
+        {"answer": result["answer"]}
+        if answer_only and result["status"] == "available"
+        else result
+    )
+    print(json.dumps(view, separators=(",", ":"), ensure_ascii=False, allow_nan=False))
+    return {"available": 0, "partial": 2, "pending": 2, "needs_investigation": 2}.get(
+        result["status"], 1
+    )
