@@ -26,6 +26,20 @@ TASKS = {
     "fanout": ({"limit"}, set()),
     "movement": ({"name", "to"}, {"name", "to"}),
     "turnover": ({"to"}, {"to"}),
+    "path_trace": (
+        {
+            "check",
+            "startpoint",
+            "endpoint",
+            "sections",
+            "via",
+            "to",
+            "timing",
+            "via_timing",
+            "to_timing",
+        },
+        {"check", "startpoint", "endpoint"},
+    ),
     "path_review": (
         {"physical", "check", "group", "corner", "startpoint", "endpoint"},
         {"check", "startpoint", "endpoint"},
@@ -627,6 +641,10 @@ def inspect(book, main, task):
         return _stages(book, main, task)
     if task in ("path_history", "net_history", "inventory_history"):
         return _history(book, main, task)
+    if task == "path_trace":
+        from .path_trace import trace
+
+        return trace(book, main)
     if task == "directed":
         return _directed(book, main)
     return _timing(book, main, task)
@@ -729,6 +747,39 @@ def _stage_review(book, left):
 
 def _review(book, timing, physical, path, points):
     """One occurrence, one ordered data section, no implicit sibling reads."""
+    footprint = _footprint(book, timing, physical, points)
+    if book.missing:
+        return {}
+    peaks = book.peaks(points, "path_review")
+    if book.missing:
+        return {}
+    answer = {
+        k: path[k]
+        for k in (
+            "startpoint",
+            "endpoint",
+            "slack_ns",
+            "arrival_ns",
+            "required_ns",
+            "cell_increment_ns",
+            "wire_increment_ns",
+        )
+    }
+    return dict(
+        answer,
+        domain="one stored source_path",
+        **footprint,
+        max_slew_pin=peaks["slew"]["pin"],
+        max_slew_ns=peaks["slew"]["max_value_ns"],
+        max_capacitance_pin=peaks["load"]["pin"],
+        max_capacitance_ff=peaks["load"]["max_value_ff"],
+        largest_increment_ns=path["largest"]["increment_ns"],
+        from_pin=path["largest"]["from_pin"],
+        to_pin=path["largest"]["to_pin"],
+    )
+
+
+def _footprint(book, timing, physical, points):
     sid = physical["snapshot_id"]
     _cite(
         book,
@@ -801,35 +852,11 @@ def _review(book, timing, physical, path, points):
         if boxes
         else None
     )
-    peaks = book.peaks(points, "path_review")
-    if book.missing:
-        return {}
-    answer = {
-        k: path[k]
-        for k in (
-            "startpoint",
-            "endpoint",
-            "slack_ns",
-            "arrival_ns",
-            "required_ns",
-            "cell_increment_ns",
-            "wire_increment_ns",
-        )
-    }
     return dict(
-        answer,
-        domain="one stored source_path",
         instance_count=len(cells),
         net_count=len(nets),
         bbox_um=union,
         macro_count=sum(classes),
-        max_slew_pin=peaks["slew"]["pin"],
-        max_slew_ns=peaks["slew"]["max_value_ns"],
-        max_capacitance_pin=peaks["load"]["pin"],
-        max_capacitance_ff=peaks["load"]["max_value_ff"],
-        largest_increment_ns=path["largest"]["increment_ns"],
-        from_pin=path["largest"]["from_pin"],
-        to_pin=path["largest"]["to_pin"],
     )
 
 

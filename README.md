@@ -98,3 +98,11 @@ The read-only facts tasks `critical_review`, `fanout_review`, `region_counts` an
 把回执中的 `snapshot_id` 放在路径，其他字段作为查询参数，对同一路径发 GET，可加 `wait_seconds=0..120`。单独轮询，不放入批量查询。核对任务摘要后释放数据库连接，再等待执行服务。排队、运行和失败都只返回 `partial` 和执行状态。仅在成功、身份与原始报告的大小和 SHA-256 均匹配、四项原生值有限时提供 W 数值。需要保留原始快照与执行产物。任务定义或输入变化可能使旧回执无法恢复。
 
 无 `request_id` 的旧调用仍同步等待，非成功保留 `native_query` 和原生结果路径，即使只请求 `fields=power_w`。旧调用没有重试去重保障。只读问答不会发起分析。
+
+## 指定路径核验与补查 · 0.2.2.dev10
+
+`GET /snapshots/{id}/facts?task=path_trace&check=setup&startpoint=A%2FQ&endpoint=B%2FD&to=ROUTE&sections=peaks,footprint` 只读。一个设计、修订、运行中的一至三个不同阶段，按首阶段、可选 via、可选 to 的顺序查询。逐阶段要求唯一匹配、有效时序输入、数据点顺序、完整证据和一致的分组与角。列出时钟与寄生条件。只报告末减初的观测差值。默认 timing，可加 pins、peaks、footprint、increments。物理项核验原始数据库摘要、映射、连接及放置，老快照缺覆盖时需要重新导出。只对 `阶段.no_stored_match` 提示可补查。
+
+显式提交仍走 `POST /snapshots/{id}/timing-queries`。双端点恢复模式要求 from_pin、to_pin、path_count=20、endpoint_path_count=1、32 位小写十六进制 request_id 和 UTC requested_at。用同一组参数重试，执行服务核验幂等键。GET 状态返回真实任务和父快照。读取原始输入走读连接。显式 `POST /timing-queries/{run}/import` 可传 snapshot_id、parent_snapshot_id、wait_seconds（0 到 120 的整数）。核对成功执行、唯一产物与导入身份。写锁繁忙返回 HTTP 202 和 `waiting_for_writer`，由调用方继续同一任务。原有空对象导入保留。普通问答不执行、不导入。
+
+针对性测试覆盖三阶段、缺样本、错父快照、不同输入摘要、时钟条件、连通性、重复请求和写入繁忙。正式组合导出由 Toolkit 0.1.1.dev3 提供。

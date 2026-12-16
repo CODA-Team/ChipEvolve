@@ -50,7 +50,7 @@ from .global_routing import global_route_summary
 from .native_queries import submit_native_query, native_query_result
 from .instance_power import instance_power
 from .power_jobs import submit_power, power_result
-from .timing_queries import (submit_timing_query, timing_query_execution,
+from .timing_queries import (import_directed, submit_timing_query, timing_query_execution,
                              timing_query_snapshots, timing_query_status)
 from .identity import snapshot_identity, is_query_snapshot
 from .metadata import metadata_view, placement_geometry, recovery_path
@@ -188,10 +188,16 @@ class Handler(BaseHTTPRequestHandler):
                     raise KernelUnavailable('execution service is not configured')
                 body = self._read_body()
                 if body:
-                    raise ValueError('timing result import accepts an empty JSON object')
-                with self.request_lock:
-                    payload = timing_query_status(self.store, self.execution_client, parts[1])
-                self._send(200, _timing_query_outcome(self.store, payload))
+                    payload = import_directed(self.store, self.execution_client, parts[1],
+                                              body, self.request_lock)
+                    if payload.get("import_status") == "waiting_for_writer":
+                        self._send(202, payload)
+                        return
+                else:
+                    with self.request_lock:
+                        payload = timing_query_status(self.store, self.execution_client, parts[1])
+                with self._read_store() as reader:
+                    self._send(200, _timing_query_outcome(reader, payload))
                 return
             if parsed_path == '/imports/ready':
                 if self.execution_client is None:
@@ -216,9 +222,11 @@ class Handler(BaseHTTPRequestHandler):
                 if self.execution_client is None:
                     raise KernelUnavailable('execution service is not configured')
                 query = self._read_body()
-                with self.request_lock:
-                    payload = submit_timing_query(self.store, self.execution_client, parts[1], query)
-                payload["name_check"] = _name_check(self.store, parts[1], query)
+                # Only the execution service writes on submission. A bulk DF import
+                # must not stall lookups of already committed snapshot inputs.
+                with self._read_store() as reader:
+                    payload = submit_timing_query(reader, self.execution_client, parts[1], query)
+                    payload["name_check"] = _name_check(reader, parts[1], query)
                 self._send(202, payload)
                 return
             if parsed_path == "/query":

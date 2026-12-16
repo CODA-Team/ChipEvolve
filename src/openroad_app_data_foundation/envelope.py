@@ -29,6 +29,8 @@ def tool_name_for(path: str) -> str:
     parts = [item for item in path.split("/") if item]
     if not parts:
         return "unknown"
+    if parts[0] == "timing-queries" and len(parts) == 2:
+        return "timing_query_status"
     if parts[0] == "designs":
         return "list_designs"
     if parts[0] == "scope":
