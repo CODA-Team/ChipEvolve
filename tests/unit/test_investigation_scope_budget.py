@@ -227,3 +227,21 @@ def test_cli_bound_stages_are_named_and_persisted(
         application.create(
             "Question", ["a-place", "b-finish"], current="finish", baseline="place"
         )
+
+
+def test_copy_measurements_restricted_to_final_answers() -> None:
+    with pytest.raises(ValueError, match="only valid on an answer"):
+        InvestigationDecision(
+            action="pause",
+            reasoning_summary="Need another run",
+            stop_reason="Missing input",
+            measurements_from="ev-1",
+        )
+
+
+def test_evidence_hash_bytes_exclude_nonfinite_values() -> None:
+    from query_agent.domain.evidence import evidence_bytes
+
+    assert evidence_bytes({"text": "测试"}) == '{\n  "text": "测试"\n}'.encode()
+    with pytest.raises(ValueError):
+        evidence_bytes({"WS": float("inf")})

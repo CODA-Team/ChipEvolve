@@ -1965,3 +1965,258 @@ def test_investigate_delivery_never_launches_model_for_complete_fact(
     ctx = ProfessionalContext.model_validate_json(path.read_bytes())
     assert ctx.investigation_id == state.investigation_id
     assert [e.evidence_id for e in ctx.evidence] == data["evidence"]
+
+
+class ReviewData(Data):
+    def resolve_scope(self, snapshot_id: str, role: str) -> FixedScope:
+        return (
+            super()
+            .resolve_scope(snapshot_id, role)
+            .model_copy(update={"fact_domains": ("physical", "metrics", "timing")})
+        )
+
+    def read(self, operation: ReadOperation, scopes: list[FixedScope]) -> Evidence:
+        import hashlib
+
+        source = super().read(operation, scopes)
+        options = {o.name: o.value for o in operation.arguments}
+        rows = {"WS": {"value": 0.125, "unit": "ns", "corner": "tt"}}
+        if options["task"] == "review":
+            rows = {
+                "baseline": rows,
+                "candidate": {"WS": {"value": 0.25, "unit": "ns", "corner": "tt"}},
+                "candidate_minus_baseline": {"WS": 0.125},
+            }
+        body = {
+            "tool": "engineering_facts",
+            "data": {
+                "selectors": options,
+                "receipt": "b" * 64,
+                "missing_fields": list[str](),
+                "snapshot_id": scopes[0].snapshot_id,
+                "answer": {"metrics": rows},
+                "proof": {
+                    "archive": "all stored observations" * 40,
+                    **{
+                        (scope.role + "." if len(scopes) > 1 else "") + "WS": {
+                            "snapshot": scope.model_dump(
+                                exclude={"role", "parent_snapshot_id", "fact_domains"}
+                            )
+                        }
+                        for scope in scopes
+                    },
+                },
+            },
+        }
+        digest = hashlib.sha256(
+            json.dumps(body, ensure_ascii=False, indent=2).encode()
+        ).hexdigest()
+        return source.model_copy(
+            update={
+                "status": EvidenceStatus.SUFFICIENT,
+                "content": body,
+                "provenance": source.provenance.model_copy(
+                    update={"provider": "data-interface", "source_hash": digest}
+                ),
+            }
+        )
+
+
+@pytest.mark.parametrize("pair", [False, True])
+def test_open_review_preserves_question_and_has_one_checked_observation(
+    tmp_path: Path, pair: bool
+) -> None:
+    from query_agent.adapters.investigation.questions import StoredQuestions
+
+    app, analysis = service(tmp_path)
+    app.data = ReviewData()
+    app.planner = StoredQuestions()
+    ids = ["s", "other"] if pair else ["s"]
+    info = InvestigationBackground.model_validate(
+        dict(
+            design_id="gcd",
+            text="Frozen caller conditions.",
+            snapshots=[dict(snapshot_id=s, run_id="run-" + s) for s in ids],
+        )
+    )
+    question = "Check measured figures. Explain uncertainty before proposing a change."
+    state = app.create(question, ids, prepare_review=True, background=info)
+    saved = app.store.load(state.investigation_id)
+    assert saved.status == InvestigationStatus.ACTIVE and saved.answer is None
+    assert (
+        saved.question == question
+        and saved.background == info
+        and len(saved.skills) == 4
+    )
+    assert saved.steps_used == saved.tool_calls_used == len(saved.evidence) == 1
+    assert saved.analyses_used == 0 and not analysis.requests
+    view = investigation_cli.answer_view(saved)
+    assert view["answer"] is None and "receipt" not in view
+    assert view["evidence_only"]["measurements_from"] == "ev-page"
+    ctx = app.context(saved, opening=True)
+    assert info.text in ctx and question in ctx and "measurements_from" in ctx
+    assert all(s.content in ctx for s in saved.skills)
+    assert "Read paths:" not in ctx and "Read paths:" in app.context(saved)
+    assert "all stored observations" not in ctx
+    decision = InvestigationDecision(
+        action="answer",
+        reasoning_summary="Only readings.",
+        measurements_from="ev-page",
+        answer=InvestigationAnswer(
+            outcome="partial",
+            summary="No independent mechanism evidence.",
+            missing_evidence=["controlled experiment"],
+        ),
+    )
+    with pytest.raises(InvestigationPolicyError, match="pre-delivery review"):
+        app.apply(saved, decision)
+    reviewed = app.store.load(state.investigation_id)
+    assert reviewed.completion_review_done and reviewed.draft_answer
+    saved = app.apply(
+        reviewed,
+        decision.model_copy(update={"answer": reviewed.draft_answer})
+        if pair
+        else decision,
+    )
+    assert saved.answer is not None and saved.answer.outcome == "partial"
+    assert saved.answer.missing_evidence == ["controlled experiment"]
+    (claim,) = saved.answer.claims
+    assert view["evidence_only"]["measurements"] == claim.text
+    assert claim.evidence_ids == ["ev-page"] and claim.certainty == "observed"
+    assert claim.kind == ("comparison" if pair else "fact")
+    assert "WS tt 0.125 ns" in view["evidence_only"]["readings"]
+    assert "[s] WS=0.125 ns @tt" in claim.text
+    if pair:
+        assert "increased by 0.125 ns" in view["evidence_only"]["readings"]
+        assert "[other] WS=0.25 ns @tt (Δ +0.125 ns)" in claim.text
+    assert saved.tool_calls_used == 1 and saved.confirmed_facts == [claim]
+    assert decision.answer and not decision.answer.claims
+
+
+def test_review_is_optional_scoped_and_budgeted(tmp_path: Path) -> None:
+    from query_agent.adapters.investigation.questions import StoredQuestions
+
+    app, _ = service(tmp_path)
+    app.data = ReviewData()
+    planner = StoredQuestions()
+    app.planner = planner
+    text = "Explain the cause."
+    with pytest.raises(InvestigationPolicyError, match="background"):
+        app.create(text, ["s"], prepare_review=True)
+    assert not app.create(text, ["s"], background=background()).operations
+    for b in [InvestigationBudget(max_steps=1), InvestigationBudget(max_tool_calls=1)]:
+        state = app.create(
+            text, ["s"], background=background(), budget=b, prepare_review=True
+        )
+        assert not state.operations
+    state = app.create(
+        text,
+        ["s"],
+        background=background(),
+        prepare_review=True,
+        budget=InvestigationBudget(max_read_bytes=1024),
+    )
+    assert state.status == InvestigationStatus.STOPPED and not state.evidence
+    s = app.data.resolve_scope("s", "subject")
+    assert not planner.review([s, s])
+    for key, value in [
+        ("role", "supplement"),
+        ("parent_snapshot_id", "other"),
+        ("fact_domains", ("timing",)),
+    ]:
+        assert not planner.review([s.model_copy(update={key: value})])
+
+
+@pytest.mark.parametrize(
+    "defect", ["unknown", "partial", "content", "scope", "untrusted", "causal"]
+)
+def test_measured_claim_must_be_a_valid_reference(tmp_path: Path, defect: str) -> None:
+    from query_agent.adapters.investigation.questions import StoredQuestions
+
+    app, _ = service(tmp_path)
+    app.data = ReviewData()
+    app.planner = StoredQuestions()
+    state = app.create(
+        "Check this run.", ["s"], background=background(), prepare_review=True
+    )
+    item = state.evidence[0]
+    if defect == "partial":
+        item = item.model_copy(update={"status": EvidenceStatus.PARTIAL})
+    if defect == "content":
+        assert isinstance(item.content, dict)
+        item.content["status"] = "changed"
+    if defect == "scope":
+        item = item.model_copy(update={"scope": EvidenceScope(snapshot_id="another")})
+    if defect == "untrusted":
+        item = item.model_copy(
+            update={"locator": EvidenceLocator(uri="http://df/summary")}
+        )
+    state.evidence[0] = item
+    claims = (
+        [
+            AnswerClaim(
+                text="Cause proven.",
+                kind="causal",
+                certainty="observed",
+                evidence_ids=[item.evidence_id],
+            )
+        ]
+        if defect == "causal"
+        else []
+    )
+    with pytest.raises(InvestigationPolicyError):
+        app.apply(
+            state,
+            InvestigationDecision(
+                action="answer",
+                reasoning_summary="Check evidence.",
+                measurements_from="missing"
+                if defect == "unknown"
+                else item.evidence_id,
+                answer=InvestigationAnswer(
+                    outcome="answered", summary="Numbers", claims=claims
+                ),
+            ),
+        )
+    assert state.answer is None and state.steps_used == 1
+
+
+@pytest.mark.parametrize("defect", ["corner", "unit", "delta", "proof", "binding"])
+def test_reject_inconsistent_review_even_with_matching_hash(
+    tmp_path: Path, defect: str
+) -> None:
+    import hashlib
+    from typing import Any, cast
+
+    from query_agent.adapters.investigation.questions import StoredQuestions
+    from query_agent.application.review import measured_review
+    from query_agent.domain.evidence import evidence_bytes
+
+    app, _ = service(tmp_path)
+    app.data = ReviewData()
+    app.planner = StoredQuestions()
+    state = app.create("candidate review", ["s", "other"])
+    item = state.evidence[0]
+    assert measured_review(item, state) is not None
+    data = cast(dict[str, Any], item.content)["data"]
+    metrics = data["answer"]["metrics"]
+    if defect in ("corner", "unit"):
+        metrics["candidate"]["WS"][defect] = "changed"
+    if defect == "delta":
+        metrics["candidate_minus_baseline"]["WS"] = -0.125
+    if defect == "proof":
+        data["proof"]["candidate.WS"]["snapshot"]["run_id"] = "another"
+    if defect == "binding":
+        data["selectors"]["to_timing"] = "s"
+    altered = item.model_copy(
+        update={
+            "provenance": item.provenance.model_copy(
+                update={
+                    "source_hash": hashlib.sha256(
+                        evidence_bytes(item.content)
+                    ).hexdigest()
+                }
+            )
+        }
+    )
+    assert measured_review(altered, state) is None

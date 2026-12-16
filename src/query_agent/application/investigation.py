@@ -47,6 +47,7 @@ from .investigation_context import (
     operation_views,
     scalar_first,
 )
+from .review import measured_review
 from .stored_answer import stored_answer
 
 _SKILLS = (
@@ -97,11 +98,16 @@ class InvestigationService:
         budget: InvestigationBudget | None = None,
         use_skills: bool = True,
         prepare_evidence: bool = False,
+        prepare_review: bool = False,
         current: str | None = None,
         baseline: str | None = None,
         run_binding: list[FixedScope] | None = None,
         background: InvestigationBackground | None = None,
     ) -> InvestigationState:
+        if prepare_review and (prepare_evidence or background is None):
+            raise InvestigationPolicyError(
+                "a professional review needs one explicit scoped background"
+            )
         if not snapshot_ids or len(set(snapshot_ids)) != len(snapshot_ids):
             raise InvestigationPolicyError(
                 "investigation needs unique explicit snapshots"
@@ -187,14 +193,18 @@ class InvestigationService:
         )
         complete_request = operation is not None
         if (
-            prepare_evidence
+            (prepare_evidence or prepare_review)
             and not complete_request
             and self.planner
             and self.judgment is None
             and limits.max_steps >= 2
             and limits.max_tool_calls >= 2
         ):
-            operation = self.planner.prepare(question, scopes)
+            operation = (
+                self.planner.review(scopes)
+                if prepare_review
+                else self.planner.prepare(question, scopes)
+            )
         state = InvestigationState(
             investigation_id="inv-" + uuid.uuid4().hex,
             question=question,
@@ -238,7 +248,7 @@ class InvestigationService:
                 self.stop_for_budget(state, exc)
         return state
 
-    def context(self, state: InvestigationState) -> str:
+    def context(self, state: InvestigationState, *, opening: bool = False) -> str:
         sources: dict[str, JsonValue] = {}
         for item in state.evidence:
             if fact_content(item) is None:
@@ -369,6 +379,51 @@ If fewer than 30 seconds remain, deliver the supported partial answer and gaps."
                 "task=critical check=both limit=1. For metric deltas use task=compare "
                 "names=WS,TNS to={candidate}. Full proof saved at /data/proof.\n"
                 + catalog
+            )
+        if (
+            len(state.evidence) == 1
+            and state.status == InvestigationStatus.ACTIVE
+            and state.steps_used == 1
+            and state.background is not None
+            and not evidence[0]["preview_truncated"]
+            and not state.judgments
+            and not state.pending_analyses
+            and (review := measured_review(state.evidence[0], state))
+        ):
+            if opening:
+                catalog = (
+                    "Keep the original question, units, corners and every condition. "
+                    "Never claim a causal result from the summary. "
+                    "For additional evidence, use the context command for the full "
+                    "read catalog. Keep claims separate (text, evidence_ids, kind, "
+                    "certainty). Cite retrieved IDs for observations. "
+                    "Distinguish hypotheses and limitations from measured facts. "
+                    'To pause use {"action":"pause","reasoning_summary":"<why>",'
+                    '"stop_reason":"<what is needed>"}.'
+                )
+            catalog = (
+                "A verified result is already in evidence. WS and HOLD_WS are "
+                "signed metrics. Timing rows are independent stored samples. "
+                "Use these measurements before requesting more. If sufficient, "
+                "submit one decision in this form (replace placeholders)\n"
+                + json.dumps(
+                    {
+                        "action": "answer",
+                        "reasoning_summary": "<basis and limits>",
+                        "measurements_from": review.claim.evidence_ids[0],
+                        "answer": {
+                            "outcome": "answered",
+                            "summary": "<answer the entire question>",
+                            "claims": [],
+                        },
+                    },
+                    separators=(",", ":"),
+                )
+                + "\nmeasurements_from inserts one cited claim with the exact "
+                "metrics, units and scope. Do not retype them. Add separate "
+                "claims for other conclusions. Do not infer cause, feasibility "
+                "or adoption from the readings. If incomplete, investigate or "
+                "report partial with missing_evidence.\n" + catalog
             )
         return (
             catalog
@@ -876,6 +931,39 @@ If fewer than 30 seconds remain, deliver the supported partial answer and gaps."
                     "ECO handoff needs operator-granted permissions for this snapshot"
                 )
             self._budget(state, reads=1)
+        if decision.measurements_from is not None:
+            source = next(
+                (
+                    e
+                    for e in state.evidence
+                    if e.evidence_id == decision.measurements_from
+                ),
+                None,
+            )
+            review = measured_review(source, state) if source else None
+            if (
+                review is None
+                or decision.action != "answer"
+                or decision.answer is None
+                or (
+                    len(decision.answer.claims) >= 8
+                    and review.claim not in decision.answer.claims
+                )
+                or decision.answer.outcome not in ("answered", "partial")
+            ):
+                raise InvestigationPolicyError(
+                    "measurements_from needs a complete result summary or review "
+                    "and room for one measured claim"
+                )
+            answer = decision.answer.model_copy(
+                update={
+                    "claims": [
+                        review.claim,
+                        *(c for c in decision.answer.claims if c != review.claim),
+                    ]
+                }
+            )
+            decision = decision.model_copy(update={"answer": answer})
         if decision.answer is not None:
             self._validate_answer(state, decision.answer)
             first_review = not any(item.kind == "verify" for item in state.judgments)

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agentic-eda-query-agent"
-version = "0.3.0.dev12"
+version = "0.3.0.dev13"
 description = "Phase I evidence-first Query Agent foundation for ASIC physical design"
 requires-python = ">=3.12"
 license = "MIT"

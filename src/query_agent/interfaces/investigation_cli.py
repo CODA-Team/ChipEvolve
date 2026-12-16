@@ -30,6 +30,7 @@ from query_agent.application.investigation import (
     InvestigationService,
 )
 from query_agent.application.investigation_context import fact_content
+from query_agent.application.review import measured_review
 from query_agent.application.stored_answer import stored_answer
 from query_agent.domain.evidence import EvidenceStatus
 from query_agent.domain.handoff import BufferPermission, HandoffPackage
@@ -179,12 +180,23 @@ def add_commands(commands: Any) -> None:
                 help="try one stored read before deeper investigation",
             )
             mode.add_argument(
+                "--prepare-review",
+                action="store_true",
+                help="read initial result evidence for a scoped professional request",
+            )
+            mode.add_argument(
                 "--manual",
                 action="store_true",
                 help="skip automatic verified stored answers",
             )
         elif name != "receive-handoff":
             parser.add_argument("investigation_id")
+        if name == "context":
+            parser.add_argument(
+                "--opening",
+                action="store_true",
+                help="show the initial host view for a prepared review",
+            )
         if name == "act":
             parser.add_argument("--decision", type=Path, required=True)
         if name == "evidence":
@@ -233,6 +245,15 @@ def answer_view(state: InvestigationState) -> dict[str, Any]:
                 ):
                     view["evidence_only"] = dict(
                         observations=observations, receipt=facts["receipt"]
+                    )
+                elif state.background is not None and (
+                    review := measured_review(item, state)
+                ):
+                    view["evidence_only"] = dict(
+                        measurements=review.claim.text,
+                        readings=review.readings,
+                        measurements_from=item.evidence_id,
+                        receipt=facts["receipt"],
                     )
         return {
             **view,
@@ -296,6 +317,13 @@ def run_command(args: argparse.Namespace) -> int:
             if args.background is not None
             else None
         )
+        if args.prepare_review and (
+            not args.snapshot or background is None or args.output == "context"
+        ):
+            raise ValueError(
+                "--prepare-review requires --snapshot and --background "
+                "with a planned investigation"
+            )
         snapshot_ids = args.snapshot
         run_binding = None
         if args.run is not None:
@@ -339,6 +367,7 @@ def run_command(args: argparse.Namespace) -> int:
             ),
             use_skills=not args.no_skills,
             prepare_evidence=args.prepare_evidence,
+            prepare_review=args.prepare_review,
             current=args.current,
             baseline=args.baseline,
             run_binding=run_binding,
@@ -371,7 +400,7 @@ def run_command(args: argparse.Namespace) -> int:
             print(
                 application.observation(state)
                 if args.output == "observation"
-                else application.context(state)
+                else application.context(state, opening=args.opening)
             )
             return 0
         elif args.command == "evidence":

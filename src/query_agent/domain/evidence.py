@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from enum import StrEnum
 from pathlib import PurePosixPath
@@ -10,6 +11,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 type JsonPrimitive = str | int | float | bool | None
 type JsonValue = JsonPrimitive | list["JsonValue"] | dict[str, "JsonValue"]
+
+
+def evidence_bytes(content: object) -> bytes:
+    """Bytes retained by scoped reads and covered by their source hash."""
+    return json.dumps(content, ensure_ascii=False, indent=2, allow_nan=False).encode()
 
 
 class EvidenceSourceKind(StrEnum):

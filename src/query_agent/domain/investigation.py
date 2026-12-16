@@ -147,6 +147,7 @@ class InvestigationDecision(BaseModel):
     analysis: AnalysisRequest | None = None
     handoff: HandoffRequest | None = None
     answer: InvestigationAnswer | None = None
+    measurements_from: str | None = Field(default=None, min_length=1)
     hypotheses: list[Hypothesis] = Field(
         default_factory=list[Hypothesis], max_length=12
     )
@@ -162,6 +163,8 @@ class InvestigationDecision(BaseModel):
             raise ValueError(
                 "analysis needs an explicit verification question and fixed inputs"
             )
+        if self.measurements_from is not None and self.action != "answer":
+            raise ValueError("measurements_from is only valid on an answer")
         if self.action == "answer" and self.answer is None:
             raise ValueError("answer action needs claims and coverage outcome")
         if self.action == "handoff" and (self.handoff is None or self.answer is None):

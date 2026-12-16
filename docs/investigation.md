@@ -131,3 +131,50 @@ Only a reproduced stored answer includes `fact_packet`, `receipt`, and
 `evidence_id`. Verify them against the exported context and bound results
 before publishing. Keep this internal exchange out of the model prompt.
 Use `--output answer` for ordinary interactive reads without a context export.
+
+## Prepared result evidence
+
+Since 0.3.0.dev13, a caller that already knows the exact result and permits
+a stored read can request one initial review for an open professional question.
+
+```bash
+query-agent investigate "$QUESTION" --state-root "$ROOT" --model host \
+  --data-url "$DATA_URL" --max-analyses 0 --prepare-review --background "$BG" \
+  --snapshot "$DB" --snapshot "$METRICS" --snapshot "$STA" --output answer
+query-agent context "$ID" --state-root "$ROOT" --opening
+query-agent act "$ID" --state-root "$ROOT" --data-url "$DATA_URL" \
+  --decision decision.json --output observation
+```
+
+Use the ordered background contract above. For a comparison, supply all
+snapshots of the reference run first and the candidate second. The normal
+whole-question planner has priority. On a miss, one unique physical, metrics
+and timing binding per role permits a stored summary or review. The read
+uses the ordinary step, tool, byte and time budgets. It needs at least two
+steps and two tool calls available at creation. No automatic review runs
+with semantic judgments enabled. Missing data, limited previews and extra
+conditions still require attention. Omit the flag to avoid prefetching.
+
+An active response has `answer: null`. With one complete measured result,
+`evidence_only` contains the receipt, `measurements_from` evidence ID, cited
+measurement text and an optional display for a host to pass to a limited
+decision worker (`readings`). This display gives direction and scales watts
+to mW and power changes to µW. It omits snapshot IDs. The host must retain the
+original question, constraints, bindings and receipt. A worker's judgment is
+unverified. The reading alone cannot establish a cause or authorize adoption.
+
+The hosted opening keeps the caller's background, question, enabled skills
+and evidence. Request `context` without `--opening` for the full tool catalog.
+For sufficient evidence only, the following shape works with `act`.
+
+```json
+{"action":"answer","reasoning_summary":"Only the reported corner is covered.","measurements_from":"REPLACE_WITH_EVIDENCE_ID","answer":{"outcome":"answered","summary":"REPLACE_WITH_THE_SUPPORTED_ANSWER"}}
+```
+
+The application inserts one observed claim with the original values, units
+and snapshot IDs after checking provenance, content hash, fixed identities,
+metric proof and comparison direction. Displayed deltas use ten significant
+digits. Full evidence stays in the checkpoint. Reserve one of eight claim
+slots and cite other conclusions separately. If incomplete, investigate or
+use `outcome: partial` with `missing_evidence`. The existing pre-delivery
+review still applies. A measurement reference never verifies free text.

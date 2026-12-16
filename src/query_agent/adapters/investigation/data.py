@@ -22,6 +22,7 @@ from query_agent.domain.evidence import (
     EvidenceSourceKind,
     EvidenceStatus,
     JsonValue,
+    evidence_bytes,
 )
 from query_agent.domain.investigation import FixedScope, ReadOperation
 
@@ -149,7 +150,7 @@ class ScopedDataReads:
             "incomparable": EvidenceStatus.CONFLICTING,
         }
         evidence_id = "ev-" + uuid.uuid4().hex
-        payload = json.dumps(response, ensure_ascii=False, indent=2).encode()
+        payload = evidence_bytes(response)
         source = self.evidence_root / (evidence_id + ".json")
         source.write_bytes(payload)
         return Evidence(
@@ -242,7 +243,7 @@ class ScopedDataReads:
             level = EvidenceLevel.DIRECT_EXCERPT
         else:
             raise ValueError("unknown read-only execution evidence path")
-        payload = json.dumps(content, ensure_ascii=False, indent=2).encode()
+        payload = evidence_bytes(content)
         evidence_id = "ev-" + uuid.uuid4().hex
         (self.evidence_root / (evidence_id + ".json")).write_bytes(payload)
         scope = related[0]

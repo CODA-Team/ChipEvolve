@@ -22,6 +22,27 @@ class StoredQuestions:
     def plan(self, question: str, scopes: list[FixedScope]) -> ReadOperation | None:
         return self._read(question, scopes, prepare=False)
 
+    def review(self, scopes: list[FixedScope]) -> ReadOperation | None:
+        """One standard result per role, with the original three domains."""
+        grouped: dict[str, set[str]] = {}
+        for scope in scopes:
+            if scope.parent_snapshot_id is not None:
+                return None
+            grouped.setdefault(scope.role, set()).update(scope.fact_domains)
+        if any(v != {"physical", "timing", "metrics"} for v in grouped.values()):
+            return None
+        if set(grouped) == {"subject"}:
+            question = "design summary"
+        elif (
+            set(grouped) == {"baseline", "candidate"}
+            and len({s.run_id for s in scopes}) == 2
+        ):
+            question = "candidate review"
+        else:
+            return None
+        # plan() rejects repeated domains and mixed revisions within a role.
+        return self.plan(question, scopes)
+
     def prepare(self, question: str, scopes: list[FixedScope]) -> ReadOperation | None:
         return self._read(question, scopes, prepare=True)
 

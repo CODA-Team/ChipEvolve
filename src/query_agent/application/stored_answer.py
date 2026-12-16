@@ -9,7 +9,7 @@ from query_agent.domain.investigation import AnswerClaim, InvestigationAnswer
 from .investigation_context import fact_content
 
 
-def _metrics(rows: dict[str, Any], delta: dict[str, Any] | None = None) -> str:
+def format_metrics(rows: dict[str, Any], delta: dict[str, Any] | None = None) -> str:
     return ", ".join(
         f"{name}={row['value']} {row['unit']}"
         + (" @" + row["corner"] if row.get("corner") else "")
@@ -21,7 +21,7 @@ def _metrics(rows: dict[str, Any], delta: dict[str, Any] | None = None) -> str:
 
 def _summary(task: str, data: dict[str, Any], chinese: bool) -> str:
     if task == "metrics":
-        return _metrics(data)
+        return format_metrics(data)
     if task in ("compare", "review"):
         metrics = data["metrics"] if task == "review" else data
         label = (
@@ -29,7 +29,7 @@ def _summary(task: str, data: dict[str, Any], chinese: bool) -> str:
             if chinese
             else "Candidate (Δ candidate minus baseline) "
         )
-        result = label + _metrics(
+        result = label + format_metrics(
             metrics["candidate"], metrics["candidate_minus_baseline"]
         )
         if task == "review":
@@ -45,7 +45,7 @@ def _summary(task: str, data: dict[str, Any], chinese: bool) -> str:
         label = (
             "。路径仅限已存样本。" if chinese else ". Paths from stored samples only."
         )
-        return _metrics(data["metrics"]) + label
+        return format_metrics(data["metrics"]) + label
     if task in ("critical", "profile"):
         parts = ["已存路径样本" if chinese else "Stored sample only"]
         for check, rows in data.items():

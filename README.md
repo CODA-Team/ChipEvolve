@@ -22,6 +22,12 @@ compatible. `--manual`, context output, explicit semantic judgments and budgets
 below two steps bypass automatic delivery. Failed and partial reads retain their
 evidence for investigation.
 
+For broader [professional questions](docs/investigation.md#prepared-result-evidence),
+`investigate --prepare-review --background FILE` can collect measured results
+before the first model turn. An active response carries evidence only. Use
+`context ID --opening` to see the full question, skills and a decision example.
+An answer can cite the prepared metrics by ID without transcribing numbers.
+
 For an ordered stage comparison, bind one subject snapshot per stage of the same
 run. For example, use `investigate 'place → global_route turnover' --snapshot "$P" --snapshot "$G" --output answer`
 with the usual state root and data URL. Stage order comes from the question.
