@@ -46,6 +46,20 @@ TASKS = {
     "fanout": ({"limit"}, set()),
     "movement": ({"name", "to"}, {"name", "to"}),
     "turnover": ({"to"}, {"to"}),
+    "path_trace": (
+        {
+            "check",
+            "startpoint",
+            "endpoint",
+            "sections",
+            "via",
+            "to",
+            "timing",
+            "via_timing",
+            "to_timing",
+        },
+        {"check", "startpoint", "endpoint"},
+    ),
     "path_review": (
         {"physical", "check", "group", "corner", "startpoint", "endpoint"},
         {"check", "startpoint", "endpoint"},
@@ -82,7 +96,7 @@ TASKS = {
         {"timing", "physical"},
     ),
 }
-SCOPES = ("via", "to", "physical", "timing", "to_timing", "to_physical")
+SCOPES = ("via", "to", "physical", "timing", "via_timing", "to_timing", "to_physical")
 
 
 def _bbox(value: Any) -> str:
@@ -107,6 +121,21 @@ def selectors(task: str, options: Mapping[str, Any]) -> dict[str, str]:
         raise ValueError(
             f"{task} requires {sorted(required)} and accepts {sorted(allowed)}"
         )
+    if task == "path_trace":
+        if (
+            "via" in options
+            and "to" not in options
+            or any(k + "_timing" in options and k not in options for k in ("via", "to"))
+        ):
+            raise ValueError("expected an ordered trace and bound supplements")
+        sections = options.get("sections", "timing")
+        if (
+            not isinstance(sections, str)
+            or len(set(sections.split(","))) != len(sections.split(","))
+            or set(sections.split(","))
+            - {"timing", "pins", "peaks", "footprint", "increments"}
+        ):
+            raise ValueError("expected unique trace sections")
     query = {"task": task}
     for key, value in options.items():
         if key == "limit":
@@ -156,6 +185,7 @@ def selectors(task: str, options: Mapping[str, Any]) -> dict[str, str]:
             in {
                 "critical_review",
                 "path_review",
+                "path_trace",
                 "path_history",
                 "peak_load",
                 "path_map",
@@ -375,6 +405,7 @@ class FactSession:
                 "with_instance",
                 "criteria",
                 "measures",
+                "sections",
                 "startpoint",
                 "endpoint",
                 "group",
@@ -409,7 +440,7 @@ class FactSession:
             "type": "function",
             "name": "chip_facts",
             "strict": False,
-            "description": "Read stored EDA facts. metrics needs names. critical ranks sampled paths with delay split (check defaults setup, limit 1 per check). profile adds peak reported slew/load. instance/net need name. pair adds with_instance for distance and shared SIGNAL nets. inventory counts. changes or compare (metrics with names) need to, candidate minus baseline. summary on metrics needs timing and physical aliases. review combines compare, worst paths and master changes with to, timing, physical, to_timing, to_physical. pin_counts needs members. receivers, nearest need name. fanout, largest, nearest use limit. movement needs name and to, turnover needs to. path_map, peak_load (startpoint and endpoint) join physical. path_review takes check and exact endpoints. path_history adds to, optional via. net_history takes name, to and optional via. directed needs endpoint, check and a timing supplement. measure takes comma-separated measures (names or comparisons), with to for changes. stage_review needs to for inventory, changes and destination worst paths and fanout. Optional criteria e.g. setup_slack_ns<0,max_fanout>=100 (all must match). critical_review needs check for the worst stored path. fanout_review joins the highest fanout SIGNAL net to its receivers. inventory_history needs to, optional via. region_counts needs bbox_um [left,bottom,right,top] with positive intersection. Respect missing fields and sample limits.",
+            "description": "Read stored EDA facts. metrics needs names. critical ranks sampled paths with delay split (check defaults setup, limit 1 per check). profile adds peak reported slew/load. instance/net need name. pair adds with_instance for distance and shared SIGNAL nets. inventory counts. changes or compare (metrics with names) need to, candidate minus baseline. summary on metrics needs timing and physical aliases. review combines compare, worst paths and master changes with to, timing, physical, to_timing, to_physical. pin_counts needs members. receivers, nearest need name. fanout, largest, nearest use limit. movement needs name and to, turnover needs to. path_map, peak_load (startpoint and endpoint) join physical. path_review takes check and exact endpoints. path_history adds to, optional via. path_trace takes check and exact endpoints, optional via/to and sections (timing,pins,peaks,footprint,increments). net_history takes name, to and optional via. directed needs endpoint, check and a timing supplement. measure takes comma-separated measures (names or comparisons), with to for changes. stage_review needs to for inventory, changes and destination worst paths and fanout. Optional criteria e.g. setup_slack_ns<0,max_fanout>=100 (all must match). critical_review needs check for the worst stored path. fanout_review joins the highest fanout SIGNAL net to its receivers. inventory_history needs to, optional via. region_counts needs bbox_um [left,bottom,right,top] with positive intersection. Respect missing fields and sample limits.",
             "parameters": {
                 "type": "object",
                 "properties": properties,

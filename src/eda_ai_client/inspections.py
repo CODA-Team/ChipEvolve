@@ -26,6 +26,24 @@ def _check(value: str) -> str:
     return {"建立": "setup", "保持": "hold"}.get(value, value.lower())
 
 
+def _trace_request(text: str) -> dict[str, str] | None:
+    match = re.fullmatch(
+        rf"(?:({_CHECK})\s*(?:path trace|trace|路径全量复核)|(?:trace|追踪)\s*({_CHECK})\s*(?:path|路径)?)"
+        rf"\s*(?:from |从)?{_NAME}\s*(?: to |->|→|到)\s*{_NAME}",
+        text,
+        _FLAGS,
+    )
+    if not match:
+        return None
+    return dict(
+        task="path_trace",
+        check=_check(match[1] or match[2]),
+        startpoint=match[3] or match[4],
+        endpoint=match[5] or match[6],
+        sections="pins,peaks,footprint,increments",
+    )
+
+
 def _short(text: str) -> dict[str, Any] | None:
     def match(pattern: str) -> re.Match[str] | None:
         return re.fullmatch(pattern, text, _FLAGS)
@@ -235,7 +253,9 @@ def _inspection(question: str, stages: Mapping[str, str]) -> dict[str, str] | No
                 start, end, request = pair.groups()
             if start not in stages or end not in stages or stages[start] == stages[end]:
                 return None
-            if trace := re.fullmatch(
+            if path_trace := _trace_request(request):
+                opts = dict(path_trace, to=stages[end])
+            elif trace := re.fullmatch(
                 rf"({_CHECK})\s*(?:path history|路径变化|路径追踪)\s*(?:from |从)?{_NAME}\s*(?: to |->|→|到)\s*{_NAME}",
                 request,
                 _FLAGS,
@@ -296,7 +316,7 @@ def _inspection(question: str, stages: Mapping[str, str]) -> dict[str, str] | No
                 opts["via"] = stages[via]
         elif single and single[1] in stages:
             start = single[1]
-            opts = _short(single[2])
+            opts = _trace_request(single[2]) or _short(single[2])
         else:
             return None
         if not opts:
@@ -520,6 +540,76 @@ class StageSession(FactSession):
             )
         return self.inspect(args, schema=schema, supplement=supplement)
 
+    def path_reader(
+        self,
+        stages: list[str],
+        *,
+        startpoint: str,
+        endpoint: str,
+        check: str,
+        supplements: Mapping[str, str] | None = None,
+    ):
+        """Bind an exact path once. Expose just field selection to the caller."""
+        from .path_view import PathReader
+
+        return PathReader(
+            self,
+            stages,
+            startpoint=startpoint,
+            endpoint=endpoint,
+            check=check,
+            supplements=supplements,
+        )
+
+    def trace(
+        self,
+        stages: list[str],
+        *,
+        startpoint: str,
+        endpoint: str,
+        check: str,
+        sections: str | None = None,
+        fields: str | None = None,
+        schema: Mapping[str, Any] | None = None,
+        supplements: Mapping[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """One ordered observation. A missing stage never triggers execution."""
+        if (
+            not isinstance(stages, list)
+            or not 1 <= len(stages) <= 3
+            or any(not isinstance(x, str) or x not in self.stages for x in stages)
+            or len(set(stages)) != len(stages)
+        ):
+            raise ValueError("select one to three distinct bound stages")
+        from .path_view import DEFAULT, field_schema
+
+        if fields is not None:
+            if schema is not None:
+                raise ValueError("choose fields or schema")
+            schema = field_schema(fields, len(stages))
+        if sections is not None and schema is not None:
+            raise ValueError("choose sections or schema")
+        supplements = {} if supplements is None else dict(supplements)
+        if set(supplements) - set(stages) or any(
+            v not in self.supplements for v in supplements.values()
+        ):
+            raise ValueError("expected a bound supplement for each specified stage")
+        args = dict(
+            task="path_trace",
+            check=check,
+            startpoint=startpoint,
+            endpoint=endpoint,
+            sections=DEFAULT if sections is None else sections,
+        )
+        keys = ("snapshot", "via", "to") if len(stages) == 3 else ("snapshot", "to")
+        for key, stage in zip(keys, stages):
+            args[key] = stage
+            if stage in supplements:
+                args["timing" if key == "snapshot" else key + "_timing"] = supplements[
+                    stage
+                ]
+        return self.inspect(args, schema=schema)
+
     def mentions(
         self, question: str, *, kind: str = "instance", stage: str | None = None
     ) -> dict[str, Any]:
@@ -617,6 +707,13 @@ class StageSession(FactSession):
                 options={"to_pin": query["endpoint"]},
                 check=query["check"],
             )
+        if task == "path_trace" and schema is not None:
+            from .path_view import project_trace, sections_for
+
+            args["sections"] = sections_for(
+                schema, 1 + ("via" in args) + ("to" in args)
+            )
+            return project_trace(self.call(args), schema)
         result = self.call(args)
         if result["status"] != "available":
             return result

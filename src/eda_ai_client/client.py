@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -153,13 +154,35 @@ class EdaAiClient:
         run = ticket["run"]["run_id"]
         sid = ticket["snapshot_id"]
         path = "/timing-queries/" + _segment(run)
-        status = self._get(self.data_url, path, {"wait_seconds": wait_seconds},
+        started = time.monotonic()
+        packet = self._get(self.data_url, path, {"wait_seconds": wait_seconds},
                            timeout=max(self.timeout, wait_seconds + 15.0))
+        status = packet.get("data")
+        if (packet.get("contract_version") != "0.2" or packet.get("status") != "available"
+                or packet.get("missing") != [] or packet.get("scope") != {"run_id": run}
+                or not isinstance(status, dict) or not isinstance(status.get("status"), str)
+                or not isinstance(status.get("snapshot_ids"), list)):
+            raise EdaAiError("invalid timing status receipt")
         if status.get("run_id") != run:
             raise EdaAiError("timing run mismatch")
+        if ticket.get("directed") and (status.get("task_id") != sid
+                or status.get("parent_snapshot_id") != ticket["parent_snapshot_id"]):
+            raise EdaAiError("directed timing job identity mismatch")
         if status.get("status") == "succeeded":
             if not status.get("snapshot_ids") and import_result:
-                status = self._post(path + "/import", {})
+                if ticket.get("directed"):
+                    remaining = max(0, wait_seconds - int(time.monotonic() - started))
+                    body = dict(snapshot_id=sid, parent_snapshot_id=ticket["parent_snapshot_id"],
+                                wait_seconds=remaining)
+                    status = self._post(path + "/import", body, timeout=max(self.timeout, remaining + 15.0))
+                    if (status.get("run_id") != run or status.get("status") != "succeeded"
+                            or status.get("task_id") != sid
+                            or status.get("parent_snapshot_id") != ticket["parent_snapshot_id"]):
+                        raise EdaAiError("unexpected directed timing import")
+                    if status.get("import_status") == "waiting_for_writer" and status.get("snapshot_ids") == []:
+                        return status
+                else:
+                    status = self._post(path + "/import", {})
             if (status.get("run_id") != run or status.get("status") != "succeeded"
                     or status.get("snapshot_ids") not in ([[sid]] if import_result else [[], [sid]])):
                 raise EdaAiError("timing result mismatch")

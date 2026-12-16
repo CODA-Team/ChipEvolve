@@ -33,6 +33,33 @@ chip-facts --url "$DATA_URL" --stage "place=$PLACE_ID" --stage "global_route=$RO
 
 也可问“最高扇出至少50且建立裕量低于0纳秒吗？”。只查需要的记录。时间取已存样本中裕量最小的路径，扇出取最高扇出 SIGNAL 网的负载引脚数。返回的 `all_match=false` 表示至少一项条件不成立。缺证据时没有总判断。需要复核时用 `--save proof.json` 保留完整回执包。
 
+## 追踪同一条路径
+
+指定阶段顺序、起点、终点和 setup 或 hold。只要几个值时，用 `--fields` 选择要交付的字段。
+
+```bash
+chip-trace --url "$DATA_URL" --stage "place=$PLACE_ID" --stage "global_route=$ROUTE_ID" \
+  --path "$START_PIN" "$END_PIN" --check setup --fields slack_change_ns,slack_ns,net_count
+```
+
+这条命令只读。缺少样本时返回 `partial` 和具体阶段，不能据此断言路径不存在。已授权原生计算时，在命令末尾加 `--complete-missing "$JOB"` 仅补缺失阶段，或加 `--fresh "$JOB"` 重新计算所有指定阶段。每个独立任务使用新的私有文件名。排队或等待写入后用 `chip-trace --url "$DATA_URL" --resume "$JOB"` 继续取回已提交的结果。可追加 `--fields slack_change_ns`。如提交回复丢失、文件中还没有执行编号，重试相同的原命令和文件。保留任务文件，服务端才能用同一个键去重。
+
+```python
+from eda_ai_client import EdaAiClient, StageSession
+
+session = StageSession(EdaAiClient(data_url=url), {"place": place_id, "global_route": route_id})
+path = dict(startpoint=start_pin, endpoint=end_pin, check="setup")
+order = ["place", "global_route"]
+# 调用方已经知道交付要求
+values = session.trace(order, **path, fields="slack_ns,slack_change_ns")
+# 用户已选定路径，需要模型判断要看哪些证据
+reader = session.path_reader(order, **path)
+tool = reader.tool()  # 模型只选择 fields
+proposal = reader.call({"fields": ["net_count", "instance_count"]})
+```
+
+模型选择只得到 `needs_investigation`，有候选结果时检查 `proposal["evidence"]`。宿主仍需核验问题、字段与适用范围。既定格式可传 `schema=` 或 `--schema FILE`，文件只包含内层 answer 对象的类型契约。单阶段可直接选字段，多阶段的逐阶段字段位于 `stages`。默认展开全部分组，长路径建议显式选字段。更多细节见 [契约](CONTRACT.md#exact-path-traces)。
+
 ## 让宿主处理实例名和功耗任务
 
 已知道快照和实例名，且这一次计算已经获得授权时，只需一条命令。把 `job.json` 放在该任务的专属工作目录。等待超时、进程中断、提交回包丢失都可原样重试。另一次新计算请换新文件。

@@ -182,7 +182,9 @@ def test_analysis_is_explicit_and_resumable(monkeypatch):
         return ticket
 
     monkeypatch.setattr(client, "_post", post)
-    monkeypatch.setattr(client, "_get", lambda *args, **kw: pending.copy())
+    packet = dict(contract_version="0.2", scope={"run_id": "r"}, status="available",
+                  missing=[], data=pending)
+    monkeypatch.setattr(client, "_get", lambda *args, **kw: packet)
     session = StageSession(client, STAGES)
     plan = session.ask("finish worst setup to X/D")
     assert plan["status"] == "needs_analysis" and not events
@@ -193,6 +195,13 @@ def test_analysis_is_explicit_and_resumable(monkeypatch):
     assert client.resume_endpoint(token)["snapshot_ids"] == [] and len(events) == 1
     assert client.resume_endpoint(token, import_result=True)["snapshot_ids"] == ["q"]
     assert events[-1] == ("/timing-queries/r/import", {})
+    for field, value in (("scope", {"run_id": "other"}), ("contract_version", "0"),
+                         ("status", "partial"), ("missing", ["proof"])):
+        original = packet[field]
+        packet[field] = value
+        with pytest.raises(EdaAiError):
+            client.resume_endpoint(token, import_result=True)
+        packet[field] = original
     pending["run_id"] = "unrelated"
     with pytest.raises(EdaAiError):
         client.resume_endpoint(token, import_result=True)
