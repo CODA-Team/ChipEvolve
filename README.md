@@ -2,6 +2,8 @@
 
 [Engineering facts v1](docs/facts-v1.md) 提供只读工程问答、证据收据、合成样例和复核方法。模型可直接读取已存样本的时序路径及延迟分解，也能按原生对象名查一至三个阶段的[连接报告](docs/facts-v1.md#connectivity-reports)。
 
+[原始布线网格](docs/facts-v1.md#routing-grid-ranking)支持按溢出量跨层排名，并一次核对入选网格与同阶段实例的正面积重叠。
+
 独立项目，负责设计事实、快照、查询与独立数据库。安装包名称与原实现保持一致，保留其文件 Git 历史。
 
 指定实验结果通过 `POST /snapshots/from-run` 导入，JSON 为 `{"run_id":"生产任务ID","artifact_id":"快照产物ID"}`。成功响应保留 `snapshot` 与 `record_counts`，并返回持久化的 `import_receipt`。相同请求再次提交会返回已有快照，不重复下载或注册。

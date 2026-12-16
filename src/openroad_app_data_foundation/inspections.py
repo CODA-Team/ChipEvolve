@@ -342,67 +342,83 @@ def _region(book, snap):
     coords = [Fraction(Decimal(v)) for v in raw[1:-1].split(",")]
     if coords[0] >= coords[2] or coords[1] >= coords[3]:
         raise ValueError("bbox_um needs positive width and height")
-    sid = snap["snapshot_id"]
-    conn = book.store.connection_for(sid)
-    summary = snap.get("run_summary", {})
-    count = summary.get("instance_count")
-    meta = inspection_index.catalog(conn, sid)
-    indexed = bool(meta and meta["instances"] is not None)
     scale = _scale(snap)
     edges = [
         (math.floor if i < 2 else math.ceil)(v * scale) for i, v in enumerate(coords)
     ]
-    if any(abs(v) >= 2**63 for v in edges):
-        raise ValueError("bbox_um exceeds integer coordinate range")
-    boxes = inspection_index.boxes(indexed)
-    row = conn.execute(
-        f"""WITH boxes AS ({boxes}),
-        classified AS (SELECT *, x1<x2 AND y1<y2 AND x1<:rx AND x2>:lx AND y1<:ry AND y2>:ly AS hit
-        FROM boxes)
-        SELECT count(*) AS n, count(CASE WHEN typed AND x1<=x2 AND y1<=y2 AND is_macro IN (0,1) THEN 1 END) AS valid,
-            count(CASE WHEN hit AND is_macro=1 THEN 1 END) AS macros,
-            count(CASE WHEN hit AND is_macro=0 THEN 1 END) AS cells
-        FROM classified""",
-        dict(sid=sid, lx=edges[0], ly=edges[1], rx=edges[2], ry=edges[3]),
-    ).fetchone()
-    _cite(
-        book,
-        snap,
-        "region",
-        ("instances", "location", "macro_classification"),
-        declared=count,
-        indexed=row["n"],
-        dbu_per_micron=scale,
-        basis="positive bbox intersection area, partial overlaps included, edge contact excluded",
+    results = _regions_dbu(
+        book, snap, {"region": edges}, book.query["task"] == "region_macros"
     )
-    if type(count) is not int or row["n"] != count or row["valid"] != count:
-        book.missing.append("region.complete_geometry_and_classification")
-        return {}
-    result = dict(standard_cell_count=row["cells"], macro_count=row["macros"])
-    if book.query["task"] == "region_macros":
-        if row["macros"] > 256 or book.missing:
-            book.missing.append("region.complete_macro_list")
-            return {}
-        ids = [
-            r[0]
-            for r in conn.execute(
-                f"""WITH cells AS ({boxes})
-            SELECT record_id FROM cells WHERE is_macro=1 AND x1<x2 AND y1<y2
-              AND x1<:rx AND x2>:lx AND y1<:ry AND y2>:ly""",
-                dict(sid=sid, lx=edges[0], ly=edges[1], rx=edges[2], ry=edges[3]),
-            )
-        ]
-        names = (
-            [r.get("name") for r in book.store.entities_by_ids(sid, ids)] if ids else []
+    return results.get("region", {})
+
+
+def _regions_dbu(book, snap, regions, include_names):
+    """Count all requested rectangles and check completeness in one population scan."""
+    scale = _scale(snap)
+    sid = snap["snapshot_id"]
+    conn = book.store.connection_for(sid)
+    count = snap.get("run_summary", {}).get("instance_count")
+    meta = inspection_index.catalog(conn, sid)
+    boxes = inspection_index.boxes(bool(meta and meta["instances"] is not None))
+    parameters = {"sid": sid}
+    columns = [
+        "count(*) AS n",
+        "count(CASE WHEN typed AND x1<=x2 AND y1<=y2 AND is_macro IN (0,1) THEN 1 END) AS valid",
+    ]
+    for i, edges in enumerate(regions.values()):
+        if any(abs(v) >= 2**63 for v in edges):
+            raise ValueError("bbox_um exceeds integer coordinate range")
+        parameters.update(
+            {name + str(i): v for name, v in zip(("lx", "ly", "rx", "ry"), edges)}
         )
-        if (
-            len(names) != row["macros"]
-            or not all(isinstance(n, str) and n.strip() for n in names)
-            or len(set(names)) != len(names)
-        ):
-            book.missing.append("region.macro_names")
-            return {}
-        result.update(macro_names=sorted(names))
+        # Only the ordinal enters the SQL. All coordinates stay bound parameters.
+        hit = f"x1<:rx{i} AND x2>:lx{i} AND y1<:ry{i} AND y2>:ly{i} AND x1<x2 AND y1<y2"
+        columns.append(f"count(CASE WHEN {hit} AND is_macro=0 THEN 1 END) AS cells{i}")
+        columns.append(f"count(CASE WHEN {hit} AND is_macro=1 THEN 1 END) AS macros{i}")
+        if include_names:
+            columns.append(
+                f"group_concat(CASE WHEN is_macro=1 AND {hit} THEN json_quote(record_id) END) AS ids{i}"
+            )
+    row = conn.execute(
+        f"WITH boxes AS ({boxes}) SELECT {','.join(columns)} FROM boxes", parameters
+    ).fetchone()
+    result = {}
+    for i, (label, box) in enumerate(regions.items()):
+        _cite(
+            book,
+            snap,
+            label,
+            ("instances", "location", "macro_classification"),
+            declared=count,
+            indexed=row["n"],
+            dbu_per_micron=scale,
+            basis="positive bbox intersection area, partial overlaps included, edge contact excluded",
+            **({"bbox_dbu": box} if label != "region" else {}),
+        )
+        if type(count) is not int or row["n"] != count or row["valid"] != count:
+            book.missing.append(label + ".complete_geometry_and_classification")
+            continue
+        n = row[f"macros{i}"]
+        entry = dict(standard_cell_count=row[f"cells{i}"], macro_count=n)
+        if include_names:
+            if n > 256 or book.missing:
+                book.missing.append(label + ".complete_macro_list")
+                continue
+            ids = json.loads("[" + (row[f"ids{i}"] or "") + "]")
+            names = (
+                [r.get("name") for r in book.store.entities_by_ids(sid, ids)]
+                if ids
+                else []
+            )
+            if (
+                len(names) != n
+                or not all(isinstance(k, str) and k.strip() for k in names)
+                or len(set(names)) != len(names)
+            ):
+                book.missing.append(label + ".macro_names")
+                continue
+            entry["macro_names"] = sorted(names)
+        result[label] = entry
     return result
 
 

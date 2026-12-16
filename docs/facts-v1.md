@@ -98,3 +98,19 @@ Use `task=region_macros&bbox_um=[0,0,10,10]` for positive-area instance counts a
 The existing `measure` selector accepts `macro_area_percent`, `max_period_ns`, `min_period_ns`, `virtual_clock_count`, `physical_clock_count` (non-virtual), `max_slack_ns` and `min_slack_ns` with the definitions above. Prefix these or the four inventory fields with `delta_` for destination minus origin. Supply `to` exactly when requesting transitions. Distinct stages must share a design, revision and run. Other fields read the destination when present. A delta includes both operands and separate proofs. Count deltas may be signed. A request comprises 1–8 distinct names or 1–8 comparisons, all combined by AND. Equality and strict inequality differ. A false `all_match` is a measured outcome. Missing evidence gives no verdict.
 
 Tests in `tests/test_stage_facts.py` cover units, ties, evidence damage, transitions, filtered paths, incomplete geometry, microscopic overlap and the macro list bound.
+
+## Routing grid ranking
+
+With a registered native stage and its flow tree configured by `--native-root`, a single read can join ranking to placement.
+
+```bash
+curl -fsS "$URL/snapshots/$SID/facts?task=hotspots&layers=M2,M4&limit=3&detail=full"
+```
+
+- `grid_rank` takes exact, comma-separated layer names and an optional limit from 1 through 10 (default 1). The first three cells here are drawn from M2 and M4 combined. A missing layer blocks the entire ranking. The result includes cell count, positive overflow count, total overflow and ranked cells, even when every overflow is zero.
+- `hotspots` adds standard cell counts, macro counts and sorted macro names. The same snapshot must supply complete location and classification coverage and a unique original database source. Edge contact has zero area. Any missing region evidence or more than 256 matching macros in one region blocks the combined answer. A geometric intersection cannot establish a cause.
+- The only admissible source is a unique producer-declared `reports/<technology>/<design>/<revision>/<stage>.congestion.tsv` under the configured root. Require the native run, design, stage, a registered `inputs/native_manifest.json` source, size and SHA-256. Query supplements and file arguments cannot supply a grid. The service trusts the producer metadata in the registered snapshot.
+- The eight columns are layer, x/y indices, lower x/y edges in DBU, capacity, usage and overflow. Validate unique indices, complete shared rectangular axes from zero, increasing coordinates and finite nonnegative quantities. Overflow is max(usage minus capacity, 0). Sort by decreasing overflow and usage/capacity (zero for zero capacity), then natural layer order and increasing x and y indices. Use the next grid edge or final die boundary for the upper edges. The proof records the selected line numbers, per-layer counts, source digest, DBU scale and per-region evidence.
+- The first scan validates the entire declared file. Reuse the ten highest cells per layer only while file identity, size, nanosecond modification/change times and declared digest match. No persistent index is required. As with other native reads, use a trusted, stable flow tree. Complete coverage refers to the declared grid. An absent or undeclared report cannot be reconstructed from placement.
+
+[grid_fixture.py](../examples/grid_fixture.py) projects a trusted archived OpenDB inventory into a separate physical test fixture. It verifies the collector receipt and output digests and assigns a distinct snapshot ID. Never publish that database as the source snapshot.

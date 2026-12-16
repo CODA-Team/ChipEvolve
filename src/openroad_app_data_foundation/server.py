@@ -352,7 +352,7 @@ class Handler(BaseHTTPRequestHandler):
             if parts[2:] == ["analyses", "instance-power"]:
                 raise ValueError("use the canonical instance-power path")
             if len(parts) == 3 and parts[2] == "facts":
-                return facts(store, parts[1], query)
+                return facts(store, parts[1], query, native_root=getattr(self, "native_root", None))
             client = self.execution_client
             if self.archive_client is not None and self.store.archives and not self.store.connection.execute(
                     'SELECT 1 FROM main.snapshots WHERE snapshot_id = ?', (parts[1],)).fetchone():

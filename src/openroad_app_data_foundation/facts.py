@@ -30,6 +30,8 @@ _METRICS = {"names", "corner", "scene"}
 _TIMING = {"corner", "check", "startpoint", "endpoint", "group", "limit"}
 _TASKS = {
     **inspections.TASKS,
+    "grid_rank": ({"layers", "limit"}, {"layers"}),
+    "hotspots": ({"layers", "limit"}, {"layers"}),
     "metrics": (_METRICS, {"names"}),
     "critical": (_TIMING, set()),
     "profile": (_TIMING, set()),
@@ -634,11 +636,16 @@ class _Book:
         }[task](main)
 
 
-def facts(store, snapshot_id, query):
+def facts(store, snapshot_id, query, *, native_root=None):
     task = _validate(query)
     snapshot = store.snapshot(snapshot_id)
     book = _Book(store, query)
-    answer = book.answer(task, snapshot)
+    if task in ("grid_rank", "hotspots"):
+        from .grid_facts import read
+
+        answer = read(book, snapshot, native_root)
+    else:
+        answer = book.answer(task, snapshot)
     # Compare before interning. A reference is always to a full record in
     # this packet, never to a different request or a mutable global cache.
     conditions = {}

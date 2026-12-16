@@ -329,6 +329,9 @@ in original order, including statements beyond named-clock creation. Read later 
 instance joins its owning instance's placement/orientation, or null for a top-level port.
 native_connection gives connected net ID/name/type and direction using the same original ODB.
 Use fields=pin.position_um,pin.position_success,instance.orientation,native_connection.net_name for these facts together.
+S/facts?task=grid_rank&layers=M2,M4&limit=3&detail=full ranks a pooled top three in the declared stage grid.
+task=hotspots adds positive-area placement counts and exact overlapping macro names for each cell.
+Use explicit layer names and limit 1-10. Check overflow totals before drawing conclusions. Overlap alone establishes no cause.
 S/congestion?layers=<comma-separated layers>&limit=N&offset=N selects the unique original <stage>.congestion.tsv;
 file=<declared eight-column native TSV> selects an explicit report when needed.
 ranks ALL matching grid cells by overflow then utilization descending, natural layer/index ascending.
