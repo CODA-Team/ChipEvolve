@@ -49,11 +49,12 @@ from .timing_reports import timing_report_paths
 from .global_routing import global_route_summary
 from .native_queries import submit_native_query, native_query_result
 from .instance_power import instance_power
+from .power_jobs import submit_power, power_result
 from .timing_queries import (submit_timing_query, timing_query_execution,
                              timing_query_snapshots, timing_query_status)
 from .identity import snapshot_identity, is_query_snapshot
 from .metadata import metadata_view, placement_geometry, recovery_path
-from .envelope import envelope, error_envelope
+from .envelope import envelope, error_envelope, tool_name_for
 from .queries import (
     compare_timing_path,
     list_evidence,
@@ -135,6 +136,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             query = parse_parameters(parsed.path, parsed.query)
             if (self.read_pool is None or parsed.path == "/health"
+                    or tool_name_for(parsed.path) == "instance_power"
                     or parsed.path.startswith(('/native-queries/', '/timing-queries/'))):
                 payload = self._get(parsed.path, query)
             else:
@@ -170,8 +172,15 @@ class Handler(BaseHTTPRequestHandler):
             parts = [urllib.parse.unquote(item) for item in parsed_path.split('/') if item]
             if len(parts) == 4 and parts[0] == 'snapshots' and parts[2] == 'analyses':
                 body = self._read_body()
-                with self.request_lock:
-                    payload = self._execute_analysis(parts[1], parts[3], body)
+                if parts[3] == "instance-power" and tool_name_for(parsed_path) != "instance_power":
+                    raise ValueError("use the canonical instance-power path")
+                if parts[3] == "instance-power" and self.read_pool is not None:
+                    # Power only reads DF. EF owns idempotency and all job writes.
+                    with self._read_store() as reader:
+                        payload = self._execute_analysis(parts[1], parts[3], body, reader)
+                else:
+                    with self.request_lock:
+                        payload = self._execute_analysis(parts[1], parts[3], body)
                 self._send(200, envelope(parsed_path, {}, payload))
                 return
             if len(parts) == 3 and parts[0] == 'timing-queries' and parts[2] == 'import':
@@ -267,6 +276,13 @@ class Handler(BaseHTTPRequestHandler):
             return {"app": "data_foundation", "status": "ok",
                     "source_fingerprint": STARTUP_FINGERPRINT,
                     "database": database}
+        if tool_name_for(path) == "instance_power":
+            if store is not None:
+                raise ValueError("poll power tickets individually, outside read batches")
+            if self.execution_client is None:
+                raise KernelUnavailable("execution service is not configured")
+            sid = [urllib.parse.unquote(p) for p in path.split("/") if p][1]
+            return power_result(self._read_store(), self.execution_client, sid, query)
         store = store if store is not None else self.store
         if path.startswith('/native-queries/'):
             if self.execution_client is None:
@@ -325,6 +341,8 @@ class Handler(BaseHTTPRequestHandler):
             return list_metrics_for_run(store, run_id, query)
         if path.startswith("/snapshots/"):
             parts = [urllib.parse.unquote(item) for item in path.split("/") if item]
+            if parts[2:] == ["analyses", "instance-power"]:
+                raise ValueError("use the canonical instance-power path")
             if len(parts) == 3 and parts[2] == "facts":
                 return facts(store, parts[1], query)
             client = self.execution_client
@@ -564,13 +582,16 @@ class Handler(BaseHTTPRequestHandler):
                 return payload
         raise KeyError("not found")
 
-    def _execute_analysis(self, snapshot_id: str, operation: str, query: dict) -> dict:
+    def _execute_analysis(self, snapshot_id: str, operation: str, query: dict, reader=None) -> dict:
         """Explicit write boundary. Tool-specific implementations are migrated to Toolkits next."""
         if self.store.read_only:
             raise ValueError('database is explicitly read-only')
         if self.execution_client is None:
             raise KernelUnavailable('execution service is not configured')
-        client, store = self.execution_client, self.store
+        client = self.execution_client
+        store = self.store if reader is None else reader
+        if operation == 'instance-power' and 'request_id' in query:
+            return submit_power(store, client, snapshot_id, query)
         if any(not isinstance(key, str) or not isinstance(value, (str, int, float, bool))
                for key, value in query.items()):
             raise ValueError('analysis query options must be scalar strings, numbers or booleans')
@@ -596,6 +617,9 @@ class Handler(BaseHTTPRequestHandler):
             payload = pin_inventory(store, client, snapshot_id, query.pop('name'), query, self.native_root)
         elif operation == 'instance-power':
             payload = instance_power(store, client, snapshot_id, query.pop('name'), query, self.native_root)
+            if payload['native_query']['status'] != 'succeeded':
+                # Even a request for power_w alone must retain the recovery run.
+                return dict(payload, resolution_status='partial', missing_fields=['power_w'])
         elif operation == 'compare-inventory':
             payload = compare_inventory(store, snapshot_id, query.pop('to_snapshot_id'), query, self.native_root, client)
         else:

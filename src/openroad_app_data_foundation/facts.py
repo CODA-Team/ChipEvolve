@@ -55,9 +55,12 @@ def parse_parameters(path, raw):
     from urllib.parse import parse_qs, unquote
 
     strict = unquote(path.rstrip("/").rsplit("/", 1)[-1]) == "facts"
+    parts = [unquote(part) for part in path.split("/") if part]
+    power = parts[2:] == ["analyses", "instance-power"]
+    strict = strict or power
     query = parse_qs(raw, keep_blank_values=strict, strict_parsing=strict)
     if strict and any(len(values) != 1 for values in query.values()):
-        raise ValueError("duplicate fact selector")
+        raise ValueError("duplicate power selector" if power else "duplicate fact selector")
     return {key: values[0] for key, values in query.items()}
 
 

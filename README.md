@@ -90,3 +90,11 @@ This modifies the copy and its file digest. Keep immutable archives intact. The 
 For a scoped numeric request use `GET /snapshots/{id}/facts` with `task=measure` and URL-encoded `measures`. For example, `net_count,setup_slack_ns` reads two values. With `to` set to a different stage of the same run, design and revision, `added_count>3,setup_slack_ns<0` checks the change and destination sample. Only change terms require and permit `to`. Use 1–8 distinct terms, either all observations or all comparisons. The response includes scope, domain, verified values or individual comparisons and their conjunction. A missing dependency produces a partial response without a verdict. Counts check population totals, classifications use native macro flags and paths are limited to stored samples. The broader stage review still requires all sections.
 
 The read-only facts tasks `critical_review`, `fanout_review`, `region_counts` and `inventory_history` use native object IDs, exact geometry boundaries or explicitly ordered scopes. `stage_review` compares two stages of one design, revision and run. It covers exact-name turnover, inventories, destination setup and hold samples, and the highest fanout SIGNAL net. Its optional `criteria` selector compares measured quantities against caller-supplied thresholds. Missing sections suppress the aggregate decision. The same proof receipt covers the selected scopes, predicates and result. No fresh analysis is implied.
+
+## 单实例功耗的提交与恢复
+
+在接入执行服务且允许显式分析的实例中，向 `POST /snapshots/{id}/analyses/instance-power` 提交 `{"name":"top/u[2]","request_id":"unique-job-key"}`。可加原生 `scene`。只接受原始实例名，按原始库、约束、时钟和 RC 设置运行 OpenROAD。提交响应的 `available` 只表示已取得 `data.ticket`。执行服务负责同键去重，键在该执行服务中应全局唯一。丢失回包可用相同键和完全相同请求重试。改参数后须用新键。
+
+把回执中的 `snapshot_id` 放在路径，其他字段作为查询参数，对同一路径发 GET，可加 `wait_seconds=0..120`。单独轮询，不放入批量查询。核对任务摘要后释放数据库连接，再等待执行服务。排队、运行和失败都只返回 `partial` 和执行状态。仅在成功、身份与原始报告的大小和 SHA-256 均匹配、四项原生值有限时提供 W 数值。需要保留原始快照与执行产物。任务定义或输入变化可能使旧回执无法恢复。
+
+无 `request_id` 的旧调用仍同步等待，非成功保留 `native_query` 和原生结果路径，即使只请求 `fields=power_w`。旧调用没有重试去重保障。只读问答不会发起分析。

@@ -36,6 +36,8 @@ def tool_name_for(path: str) -> str:
     if parts[0] == "snapshots":
         if len(parts) == 1:
             return "list_snapshots"
+        if parts[2:] == ["analyses", "instance-power"]:
+            return "instance_power"
         if "compare" in parts:
             return "compare_metric" if parts[-1] == "metrics" else "compare_timing_path"
         tail = parts[2:]
