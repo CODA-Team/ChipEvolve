@@ -83,6 +83,50 @@ status `needs_investigation` with its original question and no verdict.
 No extra read occurs. Replaying the full comparison proofs with a different
 list of checks recomputes all verdicts from the original measurements.
 
+## Stage work lists
+
+Version 0.2.3.dev24 adds `read_sheet(client, run_id, questions=None, *,
+certified=None, saved=None, receipt=None, offline=False)` and `chip-sheet`.
+These use stored reads only. The host controls the service and the approved
+contracts. Never expose `certified` to an untrusted question planner.
+
+- With just a nonempty list of complete question strings, use ordinary stage
+  parsing with the standard flow labels. No default stage is inferred.
+  Items get decimal string IDs starting at 1, including repeated messages.
+- With just a certified nonempty array, read the canonical reports in order.
+  Each record has exactly a unique nonblank string `id`, `question` and
+  inner `answer_schema`. The normal canonical report limitations apply.
+  The host must certify field meanings, order, units, scope, filters and
+  agreement with the entire text. A schema cannot validate arbitrary prose.
+- With both, treat the certified list solely as templates. A new question
+  must match exactly one. Keep the literal prose, stages, units, checks and
+  limits. Only role-bound native names may vary for pin counts (a JSON
+  array of the same length), receivers, shared nets, nearest instances,
+  movement, peak load and directed timing. Reparse all selectors from the
+  new text using the approved schema. Other supported stored reports require
+  identical text. No approximate matches or unapproved fallback.
+- Resolve each needed stage once through `from_run`. Unavailable stages
+  block dependent rows. Conflicting scope identities invalidate the batch.
+  For a directed path only, look up the original run's indexed snapshots
+  with that exact parent and only the specified `to_pin`. Reject ambiguity.
+  The service must independently verify the original timing inputs.
+  Missing supplemental results can require analysis. No job is started.
+- The `eda.stage-sheet.v1` record contains `run_id`, `scopes`, `supplements`,
+  ordered `items`, `results` by ID, `proofs` by fact receipt and `summary`.
+  Only `available` rows have answers. The summary includes `completed`,
+  `total`, `fact_reads` (fact request attempts, excluding scope and catalog
+  reads) and `pending`. Follow up using the original prompt and full row.
+  Clipped shared-net lists and failed output contracts remain unresolved.
+- Pass the saved file as bytes with a separately trusted SHA-256 hex digest.
+  A digest provides integrity only. The caller must know the original source
+  is trusted. For online recovery, pin the same run again and recheck the
+  endpoint catalog. Reuse complete evidence by snapshot and exact selectors,
+  including any supplemental snapshot ID. Recompute the requested projection
+  and retry missing or partial reads. Each new record holds only the evidence
+  used for this request. Offline mode performs no service calls and uses the
+  original scope and supplement bindings. Missing packets stay unresolved.
+  Never carry these packets into a different run. Only templates transfer.
+
 ## Batch reads
 
 SDK 0.2.3.dev17 adds `session.ask_many(questions, *, saved=None)` to both

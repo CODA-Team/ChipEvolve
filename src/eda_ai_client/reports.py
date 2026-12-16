@@ -430,3 +430,70 @@ def path_report(question, stages, schema, *, current, check, order):
         return dict(snapshot=stages[selected[0]], **selectors("path_trace", options))
     except (ValueError, TypeError):
         return None
+
+
+# A checked report may be reused with different native names. Delimiters,
+# surrounding prose, stages, check types, counts and units must stay literal.
+_ROLES = {
+    "pin_counts": ("members", ("members",)),
+    "receivers": ("net", ("name",)),
+    "pair": ("pair", ("name", "with_instance")),
+    "nearest": ("reference", ("name",)),
+    "movement": ("moving", ("name",)),
+    "peak_load": ("path", ("startpoint", "endpoint")),
+    "directed": ("target", ("endpoint",)),
+}
+
+
+def _signature(text, plan):
+    """Separate verified role spans from the unchanged text around them."""
+    task = plan["task"]
+    if task not in _ROLES:
+        return (text,), plan
+    pattern, fields = _ROLES[task]
+    hits = list(re.finditer(_SLOT[pattern], text, _FLAGS))
+    if len(hits) != 1:
+        return None
+    hit = hits[0]
+    fixed = dict(plan)
+    words = []
+    start = 0
+    for index, key in enumerate(fields, 1):
+        words.append(text[start : hit.start(index)])
+        value = hit[index]
+        expected = fixed.pop(key)
+        if key == "members":
+            names = json.loads(value)
+            if names != json.loads(expected) or any(
+                not re.fullmatch(_IDENT, name, _FLAGS) for name in names
+            ):
+                return None
+            fixed["member_count"] = len(names)
+        elif value != expected:
+            return None
+        start = hit.end(index)
+    words.append(text[start:])
+    return tuple(words), fixed
+
+
+def match_report(text, labels, templates):
+    """Require a unique approved contract. Never source names from the example."""
+    if not isinstance(text, str) or not 0 < len(text) <= 4096:
+        return None
+    match = None
+    for example, schema, plan in templates:
+        if not plan or "task" not in plan:
+            continue
+        signature = _signature(example, plan)
+        if not signature or not text.startswith(signature[0][0]):
+            continue
+        # Check the entire new request with the original binding rules too.
+        proposed = compile_report(text, labels, schema)
+        if not proposed or proposed["task"] != plan["task"]:
+            continue
+        if signature != _signature(text, proposed):
+            continue
+        if match is not None:
+            return None
+        match = schema, proposed
+    return match

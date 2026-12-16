@@ -9,6 +9,65 @@ python -m pip install --no-index ./eda_ai_client-*.whl
 python examples/verify_example.py
 ```
 
+## 只有运行号，怎样一次交付多项检查
+
+安装 SDK 0.2.3.dev24。给出数据服务、流程运行号和每项的完整原话。
+
+```bash
+chip-sheet --url "$DATA_URL" --run "$RUN" \
+  'place clocks' '全局布线，哪条网扇出最高？' '从布局到全局布线，实例变化'
+```
+
+要把完成项直接交给调用程序，加 `--save answers.json`。屏幕只列统计、待查原话、文件和摘要。文件必须是新路径。模型只需看到待查项。退出码 0 表示全部可用，2 表示仍有未完成项，1 表示输入或读取出错。程序不会提交 EDA 作业。
+
+```python
+from eda_ai_client import EdaAiClient, read_sheet
+
+batch = read_sheet(EdaAiClient(data_url=url), run_id, questions)
+for item in batch["items"]:
+    result = batch["results"][item["id"]]
+    if result["status"] == "available":
+        print(item["question"], result["answer"], result["receipt"])
+pending = batch["summary"]["pending"]
+```
+
+`questions` 是非空字符串列表。可用 `--questions questions.json` 读取同样的数组。缺少阶段、要求归因或需要新计算的项保留待查。若已收集同一端点的原始条件补查，SDK 会查找唯一匹配并让服务复核来源。
+
+### 同样的工程报表换一批对象
+
+固定工作流可以把已核对的报表放进 `approved.json`。例如下面的报表只交付按包围盒中心曼哈顿距离和名称升序排列的两个近邻及距离。配置者负责事先确认单位、范围、排序、完整性和字段。不要把模型推测或用户上传的格式直接设为可信。
+
+```json
+[
+  {
+    "id": "near",
+    "question": "At place, return the two closest cells to U1, by Manhattan distance. Give names and distances in um.",
+    "answer_schema": {
+      "type": "object",
+      "properties": {
+        "instances": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}, "distance_um": {"type": "number"}}
+          }
+        }
+      }
+    }
+  }
+]
+```
+
+```bash
+chip-sheet --url "$DATA_URL" --run "$RUN" --certified approved.json \
+  --save answers.json \
+  'At place, return the two closest cells to core/U7, by Manhattan distance. Give names and distances in um.'
+```
+
+传新问题时，只有唯一匹配才执行。上例只允许换对象名。额外限制、改单位或改数量都会保留待查。单独传 `--certified approved.json` 则执行原清单。Python 入口使用 `certified=reports`，传入已读取的数组。模板不包含上一轮的答案、快照或回执。
+
+同一次运行重试时，在原命令中加 `--reuse answers.json --receipt "$SHA"`，另选一个新文件保存结果。摘要使用第一次返回并单独保存的值。在线重新确认快照和补查清单，只重取未完成或缺失的事实。另加 `--offline` 后完全不访问服务，仅使用原来精确匹配的证明。详见[清单契约](CONTRACT.md#stage-work-lists)。
+
 ## 先把整批原话交给 SDK
 
 宿主已经选好一份结果时，只需给出完整问题。一次传一组，程序会合并兼容的读取。已答部分直接展示，留在本机的证明可供追问。

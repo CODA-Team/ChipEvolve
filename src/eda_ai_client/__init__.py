@@ -26,6 +26,7 @@ from .questions import compile_question
 from .scan import scan_runs
 from .schemas import TOOL_NAMES, TOOL_SCHEMAS
 from .screen import compile_screen, screen_results, screen_text
+from .sheet import read_sheet
 from .stored_path import StoredPath
 
 __all__ = [
@@ -33,6 +34,7 @@ __all__ = [
     "StoredPath",
     "compile_path_question",
     "scan_runs",
+    "read_sheet",
     "compile_screen",
     "compile_power_budgets",
     "prepare_power_budgets",
