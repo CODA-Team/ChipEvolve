@@ -21,10 +21,12 @@ from .inspections import StageSession, compile_inspection
 from .measurement_questions import prepare_measurements
 from .preparation import prepare_evidence
 from .questions import compile_question
+from .scan import scan_runs
 from .schemas import TOOL_NAMES, TOOL_SCHEMAS
 
 __all__ = [
     "StageSession",
+    "scan_runs",
     "compile_inspection",
     "prepare_evidence",
     "prepare_measurements",

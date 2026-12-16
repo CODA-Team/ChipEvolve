@@ -9,6 +9,38 @@ python -m pip install --no-index ./eda_ai_client-*.whl
 python examples/verify_example.py
 ```
 
+## 一个阶段先用一条命令
+
+已有流程快照时，给出数据服务地址和运行 ID 即可读阶段概览。只关心部分字段时，可以省掉不相关的查询。
+
+```bash
+chip-facts --url "$DATA_URL" --run "$RUN" --brief global_route
+chip-facts --url "$DATA_URL" --run "$RUN" --brief place --fields clocks,max --answer-only
+chip-facts --url "$DATA_URL" --run "$RUN" --ask 'place 时所有时钟周期都不大于 1 ns 吗？'
+```
+
+`max`、`min` 分别取已保存的对应类型检查中裕量最低的一条，包含异步组。完整回执能核对来源。只看实际结果时可用 `--answer-only`。筛选多个运行可以重复指定 `--run`。
+
+```bash
+chip-facts --url "$DATA_URL" --run "$A" --run "$B" --exceptions-only \
+  --ask '从布局到全局布线，实例数和网数是否都没有增加？' --save proofs.json
+```
+
+这条命令对每个运行单独比较两个阶段。`matched` 是满足条件的运行数，`unmatched` 是不满足的运行数，`unavailable` 是未能核实的运行数。遇到后者仍会列出可用结果，并以退出码 2 报告不完整。输出和证明可能包含设计机密，请只保存在授权范围内。
+
+```python
+from eda_ai_client import EdaAiClient, StageSession
+
+def clocks_and_worst(url, run):
+    session = StageSession.from_run(EdaAiClient(data_url=url), run, ["place"])
+    report = session.brief("place", fields="clocks,max")
+    if report["status"] != "available":
+        return report
+    return session.select_brief(report["receipt"], fields="max")
+```
+
+最后一行只复用已核实的记录。自然语言入口支持完整短句，未知条件需进一步调查。宿主已有可信输出格式时，可用 [阶段报告契约](CONTRACT.md#stage-reports) 直接指定字段。
+
 ## 只有运行名时，直接问阶段和对象
 
 ```bash

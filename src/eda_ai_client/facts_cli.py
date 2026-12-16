@@ -10,6 +10,42 @@ from pathlib import Path
 from .client import DEFAULT_DATA_URL, EdaAiClient, EdaAiError
 from .facts import FactSession
 from .inspections import StageSession, compile_inspection
+from .scan import FLOW_STAGES, scan_runs
+
+
+def _scan(client, args):
+    if (
+        args.ask is None
+        or any(
+            x is not None
+            for x in (
+                args.bind,
+                args.result,
+                args.current,
+                args.baseline,
+                args.fields,
+                args.answer_schema,
+            )
+        )
+        or args.answer_only
+    ):
+        raise ValueError(
+            "for repeated runs use --ask, optional --stage, --exceptions-only and --save"
+        )
+    packets = {}
+    report = scan_runs(
+        client,
+        args.run,
+        args.ask,
+        stages=args.stage,
+        exceptions_only=args.exceptions_only,
+        on_proof=packets.__setitem__ if args.save else None,
+    )
+    if args.save:
+        with args.save.open("x", encoding="utf-8") as file:
+            json.dump(packets, file, ensure_ascii=False)
+    print(json.dumps(report, ensure_ascii=False, separators=(",", ":")))
+    return 0 if report["status"] == "available" else 2
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -17,7 +53,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--url", default=DEFAULT_DATA_URL)
     parser.add_argument(
         "--run",
-        help="pin original flow snapshots using the stages named in --ask, or supply --stage NAME",
+        action="append",
+        help="pin a run, repeat for the same stage report or numeric check on several runs",
+    )
+    parser.add_argument(
+        "--exceptions-only",
+        action="store_true",
+        help="for --run checks show only unmatched and unavailable runs",
     )
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--bind", action="append", metavar="ALIAS=SNAPSHOT_ID")
@@ -49,17 +91,29 @@ def main(argv: list[str] | None = None) -> int:
         choices=("instance", "net", "pin"),
         help="object kind for --mentions, default instance",
     )
+    group.add_argument(
+        "--brief",
+        metavar="STAGE",
+        help="one design report, optionally select --fields or --answer-schema",
+    )
+    group.add_argument(
+        "--report",
+        metavar="TEXT",
+        help="host-certified canonical report with --stage and --answer-schema",
+    )
     group.add_argument("--call", help="JSON object or - for stdin")
     group.add_argument(
         "--replay", type=Path, help="offline proof JSON, requires --receipt"
     )
     parser.add_argument("--receipt", help="trusted SHA-256 of the saved fact packet")
     view = parser.add_mutually_exclusive_group()
-    view.add_argument("--fields", help="connectivity fields, e.g. load_count,drivers")
+    view.add_argument(
+        "--fields", help="stage or connectivity fields, e.g. clocks,max,min"
+    )
     view.add_argument(
         "--answer-schema",
         type=Path,
-        help="typed inner answer object for stage --ask or connectivity --replay",
+        help="typed inner answer object for --brief, --report, stage --ask or --replay",
     )
     parser.add_argument(
         "--answer-only",
@@ -77,10 +131,25 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("--candidate requires --result")
         if args.kind is not None and args.mentions is None:
             raise ValueError("--kind requires --mentions")
+        if args.exceptions_only and not args.run:
+            raise ValueError("--exceptions-only needs --run")
+        if args.run and (len(args.run) > 1 or args.exceptions_only):
+            return _scan(client, args)
+        if args.report is not None and (not args.answer_schema or not args.stage):
+            raise ValueError("--report requires --stage and --answer-schema")
+        if args.brief is not None and (
+            args.bind or args.result or not (args.stage or args.run is not None)
+        ):
+            raise ValueError("--brief requires --stage or --run")
         schema = None
         if args.answer_schema or args.fields is not None:
             if not (
-                (args.ask is not None or args.replay)
+                (
+                    args.ask is not None
+                    or args.replay
+                    or args.brief is not None
+                    or args.report is not None
+                )
                 and (args.stage or args.run is not None)
             ):
                 raise ValueError(
@@ -99,23 +168,19 @@ def main(argv: list[str] | None = None) -> int:
                 or args.replay
             ):
                 raise ValueError("--run requires an online stage read")
-            stages = args.stage
+            stages = args.stage or ([args.brief] if args.brief is not None else None)
             if not stages:
-                labels = (
-                    "input",
-                    "floorplan",
-                    "place",
-                    "cts",
-                    "global_route",
-                    "detailed_route",
-                    "finish",
-                )
+                labels = FLOW_STAGES
                 plan = compile_inspection(args.ask, {k: k for k in labels})
                 if not plan:
                     raise ValueError("name the stage in --ask or supply --stage NAME")
                 stages = [plan[k] for k in ("snapshot", "via", "to") if k in plan]
             session = StageSession.from_run(
-                client, args.run, stages, current=args.current, baseline=args.baseline
+                client,
+                args.run[0],
+                stages,
+                current=args.current,
+                baseline=args.baseline,
             )
         elif args.result:
             candidate = None
@@ -149,6 +214,10 @@ def main(argv: list[str] | None = None) -> int:
                     "--mentions needs --stage and --current, without --save"
                 )
             result = session.mentions(args.mentions, kind=args.kind or "instance")
+        elif args.brief is not None:
+            result = session.brief(args.brief, fields=args.fields, schema=schema)
+        elif args.report is not None:
+            result = session.report(args.report, schema)
         elif args.ask is not None:
             result = (
                 session.ask(args.ask, schema=schema)
@@ -163,12 +232,19 @@ def main(argv: list[str] | None = None) -> int:
             if not isinstance(request, dict):
                 raise ValueError("expected a JSON object")
             result = session.call(request)
-        if (args.fields is not None or (args.replay and schema is not None)) and result[
-            "status"
-        ] == "available":
-            result = session.select_links(
-                result["receipt"], fields=args.fields, schema=schema
-            )
+        if (
+            args.brief is None
+            and (args.fields is not None or (args.replay and schema is not None))
+            and result["status"] == "available"
+        ):
+            if result["task"] == "stage_facts":
+                result = session.select_brief(
+                    result["receipt"], fields=args.fields, schema=schema
+                )
+            else:
+                result = session.select_links(
+                    result["receipt"], fields=args.fields, schema=schema
+                )
         if args.save and "receipt" in result:
             with args.save.open("x", encoding="utf-8") as file:
                 json.dump(session.proof(result["receipt"]), file, ensure_ascii=False)

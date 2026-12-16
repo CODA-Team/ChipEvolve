@@ -7,6 +7,7 @@ import math
 import re
 from typing import Any, Mapping
 
+from . import stage_view
 from .client import EdaAiClient
 from .facts import FactSession, selectors
 from .measurement_questions import compile_measurement, prepare_measurements
@@ -293,6 +294,17 @@ def compile_inspection(
     action = _inspection(question, stages)
     if action:
         return action
+    if current:
+        opts = stage_view.short(question.strip().rstrip("?？。"))
+        if opts:
+            try:
+                return dict(
+                    snapshot=stages[current], **selectors(opts.pop("task"), opts)
+                )
+            except ValueError:
+                return None
+    if report := stage_view.scoped(question, stages, current):
+        return report
     return compile_measurement(
         question.strip().rstrip("?？。"), stages, current=current, baseline=baseline
     )
@@ -401,6 +413,7 @@ def _inspection(question: str, stages: Mapping[str, str]) -> dict[str, str] | No
                 _link_request(single[2])
                 or _trace_request(single[2])
                 or _short(single[2])
+                or stage_view.short(single[2])
             )
         else:
             return None
@@ -631,6 +644,50 @@ class StageSession(FactSession):
         session._identities = identity
         return session
 
+    def brief(
+        self,
+        stage: str,
+        *,
+        fields: str | None = None,
+        schema: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """One report, loading only sections required by the caller's contract."""
+        if fields is not None and schema is not None:
+            raise ValueError("choose fields or schema")
+        sections = "inventory,core,clocks,max,min"
+        if fields is not None:
+            if not isinstance(fields, str):
+                raise ValueError("expected comma-separated field names")
+            sections = stage_view.sections_for(fields)
+        if schema is not None:
+            props = schema.get("properties")
+            if not isinstance(props, dict) or schema.get("type") != "object":
+                raise ValueError("expected an object schema")
+            sections = stage_view.sections_for(set(props) - {"evidence_ids"})
+        result = self.inspect(
+            dict(snapshot=stage, task="stage_facts", sections=sections), schema=schema
+        )
+        return stage_view.project(result, fields) if fields is not None else result
+
+    def select_brief(
+        self,
+        receipt: str,
+        *,
+        fields: str | None = None,
+        schema: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Reshape a retained report without resolving a run or reading a service."""
+        if (fields is None) == (schema is None):
+            raise ValueError("choose fields or schema")
+        result = self.replay(self.proof(receipt), receipt=receipt)
+        if result["task"] != "stage_facts":
+            raise ValueError("expected a stage report")
+        if fields is not None:
+            return stage_view.project(result, fields)
+        if result["status"] != "available":
+            return result
+        return _shape(result, dict(result["answer"]), schema)
+
     def links(
         self,
         stages: list[str],
@@ -684,8 +741,9 @@ class StageSession(FactSession):
         labels = list(self.stages)
         first = self.current or labels[0]
         examples = [
+            first + (" 阶段概览" if cn else " stage brief"),
             first
-            + (" 复核最差建立路径" if cn else " review the worst stored setup path")
+            + (" 复核最差建立路径" if cn else " review the worst stored setup path"),
         ]
         examples.append(
             first
@@ -945,13 +1003,17 @@ class StageSession(FactSession):
                 for prefix, stage in (("from_", start), ("to_", args["to"])):
                     if key.startswith(prefix):
                         fields[stage + "_" + key[len(prefix) :]] = val
-        fields["evidence_ids"] = [result["receipt"]]
-        try:
-            answer = _project(fields, schema)
-        except (KeyError, ValueError, TypeError):
-            return dict(
-                status="needs_investigation",
-                receipt=result["receipt"],
-                reason="output contract not satisfied",
-            )
-        return dict(result, answer=answer)
+        return _shape(result, fields, schema)
+
+
+def _shape(result, fields, schema):
+    fields["evidence_ids"] = [result["receipt"]]
+    try:
+        answer = _project(fields, schema)
+    except (KeyError, ValueError, TypeError):
+        return dict(
+            status="needs_investigation",
+            receipt=result["receipt"],
+            reason="output contract not satisfied",
+        )
+    return dict(result, answer=answer)

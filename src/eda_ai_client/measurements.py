@@ -20,6 +20,34 @@ PHYSICAL = CHANGES | {
 }
 
 
+_STAGE_TIMING = {
+    "min_period_ns",
+    "max_period_ns",
+    "virtual_clock_count",
+    "physical_clock_count",
+    "max_slack_ns",
+    "min_slack_ns",
+}
+_STAGE_PHYSICAL = {
+    "macro_area_percent",
+    "instance_count",
+    "standard_cell_count",
+    "macro_count",
+    "net_count",
+}
+_DELTAS = {"delta_" + k for k in _STAGE_TIMING | _STAGE_PHYSICAL}
+TRANSITIONS = CHANGES | _DELTAS
+
+
+def origin_domains(measures: str) -> set[str]:
+    fields = measure_fields(measures)
+    initial = {k.removeprefix("delta_") for k in fields & _DELTAS}
+    result = {"physical"} if fields & CHANGES or initial & _STAGE_PHYSICAL else set()
+    if initial & _STAGE_TIMING:
+        result.add("timing")
+    return result
+
+
 def measure_fields(measures: str) -> set[str]:
     if not isinstance(measures, str):
         raise ValueError("expected comma-separated field names or comparisons")
@@ -32,10 +60,18 @@ def measure_fields(measures: str) -> set[str]:
         match = re.fullmatch(
             r"([a-z_]+)(?:(<=|>=|<|>|=)(-?[0-9]{1,12}(?:\.[0-9]{1,12})?))?", term
         )
-        if not match or match[1] not in (TIMING | PHYSICAL):
+        if not match or match[1] not in (
+            TIMING | PHYSICAL | _STAGE_TIMING | _STAGE_PHYSICAL | _DELTAS
+        ):
             raise ValueError("invalid measurement field or comparison")
-        if match[2] and match[1] not in TIMING and not match[3].isdigit():
-            raise ValueError("count thresholds require unsigned integers")
+        if (
+            match[2]
+            and not match[1].endswith(("_ns", "_percent"))
+            and not (
+                match[3].removeprefix("-") if match[1] in _DELTAS else match[3]
+            ).isdigit()
+        ):
+            raise ValueError("expected an integer count (signed for changes)")
         fields.add(match[1])
         tests.add(bool(match[2]))
     if len(tests) != 1:
@@ -44,10 +80,14 @@ def measure_fields(measures: str) -> set[str]:
 
 
 def measurement_domains(measures: str) -> set[str]:
-    """Required destination capabilities. A transition also needs a physical origin."""
+    """Required destination capabilities. See origin_domains for transitions."""
     fields = measure_fields(measures)
+    fields.update(k.removeprefix("delta_") for k in fields & _DELTAS)
     return {
         key
-        for key, names in (("timing", TIMING), ("physical", PHYSICAL))
+        for key, names in (
+            ("timing", TIMING | _STAGE_TIMING),
+            ("physical", PHYSICAL | _STAGE_PHYSICAL),
+        )
         if fields & names
     }

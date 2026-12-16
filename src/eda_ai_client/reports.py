@@ -260,6 +260,10 @@ def compile_report(
         if schema.get("type") != "object" or not isinstance(props, dict):
             return None
         fields = set(props) - {"evidence_ids"}
+        from .stage_view import canonical
+
+        if brief := canonical(question, stages, current, fields):
+            return brief
         members = set(props.get("instances", {}).get("items", {}).get("properties", {}))
         # An owner aggregation never counts ports. Permit this clarification
         # only for a request about receiving instances.

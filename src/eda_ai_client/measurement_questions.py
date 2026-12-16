@@ -375,6 +375,98 @@ def _term(text: str) -> str:
     return field + _OPS[op] + ("-" if sign else "") + n
 
 
+def _stage_test(text, stages, current):
+    """Bind explicit all-clock, path_type and change predicates as measure terms."""
+    limits = r"([0-9]{1,12}(?:\.[0-9]{1,12})?)"
+    flags = re.I | re.ASCII
+    m = re.fullmatch(
+        r"is (?:the )?(\w+)(?:'s)? worst (max|min) slack (strictly better|strictly worse|no worse|no better) than (?:at )?(\w+)",
+        text,
+        flags,
+    )
+    if m:
+        end, kind, direction, start = m.groups()
+        op = {
+            "strictly better": ">",
+            "strictly worse": "<",
+            "no worse": ">=",
+            "no better": "<=",
+        }[direction.lower()]
+        return start, end, f"delta_{kind.lower()}_slack_ns{op}0"
+
+    # Keep a repeated bilingual label only if both spellings bind the same scope.
+    for label, key in _LABELS.items():
+        if key in stages:
+            text = re.sub(rf"^{label} +{key}(?= |时|是否)", key, text)
+    text = re.sub(r"^(?i:does|is|are) ", "", text)
+    text = re.sub(
+        r"^([a-zA-Z][a-zA-Z0-9_]*|布局|全局布线|全局路由|详细布线|详细路由|布图规划) +时",
+        r"\1时",
+        text,
+    )
+    start, end, tail = _scope(text, stages, current)
+    tail = tail.lower().strip(" ,，.").removesuffix("吗").strip()
+    if end:
+        counts = {
+            "实例数": "instance",
+            "网数": "net",
+            "网络数": "net",
+            "宏数": "macro",
+            "标准单元数": "standard_cell",
+        }
+        m = re.fullmatch(
+            r"((?:实例数|网数|网络数|宏数|标准单元数)(?:[和与、](?:实例数|网数|网络数|宏数|标准单元数))*)(?:是否)?(?:都|均)?(没有增加|没有减少|增加了?|减少了?|不变)",
+            tail,
+        )
+        if m:
+            op = {
+                "没有增加": "<=",
+                "没有减少": ">=",
+                "增加": ">",
+                "减少": "<",
+                "不变": "=",
+            }[m[2].removesuffix("了")]
+            parts = re.split("[和与、]", m[1])
+            return start, end, ",".join(f"delta_{counts[k]}_count{op}0" for k in parts)
+        return None
+
+    def quantifier(field, op, value):
+        if op == "=":
+            return ",".join(k + "_" + field + op + value for k in ("min", "max"))
+        return ("max_" if op.startswith("<") else "min_") + field + op + value
+
+    m = re.fullmatch(
+        rf"(?:所有时钟(?:的)?周期(?:是否)?(?:都|均)?|(?:all clock periods|every clock period) ) *({_OP}) *{limits} *(?:ns|纳秒|nanoseconds?)",
+        tail,
+    )
+    if m:
+        return start, end, quantifier("period_ns", _OPS[m[1]], m[2])
+    m = re.fullmatch(
+        rf"(?:(?:the )?(?:sum of (?:placed )?macro (?:box|bbox) areas|total macro (?:box|bbox) area) |宏(?:框|包围盒)总面积(?:是否)?) *({_OP}) *(?:核心区面积的 *)?{limits} *(?:percent|%)(?: of (?:the )?core area)?",
+        tail,
+    )
+    if m and ("核心区面积" in tail or "core area" in tail):
+        return start, end, "macro_area_percent" + _OPS[m[1]] + m[2]
+    m = re.fullmatch(
+        r"(?:have )?non[- ]?negative slack in (?:both )?(?:the )?(?:stored )?(max and min|min and max|min|max) (?:checks|paths|reports)",
+        tail,
+    )
+    if m:
+        return start, end, ",".join(k + "_slack_ns>=0" for k in m[1].split(" and "))
+    m = re.fullmatch(
+        rf"(?:the )?(?:worst (max|min) slack|最差 *(max|min) *裕量(?:是否)?) *({_OP}) *(-?){limits} *(?:ns|纳秒|nanoseconds?)",
+        tail,
+    )
+    if m:
+        return start, end, (m[1] or m[2]) + "_slack_ns" + _OPS[m[3]] + m[4] + m[5]
+    if re.fullmatch(
+        r"(?:是否)?(?:存在|有)(?:非虚拟时钟(?:且(?:同时)?有|和)虚拟时钟|虚拟时钟(?:且(?:同时)?有|和)非虚拟时钟)|have both (?:virtual and non[- ]virtual|non[- ]virtual and virtual) clocks",
+        tail,
+    ):
+        return start, end, "physical_clock_count>0,virtual_clock_count>0"
+    return None
+
+
 def compile_measurement(
     text: str,
     stages: Mapping[str, str],
@@ -393,6 +485,17 @@ def compile_measurement(
             lambda m: m[1] if m[1] in stages else m[0],
             text,
         )
+        if stage_test := _stage_test(text, stages, current):
+            start, end, measures = stage_test
+            measure_fields(measures)
+            if start not in stages or (
+                end and (end not in stages or stages[start] == stages[end])
+            ):
+                return None
+            result = dict(snapshot=stages[start], task="measure", measures=measures)
+            if end:
+                result["to"] = stages[end]
+            return result
         start, end, tail = _scope(text, stages, current)
         tail = re.sub(" +", " ", tail.lower().strip("。?.？ ,，"))
         tail = re.sub(r"^(?:the |当前(?:已保存的样本中[，,]|的)?)", "", tail)

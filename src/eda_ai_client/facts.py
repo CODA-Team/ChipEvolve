@@ -9,7 +9,7 @@ from collections import OrderedDict
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping
 
-from .measurements import CHANGES, measure_fields
+from .measurements import TRANSITIONS, measure_fields
 
 if TYPE_CHECKING:
     from .client import EdaAiClient
@@ -39,6 +39,8 @@ TASKS = {
     "critical_review": ({"check", "group", "corner"}, {"check"}),
     "inventory_history": ({"via", "to"}, {"to"}),
     "region_counts": ({"bbox_um"}, {"bbox_um"}),
+    "region_macros": ({"bbox_um"}, {"bbox_um"}),
+    "stage_facts": ({"sections"}, {"sections"}),
     "instance_links": ({"name", "limit", "via", "to"}, {"name"}),
     "macro_links": ({"name", "limit", "via", "to"}, {"name"}),
     "net_links": ({"name", "limit", "via", "to"}, {"name"}),
@@ -110,7 +112,7 @@ def _bbox(value: Any) -> str:
     if isinstance(value, (list, tuple)) and all(type(x) in (float, int) for x in value):
         value = json.dumps(value, allow_nan=False, separators=(",", ":"))
     if not isinstance(value, str) or not re.fullmatch(
-        r"\[ *-?[0-9]{1,10}(?:\.[0-9]{1,12})? *(?:, *-?[0-9]{1,10}(?:\.[0-9]{1,12})? *){3}\]",
+        r"\[ *-?[0-9]{1,10}(?:\.[0-9]{1,18})? *(?:, *-?[0-9]{1,10}(?:\.[0-9]{1,18})? *){3}\]",
         value,
     ):
         raise ValueError("bbox_um needs four decimal micron coordinates")
@@ -128,6 +130,20 @@ def selectors(task: str, options: Mapping[str, Any]) -> dict[str, str]:
         raise ValueError(
             f"{task} requires {sorted(required)} and accepts {sorted(allowed)}"
         )
+    if task == "stage_facts":
+        names = (
+            options["sections"].split(",")
+            if isinstance(options["sections"], str)
+            else []
+        )
+        if (
+            not names
+            or len(set(names)) != len(names)
+            or set(names) - {"inventory", "core", "clocks", "max", "min"}
+        ):
+            raise ValueError(
+                "select distinct inventory, core, clocks, max, min sections"
+            )
     if task.endswith("_links") and "via" in options and "to" not in options:
         raise ValueError("an intermediate stage requires a destination")
     if task == "path_trace":
@@ -154,8 +170,8 @@ def selectors(task: str, options: Mapping[str, Any]) -> dict[str, str]:
                 raise ValueError("limit must be an integer from 1 to 10")
         if key == "measures":
             fields = measure_fields(value)
-            if bool(fields & CHANGES) != ("to" in options):
-                raise ValueError("supply to exactly when measuring instance changes")
+            if bool(fields & TRANSITIONS) != ("to" in options):
+                raise ValueError("supply to exactly when measuring changes")
         if key == "criteria":
             if not isinstance(value, str):
                 raise ValueError("expected stage review conditions")
@@ -484,7 +500,7 @@ class FactSession:
             "type": "function",
             "name": "chip_facts",
             "strict": False,
-            "description": "Read stored EDA facts. metrics needs names. critical ranks sampled paths with delay split (check defaults setup, limit 1 per check). profile adds peak reported slew/load. instance/net need name. pair adds with_instance for distance and shared SIGNAL nets. inventory counts. changes or compare (metrics with names) need to, candidate minus baseline. summary on metrics needs timing and physical aliases. review combines compare, worst paths and master changes with to, timing, physical, to_timing, to_physical. instance_links, macro_links, net_links take name. shared_links adds with_instance. All accept limit, to and optional via. pin_counts needs members. receivers, nearest need name. fanout, largest, nearest use limit. movement needs name and to, turnover needs to. path_map, peak_load (startpoint and endpoint) join physical. path_review takes check and exact endpoints. path_history adds to, optional via. path_trace takes check and exact endpoints, optional via/to and sections (timing,pins,peaks,footprint,increments). net_history takes name, to and optional via. directed needs endpoint, check and a timing supplement. measure takes comma-separated measures (names or comparisons), with to for changes. stage_review needs to for inventory, changes and destination worst paths and fanout. Optional criteria e.g. setup_slack_ns<0,max_fanout>=100 (all must match). critical_review needs check for the worst stored path. fanout_review joins the highest fanout SIGNAL net to its receivers. inventory_history needs to, optional via. region_counts needs bbox_um [left,bottom,right,top] with positive intersection. Respect missing fields and sample limits.",
+            "description": "Read stored EDA facts. metrics needs names. critical ranks sampled paths with delay split (check defaults setup, limit 1 per check). profile adds peak reported slew/load. instance/net need name. pair adds with_instance for distance and shared SIGNAL nets. inventory counts. changes or compare (metrics with names) need to, candidate minus baseline. summary on metrics needs timing and physical aliases. review combines compare, worst paths and master changes with to, timing, physical, to_timing, to_physical. instance_links, macro_links, net_links take name. shared_links adds with_instance. All accept limit, to and optional via. pin_counts needs members. receivers, nearest need name. fanout, largest, nearest use limit. movement needs name and to, turnover needs to. path_map, peak_load (startpoint and endpoint) join physical. path_review takes check and exact endpoints. path_history adds to, optional via. path_trace takes check and exact endpoints, optional via/to and sections (timing,pins,peaks,footprint,increments). net_history takes name, to and optional via. directed needs endpoint, check and a timing supplement. measure takes comma-separated measures (names or comparisons), with to for changes. stage_review needs to for inventory, changes and destination worst paths and fanout. Optional criteria e.g. setup_slack_ns<0,max_fanout>=100 (all must match). critical_review needs check for the worst stored path. fanout_review joins the highest fanout SIGNAL net to its receivers. inventory_history needs to, optional via. stage_facts takes comma-separated sections inventory,core,clocks,max,min. region_macros adds macro names. region_counts needs bbox_um [left,bottom,right,top] with positive intersection. Respect missing fields and sample limits.",
             "parameters": {
                 "type": "object",
                 "properties": properties,
