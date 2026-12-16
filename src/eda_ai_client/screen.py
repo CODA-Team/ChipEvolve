@@ -352,6 +352,7 @@ def screen_results(
     maximum: str | None = None,
     tradeoffs: bool = False,
     loss_ps: str | None = None,
+    checks: tuple[str, ...] | list[str] = (),
     where: str = "",
     eligible: set[str] | None = None,
     proofs: Mapping[str, dict] | None = None,
@@ -367,12 +368,22 @@ def screen_results(
     Use tradeoffs=True instead of an extremum for a candidate frontier and
     power savings at increasing worst-slack loss budgets. Supply loss_ps
     as comma-separated nonnegative decimal values to evaluate specific limits.
+    With tradeoffs, use checks for independent questions against every eligible
+    row, irrespective of the frontier or power steps. Inspect each status
+    in answer["checks"]. An unresolved question has no matches field.
     """
     if (
         type(tradeoffs) is not bool
         or sum((minimum is not None, maximum is not None, tradeoffs)) != 1
     ):
         raise ValueError("specify exactly one minimum, maximum or tradeoffs")
+    if not isinstance(checks, (tuple, list)) or any(
+        not isinstance(q, str) or not q.strip() for q in checks
+    ):
+        raise ValueError("expected separate nonempty PPA questions")
+    checks = tuple(checks)
+    if checks and not tradeoffs:
+        raise ValueError("checks require tradeoffs")
     metric = minimum if minimum is not None else maximum
     if not tradeoffs and (not isinstance(metric, str) or metric not in _FIELDS):
         raise ValueError(f"choose one of {_NAMES}")
@@ -460,8 +471,11 @@ def screen_results(
         try:
             base, current_context = _values(reference, "baseline", packet)
             values, other = _values(frame, "candidate", packet)
-            if current_context != other or (
-                context is not None and context != current_context
+            if (
+                packet["data"]["proof"]["baseline.WS"]["snapshot"]
+                != packet["data"]["scope"]
+                or current_context != other
+                or (context is not None and context != current_context)
             ):
                 raise EdaAiError(
                     "inconsistent measurements across candidate comparisons"
@@ -508,6 +522,10 @@ def screen_results(
     answer = None
     if not unavailable and tradeoffs:
         answer = tradeoff_answer(base, rows, budgets)
+        if checks:
+            from .ppa_checks import cohort_checks
+
+            answer["checks"] = list(cohort_checks(checks, base, rows))
     elif not unavailable:
         extreme = (min if minimum is not None else max)(
             (row["values"][metric] for row in rows), default=None

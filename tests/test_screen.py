@@ -5,6 +5,7 @@ import json
 from copy import deepcopy
 
 import pytest
+
 from eda_ai_client import (
     EdaAiClient,
     EdaAiError,
@@ -76,7 +77,7 @@ def compare(a, b, params, mutate=None):
     ).hexdigest()
     return dict(
         data=dict(data, receipt=digest),
-        scope=scope,
+        scope=data["scope"],
         status="partial" if data["missing_fields"] else "available",
         missing=data["missing_fields"],
         tool="engineering_facts",
@@ -210,6 +211,7 @@ def test_partial_never_publishes_extremum(cohort, monkeypatch, failure):
 @pytest.mark.parametrize(
     "mutate",
     [
+        lambda d: d.update(scope=dict(d["scope"], stage="place")),
         lambda d: d["proof"]["candidate.WS"].update(raw_value=0),
         lambda d: d["proof"]["candidate.WS"]["snapshot"].update(
             snapshot_id="db-r", run_id="r"
@@ -567,3 +569,102 @@ def test_cli_tradeoffs_and_budget_replay(cohort, tmp_path, capsys):
     assert "最多损失 100 ps" in capsys.readouterr().out
     assert main([*args, "--min", "AREA", "--loss-ps", "10"]) == 1
     assert len(calls) == 3
+
+
+def test_independent_conditions_share_the_read_and_keep_every_eligible_row(cohort):
+    base, rows, calls = cohort
+    packets = {}
+    questions = [
+        "功耗下降",
+        "功耗下降且建立裕量损失不超过100ps",
+        "功耗下降且建立裕量损失小于100ps",
+        "候选功耗低于1W",
+        "为什么面积没变",
+        "功耗下降且通过独立验证",
+        "功耗下降",
+    ]
+    report = screen_results(
+        EdaAiClient(),
+        base,
+        rows,
+        tradeoffs=True,
+        loss_ps="0",
+        eligible={"a", "b"},
+        checks=questions,
+        on_proof=packets.__setitem__,
+    )
+    assert report["status"] == "available" and len(calls) == len(packets) == 3
+    answer = report["answer"]
+    assert answer["frontier"] == answer["choices"][0]["runs"] == ["b"]
+    data = answer["checks"]
+    assert [r["question"] for r in data] == questions
+    assert [r.get("matches") for r in data] == [
+        ["a", "b"],
+        ["a", "b"],
+        ["b"],
+        [],
+        None,
+        None,
+        ["a", "b"],
+    ]
+    assert data[1]["evaluations"][0]["checks"][1]["actual"] == "-0.1"
+    assert (
+        data[1]["evaluations"][0]["matched"]
+        and not data[2]["evaluations"][0]["matched"]
+    )
+    assert data[4] == dict(question=questions[4], status="needs_investigation")
+    assert "待核对" in screen_text(report) and "a、b" in screen_text(report)
+    again = screen_results(
+        EdaAiClient(),
+        base,
+        rows,
+        tradeoffs=True,
+        checks=("候选功耗>2W", "保持裕量不变"),
+        proofs=packets,
+        eligible={"a", "b"},
+    )
+    assert [c["matches"] for c in again["answer"]["checks"]] == [[], ["a", "b"]]
+    assert len(calls) == 3
+
+
+def test_conditions_all_ineligible_distinct_from_missing_or_unsupported(cohort):
+    base, rows, calls = cohort
+    report = screen_results(
+        EdaAiClient(),
+        base,
+        rows,
+        tradeoffs=True,
+        checks=("功耗下降", "原因"),
+        eligible=set(),
+    )
+    yes, unknown = report["answer"]["checks"]
+    assert yes["status"] == "available" and yes["matches"] == yes["evaluations"] == []
+    assert "matches" not in unknown and len(calls) == 3
+
+
+@pytest.mark.parametrize("checks", ["功耗下降", None, [1], ["  "], {"a": 1}])
+def test_bad_check_container_does_not_read(cohort, checks):
+    base, rows, calls = cohort
+    with pytest.raises(ValueError):
+        screen_results(EdaAiClient(), base, rows, tradeoffs=True, checks=checks)
+    assert not calls
+
+
+def test_conditions_require_cohort_and_complete_evidence(cohort, monkeypatch):
+    base, rows, calls = cohort
+    with pytest.raises(ValueError):
+        screen_results(EdaAiClient(), base, rows, minimum="AREA", checks=("功耗下降",))
+    assert not calls
+    original = EdaAiClient._get
+
+    def missing(client, url, path, params):
+        if params["to"] == "db-c":
+            raise EdaAiError("gone")
+        return original(client, url, path, params)
+
+    monkeypatch.setattr(EdaAiClient, "_get", missing)
+    r = screen_results(
+        EdaAiClient(), base, rows, tradeoffs=True, checks=("功耗下降",), eligible={"a"}
+    )
+    assert r["answer"] is None and r["status"] == "partial"
+    assert "a、b" not in screen_text(r)

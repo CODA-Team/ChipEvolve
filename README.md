@@ -49,6 +49,8 @@ again = session.ask_many(["功耗下降超过10微瓦吗？"], saved=batch["proo
 
 追问也可沿用比较对象的全称，例如“候选运行的功耗比基线方案低吗”“候选的建立松弛量大于基线的建立松弛量吗”“候选的面积或总功耗是否低于基线”。若比较绝对值和变化量，分别说清楚所指对象。无须先让模型把原话翻译成条件式。
 
+已固定同一来源和一组候选时，可用一次 `screen_results(client, baseline, candidates, tradeoffs=True, checks=["功耗下降", "候选建立裕量>38ps"])` 分别列出所有匹配者。先看整组证据是否齐全，再检查 `answer["checks"]` 里每个问题的状态。没有匹配者与问题待查分开返回。前沿之外的候选也会参与判断。详见[分组条件](CONTRACT.md#cohort-conditions)。
+
 ## 看全局布线的网格和重叠实例
 
 ```bash

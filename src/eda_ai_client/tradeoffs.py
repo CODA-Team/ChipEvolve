@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from bisect import bisect_right
 from decimal import Decimal, localcontext
@@ -189,5 +190,14 @@ def describe_tradeoffs(report, header):
             if row["dominated_by"] is not None:
                 items.append(f"{row['dominated_by']} 各项均不差且至少一项更好")
             lines.append(row["run_id"] + " 与基线相比，" + "，".join(items) + "。")
+    if "checks" in answer:
+        lines.append("以下条件对筛选范围内所有候选分别判断，不受省电门槛或前沿限制。")
+        for item in answer["checks"]:
+            question = json.dumps(item["question"], ensure_ascii=False)
+            if item["status"] != "available":
+                lines.append(f"{question} 待核对。")
+            else:
+                matches = "、".join(item["matches"]) or "无"
+                lines.append(f"{question} 满足条件的候选为{matches}。")
     lines.append("这里只比较实测值，不推断原因。独立验证和采用仍需另行判断。")
     return "\n".join(lines)

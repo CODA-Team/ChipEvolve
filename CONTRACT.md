@@ -44,6 +44,25 @@ A candidate-minus-baseline expression cannot assign the candidate role
 to an unqualified absolute bound later in the question. An explicit
 savings threshold applies only to power or instance area.
 
+### Cohort conditions
+
+In 0.2.3.dev22 pass `checks` as a list or tuple of separate nonempty
+questions to `screen_results(..., tradeoffs=True)`. Each is an independent
+test on all eligible candidates remaining after any explicit `where`
+filter. Neither Pareto dominance nor the power step policy filters the
+answers. All candidates, including exclusions, still require evidence.
+Missing evidence keeps the entire answer null.
+
+For a complete screen, `answer.checks` follows input order and preserves
+duplicates. Inspect each item's status separately from the measurement
+status. An available item lists matching run IDs in cohort order and
+`evaluations` with the per-run comparison operands and verdicts. Read
+the source receipt from the corresponding row by run ID. An empty match
+list is conclusive only for the evaluated scope. An unsupported item has
+status `needs_investigation` with its original question and no verdict.
+No extra read occurs. Replaying the full comparison proofs with a different
+list of checks recomputes all verdicts from the original measurements.
+
 ## Batch reads
 
 SDK 0.2.3.dev17 adds `session.ask_many(questions, *, saved=None)` to both

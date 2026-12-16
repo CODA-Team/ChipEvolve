@@ -489,14 +489,8 @@ def _verify(check, row, data, expected):
     return [origin, target], candidate, base
 
 
-def checked(check: Check, row, packet, expected):
-    """A derived answer cites a raw receipt. Recompute on each replay."""
-    if row["status"] != "available":
-        return {k: v for k, v in row.items() if k != "answer"}
-    try:
-        ids, values, base = _verify(check, row, packet["data"], expected)
-    except (KeyError, IndexError, TypeError, AttributeError) as e:
-        raise EdaAiError("incomplete final measurement for condition") from e
+def _evaluate(check, values, base):
+    """Use original decimal readings, never rounded or displayed deltas."""
     terms = []
     with localcontext() as ctx:
         ctx.prec = 700
@@ -518,14 +512,42 @@ def checked(check: Check, row, packet, expected):
                 item["limit_field"] = t.limit
             terms.append(item)
     matched = (all if check.mode == "all" else any)(t["matched"] for t in terms)
+    return dict(mode=check.mode, matched=matched, checks=terms)
+
+
+def cohort_checks(questions, base, rows):
+    """Evaluate independent conditions across a complete, already verified cohort."""
+    for question in questions:
+        check = parse(question, paired=True)
+        if check is None:
+            yield dict(question=question, status="needs_investigation")
+            continue
+        readings = [
+            dict(run_id=r["run_id"], **_evaluate(check, r["values"], base))
+            for r in rows
+        ]
+        yield dict(
+            question=question,
+            status="available",
+            matches=[r["run_id"] for r in readings if r["matched"]],
+            evaluations=readings,
+        )
+
+
+def checked(check: Check, row, packet, expected):
+    """A derived answer cites a raw receipt. Recompute on each replay."""
+    if row["status"] != "available":
+        return {k: v for k, v in row.items() if k != "answer"}
+    try:
+        ids, values, base = _verify(check, row, packet["data"], expected)
+    except (KeyError, IndexError, TypeError, AttributeError) as e:
+        raise EdaAiError("incomplete final measurement for condition") from e
     return dict(
         snapshot=row["snapshot"],
         task="ppa_check",
         status="available",
         answer=dict(
-            matched=matched,
-            mode=check.mode,
-            checks=terms,
+            **_evaluate(check, values, base),
             snapshot_ids=ids,
             measurements=row["answer"],
         ),
