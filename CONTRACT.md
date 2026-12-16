@@ -618,3 +618,14 @@ Version 0.2.3.dev13 adds `StageSession.for_question(client, run_id, question, *,
 An unrecognized read or inconsistent selection raises `ValueError` before lookup. Missing or ambiguous flow identity raises `EdaAiError`. `session.pinned_scopes()` returns copies of the original snapshot, design, revision, run and stage identifiers in binding order. An alias-only session has no original flow identity and raises `ValueError`. A downstream reader should compare all five identifiers before using the evidence. The API does not grant analysis or write permissions.
 
 Bilingual report requests may combine sections or list the fields of an entire section in any order. Each field must use its native unit, e.g. slack in ns, coordinates in µm and area in µm². “Minimum-slack path from the stored max checks” selects the least slack among max checks. Thresholds and stage changes retain their comparison direction. A yes/no label requires a complete predicate. Unknown modifiers, duplicated sections and conflicting stages cannot be discarded to complete a read. This vocabulary is bounded. If it does not cover a request, preserve the question for clarification or investigation. The wire contract remains 0.2.
+
+### Single-result timing questions
+
+SDK 0.2.3.dev14 recognizes a single check before or after its metric in
+`compile_question` and `FactSession.ask`. For example, `hold 的最差裕量` requests
+the signed HOLD_WS and `TNS on the hold side` requests HOLD_TNS. Explicit
+WNS remains clipped at zero. A check spanning a list such as `hold WS and TNS`
+is ambiguous. Supply each fully qualified name. Queries with extra conditions,
+control characters or unresolved stages do not qualify for this direct read.
+Common conversational openings can refer to the one supplied result.
+No freshness lookup, new analysis or comparison is implied.

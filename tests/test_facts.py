@@ -361,3 +361,79 @@ def test_null_candidate_cannot_be_ignored(tmp_path, calls):
         main(["--result", str(path), "--candidate", str(candidate), "--ask", "WS"]) == 1
     )
     assert not calls
+
+
+@pytest.mark.parametrize(
+    "question,name",
+    [
+        ("能发我下 hold 的最差裕量吗？", "HOLD_WS"),
+        ("For hold checks, what's our WNS?", "HOLD_WNS"),
+        ("TNS on the hold side", "HOLD_TNS"),
+        ("I need the signed slack for setup", "WS"),
+        ("现在的总功耗有多少？", "POWER_TOTAL"),
+        ("这个版本跑下来 WNS 是多少？", "WNS"),
+        ("当前这版的设计面积有多大呀？", "AREA"),
+    ],
+)
+def test_one_explicit_metric_retains_the_check_type(question, name):
+    from eda_ai_client import compile_question
+
+    assert compile_question(question, {"metrics": "s"}) == {
+        "snapshot": "s",
+        "task": "metrics",
+        "names": name,
+    }
+    assert compile_question(question, {"metrics": "s"}, {"metrics": "other"}) is None
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "For hold checks, what's our setup WNS?",
+        "hold WS and TNS",
+        "For hold, show me WS and TNS",
+        "TNS for setup and hold",
+        "帮我看看现在的总功耗小于 1 mW 吗？",
+        "能查一下最差setup路径并解释原因吗",
+        "WNS on the hold side in ps",
+        "TNS for hold excluding exceptions",
+        "I need the final TNS",
+        "最新的WNS",
+        "WS\n不要使用已有报告",
+        "WNS average",
+        "WNS还是TNS",
+        "不要查hold WNS",
+        "highest fanout review\n",
+        "for hold checks, what's our area?",
+    ],
+)
+def test_qualifiers_are_never_dropped(question, calls):
+    session = FactSession(
+        EdaAiClient(), {"metrics": "s", "timing": "t", "physical": "p"}
+    )
+    assert session.ask(question)["status"] == "needs_investigation"
+    assert not calls
+
+
+@pytest.mark.parametrize("field", ["WS", "HOLD_TNS", "WNS", "AREA", "POWER_TOTAL"])
+def test_scalar_requests_preserve_the_identifier(field):
+    from eda_ai_client import compile_question
+
+    for question in (
+        f"Can you provide the value for metric ID {field}?",
+        f"请提供 {field} 的数值。",
+        f"请给我{field}的存储值。",
+        f"能给一下{field}的数值吗？",
+        f"Could I have the stored {field} value?",
+        f"Share the measured value of the {field} metric",
+    ):
+        assert compile_question(question, {"metrics": "m"}) == dict(
+            task="metrics", snapshot="m", names=field
+        )
+    for question in (
+        f"请提供{field}的最新数值",
+        f"provide {field} value in ps",
+        f"provide the value for metric ID {field} at placement",
+        f"provide the value for metric ID {field} and TNS",
+    ):
+        assert compile_question(question, {"metrics": "m"}) is None

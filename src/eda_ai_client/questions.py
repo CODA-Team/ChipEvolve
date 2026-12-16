@@ -46,6 +46,75 @@ _SUFFIX = re.compile(
 )
 
 
+# These forms must consume the whole remaining request. In particular, never
+# treat a leading hold qualifier as applying to an arbitrary list of metrics.
+_CHECK = r"(setup|hold)"
+_SLACK = r"(ws|wns|tns|(?:worst |signed )?slack|(?:最差)?裕量)"
+
+
+def _qualified_metric(text: str) -> str | None:
+    prefix = re.fullmatch(
+        rf"{_CHECK}(?: checks?)?(?:\s*的\s*|\s+|(?=最差|裕量)){_SLACK}", text, re.ASCII
+    )
+    suffix = re.fullmatch(
+        rf"{_SLACK} (?:for|on) (?:the )?{_CHECK}(?: side| checks?)?", text, re.ASCII
+    )
+    if prefix:
+        check, label = prefix.groups()
+    elif suffix:
+        label, check = suffix.groups()
+    else:
+        return None
+    name = label.upper() if label in ("ws", "wns", "tns") else "WS"
+    return ("HOLD_" if check == "hold" else "") + name
+
+
+def _single_value(body: str) -> str | None:
+    # Value requests name exactly one quantity. Preserve units, conditions and
+    # remaining text so they cannot silently turn into an unqualified lookup.
+    metric = re.sub(
+        r"^(?:(?:provide|share|tell|fetch|retrieve) (?:me )?)?"
+        r"(?:the )?(?:stored |measured )?(?:value (?:for|of) (?:the )?)?(?:metric (?:id )?)?",
+        "",
+        body,
+        flags=re.ASCII,
+    )
+    metric = re.sub(r"^(?:提供|汇报|报一下)\s*(?:一下)?\s*(?:指标)?", "", metric)
+    metric = re.sub(
+        r"(?:有多大|的(?:数|测量|已存|存储)?值| metric| value)$", "", metric
+    ).strip()
+    qualifier = re.fullmatch(
+        r"for (setup|hold)(?: checks?)?,? (?:what is|what's|show me) (?:the |our )?(.+)",
+        metric,
+        re.ASCII,
+    )
+    if qualifier:
+        metric = qualifier[1] + " " + qualifier[2]
+    return _qualified_metric(metric) or _NAMES.get(metric)
+
+
+def _request_subject(text: str) -> str:
+    # Deictic phrases refer to the single supplied result. Do not strip
+    # stage names, freshness requirements, negations, unit or corner overrides.
+    text = re.sub(
+        r"^(?:能(?:不能|否)?|可以)?(?:帮我|给我|麻烦)?(?:看看|报|查|发我|给我|给(?=一下)|告诉我)(?:一下|下)?",
+        "",
+        text,
+    ).strip()
+    text = re.sub(
+        r"^(?:(?:当前|现在)的?|这次|这(?:个)?(?:版本|版))(?:这版|设计|版图)?(?:里|中|跑下来)?的?",
+        "",
+        text,
+    ).strip()
+    text = re.sub(
+        r"^(?:i need |i(?:'m| am) looking for |can i (?:get|have) |could i (?:get|have) )(?:the )?",
+        "",
+        text,
+        flags=re.I | re.ASCII,
+    ).strip()
+    return re.sub(r"(?:呀|吧|吗|呢|啊)$", "", text).strip()
+
+
 def _metrics(text: str) -> str | None:
     if text in ("ppa", "ppa指标", "ppa metrics"):
         return _PPA
@@ -108,16 +177,12 @@ def _path(text: str) -> dict[str, str] | None:
 
 
 def _parse(question: str) -> tuple[str, dict[str, str]] | None:
-    if (
-        not isinstance(question, str)
-        or len(question) > 1024
-        or not question.strip()
-        or any(ord(c) < 32 for c in question)
-    ):
+    if len(question) > 1024 or not question.strip():
         return None
     text = question.strip().rstrip("?？。!！.").strip()
     for _ in range(4):
         text = _PREFIX.sub("", text).strip()
+    text = _request_subject(text)
     requested_count = bool(
         re.search(
             r"多少|个数|数量|总数|\b(?:counts?|how many)\b", text, re.ASCII | re.I
@@ -198,7 +263,7 @@ def _parse(question: str) -> tuple[str, dict[str, str]] | None:
     )
     if corner:
         body = re.sub(r"^(?:compare |对比|比较)\s*", "", corner[1].lower())
-    names = _metrics(body)
+    names = _metrics(body) or _single_value(body)
     if names:
         options = dict(task="compare" if compare else "metrics", names=names)
         if corner:
@@ -217,13 +282,15 @@ def compile_question(
     A pair accepts comparison requests only. Single-run reads on two possible
     subjects need disambiguation. Values may be aliases or exact snapshot IDs.
     """
+    if (
+        not isinstance(question, str)
+        or len(question) > 4096
+        or any(ord(c) < 32 for c in question)
+    ):
+        return None
     planned = _parse(question)
     if planned is None:
-        if (
-            candidate is not None
-            or not isinstance(question, str)
-            or len(question) > 4096
-        ):
+        if candidate is not None:
             return None
         from .inspections import _short
 
