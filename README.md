@@ -9,6 +9,28 @@ python -m pip install --no-index ./eda_ai_client-*.whl
 python examples/verify_example.py
 ```
 
+## 先把整批原话交给 SDK
+
+宿主已经选好一份结果时，只需给出完整问题。一次传一组，程序会合并兼容的读取。已答部分直接展示，留在本机的证明可供追问。
+
+```python
+from eda_ai_client import EdaAiClient, FactSession
+
+with EdaAiClient(data_url=data_url) as client:
+    session = FactSession.from_results(client, result)
+    batch = session.ask_many(["设计摘要", "最差hold路径", "WNS", "为什么时序变差"])
+    for question, row in batch["results"].items():
+        if row["status"] == "available":
+            print(question, row["answer"])
+        else:
+            print("待调查", question)
+    more = session.ask_many(["面积", "总功耗"], saved=batch["proofs"])
+```
+
+两份结果按基线、候选的顺序传入，提问用 `["候选评审", "比较功耗", "实例变化"]`。流程阶段使用 `StageSession.from_run(client, run_id, ["global_route"], current="global_route")` 绑定，再调用同一个 `ask_many`。例如 `["M2-M9 拥塞热点前3个", "M2-M9 网格溢出排名"]`。排名只在原层范围内复用。
+
+传入 `saved` 后只查本批保存的完整证明，空字典也禁止联网。保存到磁盘时，请将可信摘要单独保管。原始读数有 `receipt`，从大报告提取的答案保留 `source_receipt` 和筛选条件。未答项保留完整原话及状态。详见[批量读取契约](CONTRACT.md#batch-reads)。
+
 ## 看全局布线的网格和重叠实例
 
 ```bash

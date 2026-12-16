@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import math
 import re
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 from . import stage_view
 from .client import EdaAiClient
@@ -549,6 +550,18 @@ def _power_plan(question, stages, current, schema, supplement, *, report=False):
     )
 
 
+def _directed_plan(args):
+    query = selectors(
+        "directed", {k: v for k, v in args.items() if k not in ("snapshot", "task")}
+    )
+    return dict(
+        status="needs_analysis",
+        stage=args["snapshot"],
+        options={"to_pin": query["endpoint"]},
+        check=query["check"],
+    )
+
+
 class StageSession(FactSession):
     """A result host binds one primary snapshot per stage, plus explicit supplements."""
 
@@ -798,12 +811,16 @@ class StageSession(FactSession):
         labels = list(self.stages)
         first = self.current or labels[0]
         if isinstance(question, str) and re.search(
-            r"grid (?:cell|overflow)|routing hotspots?|网格|拥塞热点", question[:4096], _FLAGS
+            r"grid (?:cell|overflow)|routing hotspots?|网格|拥塞热点",
+            question[:4096],
+            _FLAGS,
         ):
             stage = "global_route" if "global_route" in labels else first
             return [
-                stage + (" M2-M5 网格溢出排名前3个" if cn else " M2-M5 grid overflow top 3"),
-                stage + (" M2,M5 拥塞热点前3个" if cn else " M2,M5 routing hotspots top 3"),
+                stage
+                + (" M2-M5 网格溢出排名前3个" if cn else " M2-M5 grid overflow top 3"),
+                stage
+                + (" M2,M5 拥塞热点前3个" if cn else " M2,M5 routing hotspots top 3"),
             ]
         examples = [
             first + (" 阶段概览" if cn else " stage brief"),
@@ -847,6 +864,14 @@ class StageSession(FactSession):
         schema: Mapping[str, Any] | None = None,
         supplement: str | None = None,
     ) -> dict[str, Any]:
+        args = self._question(question, schema=schema, supplement=supplement)
+        if "task" not in args:
+            return args
+        return self.inspect(args, schema=schema, supplement=supplement)
+
+    def _question(
+        self, question: str, *, schema=None, supplement=None
+    ) -> dict[str, Any]:
         plan = _power_plan(question, self.stages, self.current, schema, supplement)
         if plan:
             return plan
@@ -862,7 +887,21 @@ class StageSession(FactSession):
                 reason="unrecognized request or stage",
                 examples=self._examples(question),
             )
-        return self.inspect(args, schema=schema, supplement=supplement)
+        if args["task"] == "directed" and supplement is None:
+            return _directed_plan(args)
+        return args
+
+    @staticmethod
+    def _finish(arguments, result):
+        if (
+            arguments["task"] == "pair"
+            and result["status"] == "available"
+            and result["answer"]["examples_truncated"]
+        ):
+            return dict(
+                result, status="needs_investigation", reason="shared net list truncated"
+            )
+        return result
 
     def path_reader(
         self,
@@ -1024,15 +1063,7 @@ class StageSession(FactSession):
             args["timing"] = supplement
         task = args.get("task")
         if task == "directed" and "timing" not in args:
-            query = selectors(
-                task, {k: v for k, v in args.items() if k not in ("snapshot", "task")}
-            )
-            return dict(
-                status="needs_analysis",
-                stage=start,
-                options={"to_pin": query["endpoint"]},
-                check=query["check"],
-            )
+            return _directed_plan(args)
         if task == "path_trace" and schema is not None:
             from .path_view import project_trace, sections_for
 
@@ -1040,7 +1071,7 @@ class StageSession(FactSession):
                 schema, 1 + ("via" in args) + ("to" in args)
             )
             return project_trace(self.call(args), schema)
-        result = self.call(args)
+        result = self._finish(args, self.call(args))
         if result["status"] != "available":
             return result
         if task.endswith("_links") and schema is not None:
@@ -1049,12 +1080,6 @@ class StageSession(FactSession):
             return project_links(result, int(args.get("limit", 3)), schema=schema)
         fields = dict(result["answer"])
         if task == "pair":
-            if fields["examples_truncated"]:
-                return dict(
-                    result,
-                    status="needs_investigation",
-                    reason="shared net list truncated",
-                )
             fields.update(
                 shared_net_names=fields["examples"],
                 shared_net_count=fields["indexed_shared_signal_nets"],

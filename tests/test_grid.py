@@ -361,3 +361,34 @@ def test_an_unrecognized_request_can_suggest_one_scoped_read_only():
         " in each layer",
     ):
         assert not prepare_evidence(text + extra, scope, stage="global_route")
+
+
+def test_batch_hotspot_covers_rank_but_not_new_layers_or_regions(monkeypatch):
+    s = StageSession(EdaAiClient(), {"global_route": "s"}, current="global_route")
+    calls = []
+
+    def fetch(self, base, path, params):
+        calls.append(params["task"])
+        return packet()
+
+    monkeypatch.setattr(EdaAiClient, "_get", fetch)
+    qs = ["M2 网格溢出排名", "M2 拥塞热点"]
+    batch = s.ask_many(qs)
+    assert calls == ["hotspots"]
+    assert batch["results"][qs[0]]["answer"] == packet("grid_rank")["data"]["answer"]
+    assert "overlap" in batch["results"][qs[1]]["answer"]["cells"][0]
+    assert s.ask_many(qs, saved=batch["proofs"]) == batch
+    extra = [
+        "M2,M9 网格溢出排名",
+        "M2 拥塞热点前3个",
+        "M2 网格溢出排名前2个",
+        "M2 拥塞热点并证明宏是原因",
+    ]
+    assert all(
+        "answer" not in v
+        for v in s.ask_many(extra, saved=batch["proofs"])["results"].values()
+    )
+    rank = packet("grid_rank")
+    saved = {rank["data"]["receipt"]: rank}
+    assert "answer" not in s.ask_many(qs, saved=saved)["results"][qs[1]]
+    assert calls == ["hotspots"]

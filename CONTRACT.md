@@ -1,5 +1,41 @@
 # Data Interface contract 0.2
 
+## Batch reads
+
+SDK 0.2.3.dev17 adds `session.ask_many(questions, *, saved=None)` to both
+`FactSession` and `StageSession`. Use a nonempty iterable of complete strings.
+Bind results or stage snapshots once. Stage questions use the same untyped
+grammar as `StageSession.ask`. Use the single-question interface for typed
+output or an explicit supplement. Directed endpoint and instance power
+requests can return `needs_analysis` without submitting work.
+
+- `results` maps each distinct original question to its result, in first-seen
+  order. Iterate the input sequence to reproduce duplicates. Only
+  `status == "available"` delivers an answer. Keep the original question
+  for partial, ambiguous or unsupported requests.
+- `proofs` maps each full read receipt to its packet independently of the
+  session cache. An exact read includes `receipt`. A subset retains
+  `source_receipt` plus `projection.snapshot_id` and `projection.selectors`.
+  Verify and derive it again using `ask_many` and the original bindings.
+  Only a full response has its own receipt. A subset may have a much larger
+  source packet. Keep these packets private.
+- Online planning prioritizes requested summaries and reviews, and unions
+  compatible metric names, stage sections and setup/hold reads. A partial
+  union is never used to derive a subset. Individual requests can still
+  succeed separately. Transport and integrity errors abort the batch.
+- A complete read can cover fewer fields, a smaller stored path sample, or
+  fewer top cells on exactly the same layers. Hotspots can supply a rank
+  without overlaps. A rank alone cannot answer a placement question.
+  Stages, snapshot roles, comparison direction, timing filters and sample
+  limits still apply. No implicit cross-batch reuse or new analysis occurs.
+- Any supplied `saved` mapping, including `{}`, disables reads. All supplied
+  packets are replayed against their keys and the active bindings, even if
+  unused. Conflicting receipts for one request are rejected. A missing
+  compatible read returns `needs_investigation`. Keep trusted receipt keys
+  or an independent digest of the archive. Integrity requires a trusted
+  reference. Rebinding via `StageSession.from_run` itself uses the network,
+  so retain explicit stage IDs for offline use.
+
 ## ChipEvolve Facts v1 · optional read-only function
 
 `FactSession.from_results(client, result, candidate=None)` accepts explicit experiment mappings containing `snapshot_ids` keyed by orfs, opensta or opendb. Existing sessions binding the exporter names directly can also use ask. Conflicting aliases fall back to investigation. The inferred session aliases are metrics, timing, physical and their candidate-prefixed counterparts such as candidate.metrics. Declared run and design IDs must match returned proof scopes, including during replay. `session.ask(question)` accepts a closed bilingual vocabulary and only calls the service for a complete request. Unrecognized or ambiguous requests return `needs_investigation` without a receipt. Two bound runs require an explicit comparison. The CLI also accepts `--result`, optional `--candidate` and `--ask`.

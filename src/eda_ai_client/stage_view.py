@@ -19,6 +19,11 @@ _FLAGS = re.I | re.ASCII
 _STAGE = r"[a-zA-Z][a-zA-Z0-9_]*"
 
 
+def section_values(answer, sections):
+    """Require every field in each requested section of a complete brief."""
+    return {k: answer[k] for part in sections.split(",") for k in _KEYS[part]}
+
+
 def sections_for(fields):
     names = fields.split(",") if isinstance(fields, str) else list(fields)
     if not names or len(set(names)) != len(names) or set(names) - _FIELDS.keys():

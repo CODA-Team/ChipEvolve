@@ -6,8 +6,9 @@ import hashlib
 import json
 import re
 from collections import OrderedDict
+from collections.abc import Iterable, Mapping
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any
 
 from . import grid
 from .measurements import TRANSITIONS, measure_fields
@@ -402,6 +403,26 @@ class FactSession:
 
     def ask(self, question: str) -> dict[str, Any]:
         """One verified read for a complete request, no I/O on an uncertain parse."""
+        plan = self._question(question)
+        if "task" not in plan:
+            return plan
+        return self._finish(plan, self.call(plan))
+
+    def ask_many(
+        self,
+        questions: Iterable[str],
+        *,
+        saved: Mapping[str, dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Plan complete questions under this binding and retain full source proofs.
+
+        A supplied trusted mapping, even an empty one, forces offline reads only.
+        """
+        from .result_batch import read_questions
+
+        return read_questions(self, questions, saved)
+
+    def _question(self, question: str) -> dict[str, Any]:
         from .questions import DOMAINS, compile_question
 
         # Existing sessions often bind result["snapshot_ids"] directly.
@@ -435,7 +456,10 @@ class FactSession:
                 if candidate
                 else ["WNS是多少？", "worst hold path", "design summary"],
             }
-        result = self.call(arguments)
+        return arguments
+
+    @staticmethod
+    def _finish(arguments: Mapping[str, Any], result: dict[str, Any]) -> dict[str, Any]:
         if (
             result["task"] == "pair"
             and result["answer"].get("examples_truncated")
@@ -521,16 +545,21 @@ class FactSession:
             raise ValueError("unknown snapshot alias")
         return self._scopes[alias]
 
-    def call(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
+    def _bind_call(
+        self, arguments: Mapping[str, Any]
+    ) -> tuple[str, str, dict[str, str]]:
         options = dict(arguments)
         alias, task = options.pop("snapshot", None), options.pop("task", None)
         snapshot = self._resolve(alias)
         for key in SCOPES:
             if key in options:
                 options[key] = self._resolve(options[key])
-        query = selectors(task, options)
+        return alias, snapshot, selectors(task, options)
+
+    def call(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
+        alias, snapshot, query = self._bind_call(arguments)
         result = self.client.facts(snapshot, **query)
-        return self._retain(alias, task, result)
+        return self._retain(alias, query["task"], result)
 
     def replay(self, packet: dict[str, Any], *, receipt: str) -> dict[str, Any]:
         """Verify and present a pinned saved packet without touching the network."""
