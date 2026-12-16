@@ -9,6 +9,32 @@ python -m pip install --no-index ./eda_ai_client-*.whl
 python examples/verify_example.py
 ```
 
+## 用实验结果直接提问
+
+服务在线时可绑定一次已完成实验的 result.json。模型和用户无需记住快照编号。
+
+```bash
+chip-facts --url "$DATA_URL" --result "$BASE" --ask 'WNS是多少？'
+chip-facts --url "$DATA_URL" --result "$BASE" --ask '最差setup路径的最大slew和电容'
+chip-facts --url "$DATA_URL" --result "$BASE" --candidate "$NEW" --ask '候选评审' --save review.json
+```
+
+```python
+from eda_ai_client import EdaAiClient, FactSession
+
+def ask(data_url, result, question):
+    session = FactSession.from_results(EdaAiClient(data_url=data_url), result)
+    reply = session.ask(question)
+    proof = session.proof(reply["receipt"]) if "receipt" in reply else None
+    return reply, proof
+```
+
+这是有限的中英文问法。支持 `设计概览`、`top 3 worst hold paths`、`实例 "U1" 的位置`、`网络 "n1" 的扇出`、`实例对 "A" 和 "B"`。比较请同时绑定两份实验结果，可问 `对比WS和面积`、`单元替换统计`。裸 WS 表示 setup 的带符号最差裕量，WNS 截断在零，裸功耗表示总功耗。最差路径仅限已存样本，默认 setup。
+
+只有 `available` 可直接返回。`partial` 请保留缺失项。`needs_investigation` 表示未能完整识别或绑定不明确，尚未发起读取。请进入调查或补充条件，避免强迫模型从一组不适用的工具中选择。后两种情况 CLI 退出码为 2，输入或服务错误为 1。
+
+## 模型自选参数
+
 服务在线时，宿主只需绑定允许本次会话访问的快照。下面的代码将一个函数交给支持函数调用的模型。应用负责把模型返回的 JSON 参数传给 `call`，向模型回传 `answer` 所在的紧凑结果，并留存证明。模型不会获得 HTTP、脚本或任务提交权限。
 
 ```python

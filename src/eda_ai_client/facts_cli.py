@@ -14,14 +14,18 @@ from .facts import FactSession
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="chip-facts")
     parser.add_argument("--url", default=DEFAULT_DATA_URL)
-    parser.add_argument(
-        "--bind", action="append", required=True, metavar="ALIAS=SNAPSHOT_ID"
-    )
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--bind", action="append", metavar="ALIAS=SNAPSHOT_ID")
+    source.add_argument("--result", type=Path, help="experiment result.json")
+    parser.add_argument("--candidate", type=Path, help="second result for comparisons")
     parser.add_argument(
         "--save", type=Path, help="write full verified JSON proof to a new file"
     )
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--schema", action="store_true")
+    group.add_argument(
+        "--ask", help="stored facts, e.g. 'WNS是多少？' or 'worst hold path'"
+    )
     group.add_argument("--call", help="JSON object or - for stdin")
     group.add_argument(
         "--replay", type=Path, help="offline proof JSON, requires --receipt"
@@ -29,16 +33,30 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--receipt", help="trusted SHA-256 of the saved fact packet")
     args = parser.parse_args(argv)
     try:
-        bindings = dict(b.split("=", 1) for b in args.bind)
-        if len(bindings) != len(args.bind):
-            raise ValueError("duplicate snapshot alias")
-        session = FactSession(EdaAiClient(data_url=args.url), bindings)
+        client = EdaAiClient(data_url=args.url)
+        if args.result:
+            session = FactSession.from_results(
+                client,
+                json.loads(args.result.read_text(encoding="utf-8")),
+                json.loads(args.candidate.read_text(encoding="utf-8"))
+                if args.candidate
+                else None,
+            )
+        else:
+            if args.candidate:
+                raise ValueError("--candidate requires --result")
+            bindings = dict(b.split("=", 1) for b in args.bind)
+            if len(bindings) != len(args.bind):
+                raise ValueError("duplicate snapshot alias")
+            session = FactSession(client, bindings)
         if bool(args.replay) != bool(args.receipt):
             raise ValueError("--replay and --receipt must be used together")
         if args.schema:
             print(json.dumps(session.tool(), ensure_ascii=False))
             return 0
-        if args.replay:
+        if args.ask is not None:
+            result = session.ask(args.ask)
+        elif args.replay:
             packet = json.loads(args.replay.read_text(encoding="utf-8"))
             result = session.replay(packet, receipt=args.receipt)
         else:
@@ -46,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
             if not isinstance(request, dict):
                 raise ValueError("expected a JSON object")
             result = session.call(request)
-        if args.save:
+        if args.save and "receipt" in result:
             with args.save.open("x", encoding="utf-8") as file:
                 json.dump(session.proof(result["receipt"]), file, ensure_ascii=False)
         print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))

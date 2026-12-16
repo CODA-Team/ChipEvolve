@@ -31,9 +31,15 @@ TIMING = {"corner", "check", "startpoint", "endpoint", "group", "limit"}
 TASKS = {
     "metrics": (METRICS, {"names"}),
     "critical": (TIMING, set()),
+    "profile": (TIMING, set()),
+    "review": (
+        {"to", "timing", "physical", "to_timing", "to_physical", "names", "check"},
+        {"to", "timing", "physical", "to_timing", "to_physical"},
+    ),
     "instance": ({"name"}, {"name"}),
     "net": ({"name", "limit"}, {"name"}),
     "inventory": (set(), set()),
+    "pair": ({"name", "with_instance", "limit"}, {"name", "with_instance"}),
     "changes": ({"to", "limit"}, {"to"}),
     "compare": (METRICS | {"to"}, {"names", "to"}),
     "summary": (
@@ -41,7 +47,7 @@ TASKS = {
         {"timing", "physical"},
     ),
 }
-SCOPES = ("to", "physical", "timing")
+SCOPES = ("to", "physical", "timing", "to_timing", "to_physical")
 
 
 def selectors(task: str, options: Mapping[str, Any]) -> dict[str, str]:
@@ -164,14 +170,81 @@ class FactSession:
         if type(capacity) is not int or capacity < 1:
             raise ValueError("capacity must be positive")
         self.client, self._scopes, self._capacity = client, dict(scopes), capacity
+        self._identities: dict[str, dict[str, str]] = {}
         self._proofs: OrderedDict[str, str] = OrderedDict()
+
+    @classmethod
+    def from_results(
+        cls,
+        client: EdaAiClient,
+        result: Mapping[str, Any],
+        candidate: Mapping[str, Any] | None = None,
+    ) -> FactSession:
+        """Bind the explicit result snapshot_ids, never a run selected by recency."""
+        from .questions import DOMAINS
+
+        scopes = {}
+        identities = {}
+        for prefix, value in [("", result), ("candidate.", candidate)]:
+            if prefix and value is None:
+                continue
+            ids = value.get("snapshot_ids") if isinstance(value, Mapping) else None
+            if not isinstance(ids, Mapping) or not set(ids).intersection(DOMAINS):
+                raise ValueError("expected result with snapshot_ids")
+            for key, alias in DOMAINS.items():
+                if key in ids:
+                    scopes[prefix + alias] = ids[key]
+                    identities[prefix + alias] = {
+                        k: value[k] for k in ("design_id", "run_id") if k in value
+                    }
+        session = cls(client, scopes)
+        for alias, identity in identities.items():
+            sid = session._resolve(alias)
+            if any(not isinstance(v, str) or not v.strip() for v in identity.values()):
+                raise ValueError("expected nonempty design and run identities")
+            if session._identities.setdefault(sid, identity) != identity:
+                raise ValueError("snapshot bound to conflicting result identities")
+        return session
+
+    def ask(self, question: str) -> dict[str, Any]:
+        """One verified read for a complete request, no I/O on an uncertain parse."""
+        from .questions import DOMAINS, compile_question
+
+        baseline = {d: d for d in DOMAINS.values() if d in self._scopes}
+        candidate = {
+            d: "candidate." + d
+            for d in DOMAINS.values()
+            if "candidate." + d in self._scopes
+        }
+        arguments = compile_question(question, baseline, candidate or None)
+        if arguments is None or (
+            candidate
+            and set(map(self._resolve, baseline.values()))
+            & set(map(self._resolve, candidate.values()))
+        ):
+            return {
+                "status": "needs_investigation",
+                "reason": "request or scope is not unambiguous",
+                "examples": ["compare WS and area", "candidate review"]
+                if candidate
+                else ["WNS是多少？", "worst hold path", "design summary"],
+            }
+        return self.call(arguments)
 
     def tool(self) -> dict[str, Any]:
         """Responses function definition. Other hosts can use parameters directly."""
         scope = {"type": "string", "enum": list(self._scopes)}
         properties = {
             k: {"type": "string"}
-            for k in ("name", "startpoint", "endpoint", "group", "corner", "scene")
+            for k in (
+                "name",
+                "with_instance",
+                "startpoint",
+                "endpoint",
+                "group",
+                "corner",
+                "scene",
+            )
         }
         properties.update({k: scope for k in (*SCOPES, "snapshot")})
         properties.update(
@@ -188,7 +261,7 @@ class FactSession:
             "type": "function",
             "name": "chip_facts",
             "strict": False,
-            "description": "Read stored EDA facts. metrics needs names. critical ranks sampled paths with delay split (check defaults setup, limit 1 per check). instance/net need name. inventory counts. changes or compare (metrics with names) need to, candidate minus baseline. summary on metrics needs timing and physical aliases. Respect missing fields and sample limits.",
+            "description": "Read stored EDA facts. metrics needs names. critical ranks sampled paths with delay split (check defaults setup, limit 1 per check). profile adds peak reported slew/load. instance/net need name. pair adds with_instance for distance and shared SIGNAL nets. inventory counts. changes or compare (metrics with names) need to, candidate minus baseline. summary on metrics needs timing and physical aliases. review combines compare, worst paths and master changes with to, timing, physical, to_timing, to_physical. Respect missing fields and sample limits.",
             "parameters": {
                 "type": "object",
                 "properties": properties,
@@ -236,6 +309,18 @@ class FactSession:
 
     def _retain(self, alias: str, task: str, result: dict[str, Any]) -> dict[str, Any]:
         data = result["data"]
+        if self._identities:
+            from .client import EdaAiError
+
+            origins = [data["scope"]] + [
+                v["snapshot"]
+                for k, v in data["proof"].items()
+                if k != "database_sha256"
+            ]
+            for origin in origins:
+                expected = self._identities[origin["snapshot_id"]]
+                if any(origin.get(k) != v for k, v in expected.items()):
+                    raise EdaAiError("fact scope does not match result identity")
         self._proofs[data["receipt"]] = json.dumps(
             result, ensure_ascii=False, separators=(",", ":")
         )

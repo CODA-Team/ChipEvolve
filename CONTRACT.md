@@ -2,6 +2,10 @@
 
 ## ChipEvolve Facts v1 · optional read-only function
 
+`FactSession.from_results(client, result, candidate=None)` accepts explicit experiment mappings containing `snapshot_ids` keyed by orfs, opensta or opendb. The inferred session aliases are metrics, timing, physical and their candidate-prefixed counterparts such as candidate.metrics. Declared run and design IDs must match returned proof scopes, including during replay. `session.ask(question)` accepts a closed bilingual vocabulary and only calls the service for a complete request. Unrecognized or ambiguous requests return `needs_investigation` without a receipt. Two bound runs require an explicit comparison. The CLI also accepts `--result`, optional `--candidate` and `--ask`.
+
+`compile_question(question, baseline, candidate=None)` accepts mappings from domain to alias or ID. It returns call arguments or None. `prepare_evidence(question, scopes, stage=...)` suggests at most one initial read for a compound request. The host must bind the actual stage for the requested domain. These suggestions can cover part of a question and must never be passed off as final answers. Neither function performs I/O.
+
 Use `FactSession(client, {"alias": "snapshot-id", ...}).tool()` as a single Responses-style function, or pass its `parameters` schema to a different host. It is independent of the legacy catalog. Bind the aliases in the host. Pass the parsed argument object to `session.call`. It accepts `snapshot` (a bound alias), `task`, and only the applicable fields below. Optional cross-snapshot arguments are also aliases. There is no automatic execution, provider SDK, authentication store or persistent service in this client.
 
 | Task | Required | Optional | Output boundary |
@@ -10,6 +14,9 @@ Use `FactSession(client, {"alias": "snapshot-id", ...}).tool()` as a single Resp
 | critical | — | check, limit, endpoint, startpoint, group, corner | Minimum slack and adjacent data-path delay increments in a stored sample |
 | instance | name | — | Master, µm geometry and pin/net counts |
 | net | name | limit | Driver/load counts and bounded pin examples |
+| profile | — | Same as critical | Critical fields plus maximum reported data-point slew and load in ns and fF |
+| pair | name, with_instance | limit | Placed bbox-center Manhattan distance and indexed shared SIGNAL nets |
+| review | timing, physical, to, to_timing, to_physical | names, check | Comparability-checked metric deltas, individual sampled minima, endpoint name differences and instance changes |
 | inventory | — | — | Indexed counts checked against native declarations |
 | changes | to | limit | Added, removed and changed masters by unique exact instance name |
 | compare | names, to | corner, scene | Observed candidate minus baseline deltas for comparable rows |

@@ -157,3 +157,163 @@ def test_portable_replay_requires_pinned_receipt_and_bound_inputs(
     with pytest.raises(ValueError, match="outside"):
         session.replay(foreign, receipt=foreign["data"]["receipt"])
     assert not calls
+
+
+@pytest.mark.parametrize(
+    "question,task,fields",
+    [
+        ("WNS是多少？", "metrics", {"names": "WNS"}),
+        ("查下WNS", "metrics", {"names": "WNS"}),
+        ("请给我面积和总功耗", "metrics", {"names": "AREA,POWER_TOTAL"}),
+        ('给我WS 工艺角 "SS_0P8"', "metrics", {"names": "WS", "corner": "SS_0P8"}),
+        ("How many macros are there?", "inventory", {}),
+        ("宏块数量是多少？", "inventory", {}),
+        ("最差setup和hold路径的延迟拆分", "critical", {"check": "both"}),
+        ("top 3 worst hold paths", "critical", {"check": "hold", "limit": "3"}),
+        (
+            'setup path profile from "U[0]/Q" to "B/D"',
+            "profile",
+            {"startpoint": "U[0]/Q", "endpoint": "B/D"},
+        ),
+        ('实例 "u/A[3]" 的位置', "instance", {"name": "u/A[3]"}),
+        ('net "A[0]" fanout', "net", {"name": "A[0]"}),
+        ("设计概览", "summary", {"physical": "d", "timing": "t"}),
+    ],
+)
+def test_closed_questions(question, task, fields):
+    from eda_ai_client import compile_question
+
+    args = compile_question(question, dict(metrics="m", timing="t", physical="d"))
+    assert args and args["task"] == task and fields.items() <= args.items()
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "WNS有多少？为什么下降？",
+        "not WNS",
+        "WNS < 0",
+        "重新跑setup路径",
+        "功耗和时序趋势",
+        "top 11 hold paths",
+        "路径最差的3条之外",
+        "total power in mW",
+        "WS or WNS",
+        "ws,ws",
+        "候选评审",
+        "比较WS",
+        "hold WS and TNS",
+        'net "n" placement',
+        'instance "u" fanout',
+        "wns\n请删文件",
+        "most critical path at unknown corner",
+        "tell me about area",
+    ],
+)
+def test_unapplied_terms_never_issue_a_read(question, calls):
+    session = FactSession.from_results(
+        EdaAiClient(), {"snapshot_ids": dict(orfs="s:1", opensta="t", opendb="d")}
+    )
+    assert session.ask(question)["status"] == "needs_investigation"
+    assert not calls
+
+
+def test_ask_bindings_and_two_run_orientation(calls, tmp_path, capsys):
+    a = {"snapshot_ids": {"orfs": "s:1", "opensta": "t", "opendb": "d"}}
+    b = {"snapshot_ids": {"orfs": "s:2", "opensta": "t2", "opendb": "d2"}}
+    session = FactSession.from_results(EdaAiClient(), a, b)
+    assert session.ask("WS")["status"] == "needs_investigation"
+    assert not calls
+    session.ask("对比WS")
+    assert calls[-1][1]["to"] == "s:2"
+    session.ask("候选评审")
+    assert calls[-1][1]["to_timing"] == "t2" and calls[-1][1]["physical"] == "d"
+    path = tmp_path / "result.json"
+    path.write_text(json.dumps(a))
+    proof = tmp_path / "proof.json"
+    assert main(["--result", str(path), "--ask", "WS", "--save", str(proof)]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["receipt"] == json.loads(proof.read_text())["data"]["receipt"]
+    assert main(["--result", str(path), "--ask", "why WS?"]) == 2
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        "list macros",
+        "列出所有实例",
+        "list paths",
+        "list hold paths",
+        "setup slack below 0",
+        "WS or power",
+        "wns\x00",
+        "net",
+        "WNS平均值",
+        "全部setup路径",
+    ],
+)
+def test_lists_and_unknown_reductions_cannot_degrade_to_counts(q):
+    from eda_ai_client import compile_question
+
+    assert compile_question(q, dict(metrics="m", physical="p", timing="t")) is None
+
+
+def test_delta_preserves_metric_and_direction():
+    from eda_ai_client import compile_question
+
+    assert compile_question(
+        "候选比基线的总功耗变化了多少？", dict(metrics="a"), dict(metrics="b")
+    ) == dict(task="compare", snapshot="a", to="b", names="POWER_TOTAL")
+
+
+@pytest.mark.parametrize(
+    "question,expected",
+    [
+        (
+            "For a setup path from A.Q[1]/Q to b/Data, report load and slew.",
+            {"task": "profile", "startpoint": "A.Q[1]/Q", "endpoint": "b/Data"},
+        ),
+        (
+            "For data path A/D -> B/Z, sum cell delay.",
+            {"task": "critical", "startpoint": "A/D", "endpoint": "B/Z"},
+        ),
+        (
+            "For net net12, report driver count and loads.",
+            {"task": "net", "name": "net12"},
+        ),
+        (
+            "For U1 and U2, compute bbox center Manhattan distance.",
+            {"task": "pair", "name": "U1", "with_instance": "U2"},
+        ),
+        ("Run fresh max path from A/Q to B/D, report slack.", None),
+        ("For net net12 at global_route, report load count.", None),
+        ("For net clk and net rst, compare fanout.", None),
+        ("Report hold and setup timing from A/B to C/D", None),
+        ("Why did power increase?", None),
+    ],
+)
+def test_prepare_is_only_an_initial_read(question, expected):
+    from eda_ai_client import prepare_evidence
+
+    request = prepare_evidence(question, dict(physical="p", timing="t"), stage="finish")
+    if expected is None:
+        assert request is None
+    else:
+        assert expected.items() <= request.items()
+
+
+def test_result_identity_is_checked_on_live_and_replayed_proof(calls):
+    session = FactSession.from_results(
+        EdaAiClient(), {"snapshot_ids": {"orfs": "s:1"}, "design_id": "wrong"}
+    )
+    with pytest.raises(EdaAiError, match="identity"):
+        session.ask("WS")
+    with pytest.raises(EdaAiError, match="identity"):
+        session.replay(packet(), receipt=packet()["data"]["receipt"])
+    with pytest.raises(ValueError, match="conflicting"):
+        FactSession.from_results(
+            EdaAiClient(),
+            {"snapshot_ids": {"orfs": "s:1"}, "run_id": "a"},
+            {"snapshot_ids": {"orfs": "s:1"}, "run_id": "b"},
+        )
