@@ -36,6 +36,14 @@ or analysis. `compile_question` keeps its original read-only grammar.
   use `ask_many([question], saved=proofs)` with the same bindings.
   Missing coverage stays unresolved offline.
 
+Since 0.2.3.dev21, a repeated baseline measure must name the same
+quantity as the candidate measure. Possessives, run labels and shared
+comparisons such as `Is area or power lower than the baseline run?`
+resolve against the existing bindings. The parser does not select a run.
+A candidate-minus-baseline expression cannot assign the candidate role
+to an unqualified absolute bound later in the question. An explicit
+savings threshold applies only to power or instance area.
+
 ## Batch reads
 
 SDK 0.2.3.dev17 adds `session.ask_many(questions, *, saved=None)` to both

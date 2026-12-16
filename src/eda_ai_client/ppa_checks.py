@@ -64,6 +64,9 @@ _FIELDS_BY_NAME = {
     "signed hold slack": "HOLD_WS",
     "reported power": "POWER_TOTAL",
     "实例面积": "AREA",
+    "单元实例面积": "AREA",
+    "power consumption": "POWER_TOTAL",
+    "total power consumption": "POWER_TOTAL",
     "cell instance area": "AREA",
 }
 _COMPARATORS = {
@@ -85,6 +88,20 @@ _COMPARATORS = {
     "至多": "<=",
     "超过": ">",
     "不高于": "<=",
+    "不大于": "<=",
+    "不小于": ">=",
+    "不能大于": "<=",
+    "不能小于": ">=",
+    "not larger than": "<=",
+    "not smaller than": ">=",
+    "no greater than": "<=",
+    "no less than": ">=",
+    "not higher than": "<=",
+    "not lower than": ">=",
+    "higher than": ">",
+    "larger than": ">",
+    "lower than": "<",
+    "smaller than": "<",
 }
 _CHANGE = {
     "increase": ">",
@@ -115,6 +132,11 @@ _BETTER = {
     "变差": "<",
     "没有变差": ">=",
     "不变差": ">=",
+    "不恶化": ">=",
+    "不比基线差": ">=",
+    "no worse than baseline": ">=",
+    "no worse than the baseline": ">=",
+    "no worse": ">=",
 }
 _FLIP = {"<": ">", "<=": ">=", ">": "<", ">=": "<=", "=": "="}
 _FLAGS = re.I | re.ASCII
@@ -126,8 +148,13 @@ def _options(words):
 
 _FIELD = _options(_FIELDS_BY_NAME)
 _CMP = _options(_COMPARATORS)
+_CANDIDATE = r"(?:candidate(?: run)?(?:'s)? |候选(?:方案|运行)?的? *)"
+_BASELINE = r"(?:(?:the )?baseline(?: run)?(?:'s)?|base|(?:基线|基准)(?:方案|运行)?的?)"
+_SUBJECT = re.compile(rf"(?:the )?{_CANDIDATE}", _FLAGS)
+_REFERENCE = re.compile(rf"{_BASELINE}(?: *({_FIELD}))?", _FLAGS)
+_CN_RELATIVE = re.compile(rf"比{_BASELINE}(?:更)?(多|少|高|低|大|小)", _FLAGS)
 _HEAD = re.compile(
-    rf"(?:(candidate |候选(?:方案)?的? *)|(delta_|Δ *))?({_FIELD}) *(变化量|的?损失)? *(?:是否|有没有)? *(.*)",
+    rf"(?:({_CANDIDATE})|(delta_|Δ *))?({_FIELD}) *(变化量|的?损失)? *(?:是否|有没有|要(?= *(?:小于|大于|低于|高于|不超过|至少|至多)))? *(.*)",
     _FLAGS,
 )
 _NUM = re.compile(r"([-+]?[0-9]{1,20}(?:\.[0-9]{1,24})?) *(.*)", re.ASCII)
@@ -145,9 +172,18 @@ class Term:
     limit: Decimal | str
 
 
-def _field(text):
-    text = re.sub(r"(setup|hold) *(?:的 *)?裕量", r"\1裕量", text, flags=_FLAGS)
-    return text.lower()
+def _slack_names(text):
+    # Only replace a complete signed measurement name. Bare setup/hold,
+    # clipped negative slack and slack on a particular path are different.
+    def name(match):
+        return "建立裕量" if match[1].lower() in ("setup", "建立") else "保持裕量"
+
+    return re.sub(
+        r"(?<!signed )(建立|保持|setup|hold)(?:时间)? *(?:的 *)?(?:裕量|松弛[量值]?|slack)",
+        name,
+        text,
+        flags=_FLAGS,
+    )
 
 
 def _quantity(text, name):
@@ -164,12 +200,48 @@ def _quantity(text, name):
     return value * Decimal(factors[unit]) if unit in factors else None
 
 
+def _relative_measurement(text):
+    """Convert explicit role differences and savings to existing operators.
+
+    The only permitted elision is a matching baseline on a change. Never
+    strip a trailing comparison from a candidate's absolute limit.
+    """
+    difference = re.fullmatch(
+        rf"(?:候选(?:方案|运行)?减去?{_BASELINE}的?|candidate minus baseline )"
+        rf"({_FIELD}) *(?:是否)? *({_CMP}) *(.+)",
+        text,
+        _FLAGS,
+    )
+    if difference:
+        return f"delta_{difference[1]} {difference[2]} {difference[3]}"
+
+    cn = re.fullmatch(
+        rf"{_CANDIDATE}(?:相比|比){_BASELINE}(至少|超过)节省了? *(.+) *的({_FIELD})",
+        text,
+        _FLAGS,
+    )
+    if cn and _FIELDS_BY_NAME[cn[3].lower()] in ("POWER_TOTAL", "AREA"):
+        return f"{cn[3]}下降{cn[1]}{cn[2].strip()}"
+    en = re.fullmatch(
+        rf"{_CANDIDATE}(?:save[ds]? (at least|more than) (.+) of ({_FIELD})"
+        rf"|(?:achieve[ds]? )?(?:a )?({_FIELD}) reduction of (at least|more than) (.+))"
+        rf" compared (?:to|with) {_BASELINE}",
+        text,
+        _FLAGS,
+    )
+    if en:
+        metric = en[3] or en[4]
+        if _FIELDS_BY_NAME[metric.lower()] in ("POWER_TOTAL", "AREA"):
+            return f"{metric} decreased by {en[1] or en[5]} {en[2] or en[6]}"
+    return text
+
+
 def _term(
     text: str, paired: bool, question_verb: bool, shared_candidate: bool
 ) -> Term | None:
     text = re.sub(r"^the +", "", text.strip(), flags=_FLAGS)
-    # Preserve the units and every remaining qualifier.
-    text = re.sub(r"(setup|hold) *(?:的 *)?裕量", r"\1裕量", text, flags=_FLAGS)
+    if paired:
+        text = _relative_measurement(text)
     if paired and question_verb:
         # "candidate reduced area" and "area decreased" name the same
         # measurement direction. Do not drop adjectives or free-form tails.
@@ -190,20 +262,14 @@ def _term(
     if not head:
         return None
     candidate, delta, field, suffix, rest = head.groups()
-    name = _FIELDS_BY_NAME[_field(field)]
+    name = _FIELDS_BY_NAME[field.lower()]
     if (candidate or delta or suffix) and not paired:
         return None
     if delta and suffix:
         return None
-    relative = re.fullmatch(
-        r"比(?:基线|基准)(?:更)?(多|少|高|低|大|小)|(?:higher|lower|larger|smaller) than (?:the )?baseline",
-        rest,
-        _FLAGS,
-    )
+    relative = _CN_RELATIVE.fullmatch(rest)
     if relative and paired and not (delta or suffix):
-        larger = relative[1] in ("多", "高", "大") or rest.lower().startswith(
-            ("higher", "larger")
-        )
+        larger = relative[1] in ("多", "高", "大")
         return Term(name, True, ">" if larger else "<", Decimal(0))
     amount = re.fullmatch(
         r"(至少|超过) *(降低|减少|下降|上升|升|降|增加)了? *(.+)", rest
@@ -235,18 +301,21 @@ def _term(
     if not cmp:
         return None
     op, other = _COMPARATORS[cmp[1].lower()], cmp[2]
-    if (
-        other.lower() in ("baseline", "base", "基线", "基准")
-        and paired
-        and not (delta or suffix)
-    ):
+    baseline = _REFERENCE.fullmatch(other)
+    if baseline:
+        if not paired or delta or suffix:
+            return None
+        if baseline[1] and _FIELDS_BY_NAME[baseline[1].lower()] != name:
+            return None
         return Term(name, True, op, Decimal(0))
     # With two runs a limit without a role or explicit difference is ambiguous.
     if paired and not (candidate or shared_candidate or delta or suffix):
         return None
     value = _quantity(other, name)
     if value is None:
-        rhs = _FIELDS_BY_NAME.get(_field(other))
+        if paired and (subject := _SUBJECT.match(other)):
+            other = other[subject.end() :]
+        rhs = _FIELDS_BY_NAME.get(other.lower())
         if rhs and not (delta or suffix) and _FIELDS[rhs][1] == _FIELDS[name][1]:
             return Term(name, False, op, rhs)
         return None
@@ -274,6 +343,35 @@ class Check:
         return [k for k in _FIELDS if k in fields]
 
 
+def _coordinated(text):
+    """Expand one comparison with two explicit operands and a common baseline."""
+    chinese = re.fullmatch(
+        rf"(?:{_CANDIDATE})?({_FIELD}) *(和|与|或|或者) *({_FIELD}) *(?:是否)?(都)?"
+        rf"(比{_BASELINE}更?[多大高少小低]|{_CMP} *{_BASELINE})",
+        text,
+        _FLAGS,
+    )
+    if chinese:
+        first, join, second, both, relation = chinese.groups()
+        either = join.startswith("或")
+        if either == bool(both):
+            return text
+        return first + relation + ("或" if either else "且") + second + relation
+
+    english = re.fullmatch(
+        rf"(?:(both|either) )?(?:the )?({_FIELD}) (and|or) (?:the )?({_FIELD})"
+        rf"(?: (?:of|for) (?:the )?candidate(?: run)?)? (?:(?:is|are) )?({_CMP} {_BASELINE})",
+        text,
+        _FLAGS,
+    )
+    if english:
+        quantifier, first, join, second, relation = english.groups()
+        if quantifier and (quantifier.lower() == "both") != (join.lower() == "and"):
+            return text
+        return f"{first} {relation} {join} {second} {relation}"
+    return text
+
+
 def parse(question: str, paired: bool) -> Check | None:
     """A complete conjunction or disjunction. No substring-based routing."""
     if (
@@ -282,7 +380,7 @@ def parse(question: str, paired: bool) -> Check | None:
         or not question.isprintable()
     ):
         return None
-    text = re.sub(r" +", " ", question.strip()).rstrip("?？。").strip()
+    text = re.sub(r" +", " ", question.strip()).rstrip("?？。.").strip()
     question_verb = re.match(r"^(?:did|does|has) ", text, _FLAGS) is not None
     text = re.sub(
         r"^(?:请问|请判断|判断|是否|(?:is|are|did|do|does|was|has) )",
@@ -306,6 +404,9 @@ def parse(question: str, paired: bool) -> Check | None:
     if margins and not paired:
         op = {"positive": ">", "negative": "<", "nonnegative": ">="}[margins[3].lower()]
         text = f"{margins[1]} slack {op} 0 and {margins[2]} slack {op} 0"
+    text = _slack_names(text)
+    if paired:
+        text = _coordinated(text)
     shared = re.fullmatch(
         rf"({_FIELD}) *(?:和|与) *({_FIELD}) *(?:是否)?都({_options(_CHANGE)})了?",
         text,
@@ -334,7 +435,7 @@ def parse(question: str, paired: bool) -> Check | None:
     # A leading, explicit subject covers coordinated predicates. Never infer
     # a candidate for "power fell and WS > 0", or retroactively from a tail.
     shared_candidate = paired and bool(
-        re.match(r"^(?:the )?(?:candidate |候选)", parts[0], _FLAGS)
+        re.match(rf"(?:the )?{_CANDIDATE}{_FIELD}", parts[0], _FLAGS)
     )
     terms = []
     with localcontext() as ctx:

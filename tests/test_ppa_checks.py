@@ -358,3 +358,83 @@ def test_pin_explicit_conditions_independently_of_ids(monkeypatch):
     assert session.ask("WS>=0")["answer"]["matched"]
     with pytest.raises(EdaAiError):
         FactSession.from_results(EdaAiClient(), f).ask("WS>=0")
+
+
+@pytest.mark.parametrize(
+    "question, expected",
+    [
+        (
+            "Is the candidate run's total power higher than the baseline run's total power?",
+            False,
+        ),
+        ("Is the candidate's setup slack no greater than baseline setup slack?", True),
+        ("候选运行的功耗比基线方案低", True),
+        ("候选方案的功耗是否小于基准的总功耗？", True),
+        ("候选保持松弛量是否高于候选建立松弛值", True),
+        ("候选方案的建立时间裕量大于候选方案的保持裕量", False),
+        ("候选功耗要小于2.23毫瓦且单元实例面积不能大于基线方案", True),
+        (
+            "Both total power and cell area for the candidate run are lower than the baseline run.",
+            False,
+        ),
+        (
+            "Is either total power or area of the candidate lower than the baseline?",
+            True,
+        ),
+        ("候选单元面积或功耗是否低于基准运行？", True),
+        ("候选运行的总功耗和单元面积都比基线运行低。", False),
+        ("候选运行的保持松弛量不恶化", True),
+        ("The candidate's setup slack no worse than baseline", False),
+        ("候选方案相比基线方案至少节省5微瓦的总功耗。", True),
+        (
+            "Does the candidate run save more than 5 microwatts of power compared to baseline?",
+            False,
+        ),
+        (
+            "Did the candidate achieve a cell area reduction of at least 1 square micron compared with the baseline?",
+            False,
+        ),
+        ("候选减基线的建立裕量大于-2皮秒", True),
+        ("candidate minus baseline total power < -5uW", False),
+    ],
+)
+def test_measurement_roles(monkeypatch, question, expected):
+    s, _ = install(monkeypatch)
+    row = s.ask(question)
+    assert row["answer"]["matched"] is expected
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "候选运行单元面积比基准功耗小",
+        "候选保持裕量低于基准运行的建立裕量",
+        "Is the candidate setup slack lower than the baseline hold slack?",
+        "Is the candidate run's power less than 2.25 mW compared to the baseline?",
+        "Is the candidate power lower than the baseline run in the latest runs?",
+        "Is the candidate hold slack greater than setup slack for every run?",
+        "Does the candidate run save at least 5 microwatts of power compared to the baseline and pass at ff?",
+        "Did candidate save at least 1 ps of setup slack compared to the baseline?",
+        "Did candidate save at least 5 MW of power compared to the baseline?",
+        "候选减去基线的功耗低于基准运行",
+        "基线减去候选的功耗小于1微瓦",
+        "候选减去基线的功耗小于1微瓦且建立裕量大于0",
+        "candidate minus baseline power < 0 and WS > 0",
+        "候选方案的总功耗要下降",
+        "候选候选功耗<1mW",
+        "Is both area or power lower than baseline?",
+        "Either area and power are lower than baseline",
+        "候选运行的面积或功耗都比基线低",
+        "候选运行的面积和功耗比基线低且直接采用",
+        "候选运行的总功耗和单元面积都比基线运行低且通过独立验证",
+        "候选运行的总功耗和单元面积都比基线运行低，除了时序",
+        "候选方案的建立时间高于基准",
+        "候选的最差路径的hold slack大于基准",
+        "Is die area or cell area lower than baseline?",
+        "candidate WS > 0 and hold slack no worse than last run",
+    ],
+)
+def test_role_and_qualifier_conflicts(monkeypatch, question):
+    session, calls = install(monkeypatch)
+    assert session.ask(question)["status"] == "needs_investigation"
+    assert not calls
