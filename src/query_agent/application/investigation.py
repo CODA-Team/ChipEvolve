@@ -231,16 +231,19 @@ class InvestigationService:
                 )
                 if (
                     complete_request
+                    and self.planner
                     and state.evidence
                     and state.status == InvestigationStatus.ACTIVE
                 ):
-                    answer = stored_answer(state.evidence[0], state.question)
-                    if answer is not None:
+                    stored = stored_answer(
+                        state.evidence[0], state.question, scopes, self.planner
+                    )
+                    if stored is not None:
                         self.apply(
                             state,
                             InvestigationDecision(
                                 action="answer",
-                                answer=answer,
+                                answer=stored.answer,
                                 reasoning_summary="Deliver verified evidence.",
                             ),
                         )

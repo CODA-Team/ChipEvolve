@@ -178,3 +178,32 @@ digits. Full evidence stays in the checkpoint. Reserve one of eight claim
 slots and cite other conclusions separately. If incomplete, investigate or
 use `outcome: partial` with `missing_evidence`. The existing pre-delivery
 review still applies. A measurement reference never verifies free text.
+
+## Final PPA conditions
+
+With Query Agent 0.3.0.dev14 and Data Interface 0.2.3.dev28, pass a complete
+condition directly to the standard planner. For a comparison, bind the
+reference run first. One unique final metrics snapshot per role is enough.
+
+```bash
+query-agent investigate '功耗至少降了 5 微瓦且建立裕量损失不超过 2 皮秒吗？' \
+  --snapshot "$REFERENCE_ORFS" --snapshot "$CANDIDATE_ORFS" \
+  --data-url "$DATA_URL" --state-root "$ROOT" --model host --output answer
+```
+
+An exact match uses one budgeted metrics read and two steps. Query verifies
+the saved packet and runs the SDK condition against the ordered scopes
+before answering. Full delivery adds the ordinary input inventory read.
+An answered condition has `derivation: ppa_check`, the raw measurement
+receipt and a cited evidence ID. Read `answer.matched` for the decision,
+including false, and `answer.checks` for each operand, operator, unit and
+outcome. Changes are candidate minus baseline. `answer.measurements` retains
+the measured values at their recorded corner. Comparison uses the original
+decimal readings. The display can use ps, mW and µW.
+
+The receipt covers the raw packet. Save the question and ordered identities
+with it to recompute a verdict. A changed proof or incorrect unit fails
+verification. Incomplete readings, ambiguous scopes, unseen corners,
+causal explanations and instructions to adopt still need investigation.
+A positive result does not grant validation or adoption. Manual, context
+and judgment modes keep their existing policy.

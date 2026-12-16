@@ -266,10 +266,18 @@ def answer_view(state: InvestigationState) -> dict[str, Any]:
     if answer.outcome == "answered" and len(state.evidence) == 1:
         item = state.evidence[0]
         facts = fact_content(item)
-        if facts and stored_answer(item, state.question) == answer:
+        stored = (
+            stored_answer(item, state.question, state.scopes, StoredQuestions())
+            if answer.structured_answer_json is not None
+            else None
+        )
+        if stored is not None and stored.derivation and stored.answer != answer:
+            raise ValueError("Stored condition no longer matches its evidence")
+        if facts and stored is not None and stored.answer == answer:
             return {
                 **view,
-                "answer": facts["answer"],
+                "answer": stored.data,
+                **({"derivation": stored.derivation} if stored.derivation else {}),
                 "evidence_id": item.evidence_id,
                 "receipt": facts["receipt"],
             }

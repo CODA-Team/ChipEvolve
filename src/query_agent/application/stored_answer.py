@@ -1,10 +1,16 @@
 """Deliver the verified answer directly. The checkpoint retains its full proof."""
 
 import json
-from typing import Any, cast
+from decimal import Decimal, localcontext
+from typing import Any, NamedTuple, cast
 
 from query_agent.domain.evidence import Evidence, EvidenceStatus
-from query_agent.domain.investigation import AnswerClaim, InvestigationAnswer
+from query_agent.domain.investigation import (
+    AnswerClaim,
+    FixedScope,
+    InvestigationAnswer,
+)
+from query_agent.ports.investigation import FactPlanner
 
 from .investigation_context import fact_content
 
@@ -17,6 +23,59 @@ def format_metrics(rows: dict[str, Any], delta: dict[str, Any] | None = None) ->
         + (f" (Δ {delta[name]:+.10g} {row['unit']})" if delta is not None else "")
         for name, row in rows.items()
     )
+
+
+class StoredAnswer(NamedTuple):
+    answer: InvestigationAnswer
+    data: dict[str, Any]
+    derivation: str | None
+
+
+def _scaled(value: str, shift: int) -> str:
+    # Display the exact checked decimal, including boundaries finer than a float.
+    with localcontext() as ctx:
+        ctx.prec = len(value) + shift
+        return format(Decimal(value).scaleb(shift).normalize(), "f")
+
+
+def _condition_summary(data: dict[str, Any], chinese: bool) -> str:
+    yes, no = ("是", "否") if chinese else ("Yes", "No")
+    readings = data["measurements"]
+    paired = len(data["snapshot_ids"]) == 2
+    if paired:
+        readings = readings["candidate"]
+    first = readings[data["checks"][0]["field"]]
+    label = yes if data["matched"] else no
+    label += " @" + first["corner"]
+    if first.get("scene"):
+        label += " scene=" + first["scene"]
+    if paired:
+        label += (
+            " (候选值, Δ 为候选减基线)"
+            if chinese
+            else " (candidate, Δ candidate minus baseline)"
+        )
+    parts: list[str] = []
+    for term in data["checks"]:
+        field = ("Δ" if term["change"] else "") + term["field"]
+        unit = term["unit"]
+        shift = 0
+        if unit == "W":
+            shift, unit = (6, "µW") if term["change"] else (3, "mW")
+        elif unit == "ns":
+            shift, unit = 3, "ps"
+        actual = _scaled(term["actual"], shift)
+        rhs = _scaled(term["limit"], shift)
+        if "limit_field" in term:
+            rhs = term["limit_field"] + "=" + rhs
+        verdict = yes if term["matched"] else no
+        parts.append(f"{field}={actual} {unit} ({term['op']} {rhs} {unit}? {verdict})")
+    joiner = (
+        (" 且 " if chinese else " AND ")
+        if data["mode"] == "all"
+        else (" 或 " if chinese else " OR ")
+    )
+    return label + "  " + joiner.join(parts)
 
 
 def _summary(task: str, data: dict[str, Any], chinese: bool) -> str:
@@ -68,18 +127,27 @@ def _summary(task: str, data: dict[str, Any], chinese: bool) -> str:
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
 
-def stored_answer(item: Evidence, question: str) -> InvestigationAnswer | None:
+def stored_answer(
+    item: Evidence, question: str, scopes: list[FixedScope], planner: FactPlanner
+) -> StoredAnswer | None:
     facts = fact_content(item)
     if not facts or facts["missing_fields"] or item.status != EvidenceStatus.SUFFICIENT:
         return None
     selectors = cast(dict[str, str], facts["selectors"])
     task = selectors["task"]
     data = cast(dict[str, Any], facts["answer"])
+    condition = planner.condition(question, scopes, item)
+    if condition is not None:
+        data = condition
     if task == "pair" and data.get("examples_truncated"):
         return None
     chinese = any("\u4e00" <= c <= "\u9fff" for c in question)
     try:
-        text = _summary(task, data, chinese)
+        text = (
+            _condition_summary(data, chinese)
+            if condition is not None
+            else _summary(task, data, chinese)
+        )
     except (KeyError, TypeError, ValueError):
         return None
     if not text:
@@ -88,7 +156,7 @@ def stored_answer(item: Evidence, question: str) -> InvestigationAnswer | None:
         text = (
             "完整结果见结构化数据" if chinese else "See complete structured result"
         ) + f" ({task})"
-    return InvestigationAnswer(
+    answer = InvestigationAnswer(
         outcome="answered",
         summary=text,
         structured_answer_json=json.dumps(
@@ -103,3 +171,4 @@ def stored_answer(item: Evidence, question: str) -> InvestigationAnswer | None:
             )
         ],
     )
+    return StoredAnswer(answer, data, "ppa_check" if condition is not None else None)

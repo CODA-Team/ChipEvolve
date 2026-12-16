@@ -2,7 +2,7 @@
 
 from typing import Protocol
 
-from query_agent.domain.evidence import Evidence
+from query_agent.domain.evidence import Evidence, JsonValue
 from query_agent.domain.investigation import (
     AnalysisRequest,
     AnalysisTicket,
@@ -48,6 +48,12 @@ class FactPlanner(Protocol):
     """A pure, optional plan for one unambiguous stored question."""
 
     def plan(self, question: str, scopes: list[FixedScope]) -> ReadOperation | None: ...
+
+    def condition(
+        self, question: str, scopes: list[FixedScope], item: Evidence
+    ) -> dict[str, JsonValue] | None:
+        """Derive a measured verdict offline. Invalid proofs must fail closed."""
+        ...
 
     def review(self, scopes: list[FixedScope]) -> ReadOperation | None: ...
 

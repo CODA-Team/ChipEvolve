@@ -1,16 +1,22 @@
 """Bind a read to the already resolved scope roles, without another lookup."""
 
+import hashlib
+from typing import Any, cast
 from urllib.parse import quote
 
 from eda_ai_client import (
+    EdaAiClient,
+    FactSession,
     compile_inspection,
     compile_question,
     prepare_evidence,
     prepare_measurements,
 )
 from eda_ai_client.measurements import measurement_domains, origin_domains
+from eda_ai_client.ppa_checks import parse
 from eda_ai_client.stage_view import domains as stage_domains
 
+from query_agent.domain.evidence import Evidence, JsonValue, evidence_bytes
 from query_agent.domain.investigation import (
     FixedScope,
     OperationArgument,
@@ -18,9 +24,89 @@ from query_agent.domain.investigation import (
 )
 
 
+def _condition_read(question: str, scopes: list[FixedScope]) -> dict[str, str] | None:
+    """Only one final measurement per original result, in explicit role order."""
+    roles = {s.role for s in scopes}
+    if roles == {"subject"}:
+        order = ["subject"]
+    elif roles == {"baseline", "candidate"}:
+        order = ["baseline", "candidate"]
+    else:
+        return None
+    if (
+        any(s.parent_snapshot_id is not None for s in scopes)
+        or len({s.design_id for s in scopes}) != 1
+        or len({s.run_id for s in scopes}) != len(order)
+        or len({s.snapshot_id for s in scopes}) != len(scopes)
+    ):
+        return None
+    metrics: list[str] = []
+    for role in order:
+        group = [s for s in scopes if s.role == role]
+        sources = [s for s in group if "metrics" in s.fact_domains]
+        if (
+            len({(s.run_id, s.revision_id) for s in group}) != 1
+            or len(sources) != 1
+            or sources[0].stage != "finish"
+        ):
+            return None
+        metrics.append(sources[0].snapshot_id)
+    check = parse(question, len(metrics) == 2)
+    if check is None:
+        return None
+    args = dict(snapshot=metrics[0], task="metrics", names=",".join(check.names))
+    if len(metrics) == 2:
+        args.update(task="compare", to=metrics[1])
+    return args
+
+
 class StoredQuestions:
     def plan(self, question: str, scopes: list[FixedScope]) -> ReadOperation | None:
         return self._read(question, scopes, prepare=False)
+
+    def condition(
+        self, question: str, scopes: list[FixedScope], item: Evidence
+    ) -> dict[str, JsonValue] | None:
+        args = _condition_read(question, scopes)
+        if args is None:
+            return None
+        source = args.pop("snapshot")
+        ids = [source] + ([args["to"]] if "to" in args else [])
+        by_id = {s.snapshot_id: s for s in scopes}
+        packet = cast(dict[str, Any], item.content)
+        data = packet["data"]
+        if (
+            item.provenance.provider != "data-interface"
+            or hashlib.sha256(evidence_bytes(packet)).hexdigest()
+            != item.provenance.source_hash
+            or item.scope.snapshot_id != source
+            or data["snapshot_id"] != source
+            or data["selectors"] != args
+        ):
+            raise ValueError("Condition evidence differs from its planned read")
+        frames = [
+            dict(
+                design_id=by_id[sid].design_id,
+                run_id=by_id[sid].run_id,
+                snapshot_ids={"orfs": sid},
+            )
+            for sid in ids
+        ]
+        session = FactSession.from_results(
+            EdaAiClient(), frames[0], frames[1] if len(frames) == 2 else None
+        )
+        receipt = data["receipt"]
+        result = session.ask_many([question], saved={receipt: packet})["results"][
+            question
+        ]
+        if (
+            result["status"] != "available"
+            or result["task"] != "ppa_check"
+            or result["source_receipt"] != receipt
+            or result["answer"]["snapshot_ids"] != ids
+        ):
+            raise ValueError("No complete verified measurement for condition")
+        return cast(dict[str, JsonValue], result["answer"])
 
     def review(self, scopes: list[FixedScope]) -> ReadOperation | None:
         """One standard result per role, with the original three domains."""
@@ -166,7 +252,7 @@ class StoredQuestions:
                 question,
                 bindings.get("subject") or bindings["baseline"],
                 bindings.get("candidate"),
-            )
+            ) or _condition_read(question, scopes)
         if not args:
             return None
         return self._operation(question, args)
