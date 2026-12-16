@@ -199,6 +199,8 @@ class DataStore:
                 snapshot_id TEXT PRIMARY KEY,
                 payload TEXT NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS snapshot_run_design
+                ON snapshots(json_extract(payload, '$.run_id'), json_extract(payload, '$.design_id'));
             CREATE TABLE IF NOT EXISTS records (
                 snapshot_id TEXT NOT NULL,
                 record_type TEXT NOT NULL,

@@ -42,6 +42,7 @@ from .evidence import object_provenance
 from .clock_paths import clock_paths
 from .path_endpoints import path_endpoints
 from .batch_reads import read_batch
+from .facts import facts, parse_parameters
 from .source_search import search_source
 from .source_json import source_json
 from .timing_reports import timing_report_paths
@@ -131,8 +132,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
-        query = {key: values[0] for key, values in urllib.parse.parse_qs(parsed.query).items()}
         try:
+            query = parse_parameters(parsed.path, parsed.query)
             if (self.read_pool is None or parsed.path == "/health"
                     or parsed.path.startswith(('/native-queries/', '/timing-queries/'))):
                 payload = self._get(parsed.path, query)
@@ -324,6 +325,8 @@ class Handler(BaseHTTPRequestHandler):
             return list_metrics_for_run(store, run_id, query)
         if path.startswith("/snapshots/"):
             parts = [urllib.parse.unquote(item) for item in path.split("/") if item]
+            if len(parts) == 3 and parts[2] == "facts":
+                return facts(store, parts[1], query)
             client = self.execution_client
             if self.archive_client is not None and self.store.archives and not self.store.connection.execute(
                     'SELECT 1 FROM main.snapshots WHERE snapshot_id = ?', (parts[1],)).fetchone():

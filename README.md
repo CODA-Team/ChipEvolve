@@ -1,5 +1,7 @@
 # data-foundation
 
+[Engineering facts v1](docs/facts-v1.md) 提供八类只读工程问答、证据收据、合成样例和复核方法。模型可直接读取已存样本的时序路径及延迟分解。
+
 独立项目，负责设计事实、快照、查询与独立数据库。安装包名称与原实现保持一致，保留其文件 Git 历史。
 
 指定实验结果通过 `POST /snapshots/from-run` 导入，JSON 为 `{"run_id":"生产任务ID","artifact_id":"快照产物ID"}`。成功响应保留 `snapshot` 与 `record_counts`，并返回持久化的 `import_receipt`。相同请求再次提交会返回已有快照，不重复下载或注册。

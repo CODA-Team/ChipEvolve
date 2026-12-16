@@ -4,6 +4,7 @@ import urllib.parse
 
 from openroad_platform_client import KernelError, KernelUnavailable
 from openroad_platform_contracts import ContractError
+from .facts import parse_parameters
 from .envelope import envelope, error_envelope
 
 
@@ -50,7 +51,7 @@ def read_batch(body, get):
                 return _pointer(results[source], spec['pointer'])
             resolved = re.sub(r'\{([A-Za-z_]\w*)\}', substitute, path)
             parsed = urllib.parse.urlparse(resolved)
-            query = {key: values[0] for key, values in urllib.parse.parse_qs(parsed.query).items()}
+            query = parse_parameters(parsed.path, parsed.query)
             payload = get(parsed.path, query)
             result = envelope(parsed.path, query, payload)
         except KeyError as exc:

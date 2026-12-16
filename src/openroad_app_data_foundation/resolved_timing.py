@@ -2,11 +2,16 @@
 from urllib.parse import urlencode
 
 from .timing_queries import submit_timing_query, timing_query_status
-from .engineering import timing_overview, point_extrema
+from .engineering import OVERVIEW_PARAMETERS, timing_overview, point_extrema
 from .identity import snapshot_identity
 
 
 def timing_request(query):
+    unknown = set(query) - OVERVIEW_PARAMETERS - {'wait_seconds', 'endpoint_path_count'}
+    if unknown:
+        raise ValueError('unknown timing overview query fields: ' + ','.join(sorted(unknown)))
+    if any(not query[key].strip() for key in ('startpoint', 'endpoint', 'group') if key in query):
+        raise ValueError('empty timing selector')
     point_extrema([], query.get('tie_rule', 'name_desc'))
     count = int(query.get('limit', '5'))
     wait = int(query.get('wait_seconds', '120'))

@@ -43,6 +43,8 @@ def tool_name_for(path: str) -> str:
             return "get_snapshot"
         if tail == ["resolve-object"]:
             return "get_object_context"
+        if tail == ["facts"]:
+            return "engineering_facts"
         if tail == ["metrics"]:
             return "get_metrics"
         if tail == ["objects"]:
@@ -57,6 +59,8 @@ def tool_name_for(path: str) -> str:
             return "get_source_excerpt"
         if tail[0] == "records" and tail[-1] == "fragments":
             return "get_record_fragments"
+        if tail == ["timing-overview"]:
+            return "timing_overview"
         if tail == ["timing-paths"]:
             return "get_timing_paths"
         if tail[0] == "timing-paths" and tail[-1] == "nets":
@@ -95,7 +99,7 @@ def envelope(path: str, query: Mapping[str, str], payload: Any) -> dict[str, Any
     target = data.get("target")
     evidence = data.pop("evidence", None)
     limitations = data.pop("limitations", None)
-    if evidence is None:
+    if not evidence:
         evidence = _lift_evidence(data)
 
     result: dict[str, Any] = {
@@ -118,7 +122,7 @@ def envelope(path: str, query: Mapping[str, str], payload: Any) -> dict[str, Any
 
 #: payload keys that hold one fact record whose own evidence speaks for the answer
 _NESTED_RECORD_KEYS = ("timing_path", "physical_context", "snapshot", "net", "object",
-                       "timing_points", "timing_paths", "metrics")
+                       "timing_points", "timing_paths", "metrics", "path_details")
 
 
 def _lift_evidence(data: Mapping[str, Any]) -> list[Any] | None:
@@ -131,6 +135,14 @@ def _lift_evidence(data: Mapping[str, Any]) -> list[Any] | None:
     filled from the first source that has it - one reference, not a copy of
     every row.
     """
+    checks = data.get('checks')
+    if isinstance(checks, Mapping):
+        refs = []
+        for view in checks.values():
+            if isinstance(view, Mapping):
+                refs.extend(_lift_evidence(view) or [])
+        if refs:
+            return refs
     for key in _NESTED_RECORD_KEYS:
         value = data.get(key)
         if isinstance(value, Mapping):

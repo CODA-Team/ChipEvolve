@@ -3,9 +3,9 @@ from collections import Counter, defaultdict
 from urllib.parse import urlencode
 
 from .identity import snapshot_identity
-from .queries import _limit, _offset, _page, list_timing_paths, timing_path
+from .queries import PATH_PARAMETERS, _limit, _offset, _page, list_timing_paths, timing_path
 from .discovery import object_filter, list_objects, query_boolean
-from .metadata import placement_geometry, timing_values
+from .metadata import placement_geometry, point_si, timing_values
 from .timing_facts import timing_fact_snapshot, fact_source
 from .pin_summary import pin_type_summary
 from .path_increments import data_path_increments
@@ -420,7 +420,11 @@ def point_extrema(points, tie_rule='name_desc'):
         raise ValueError('point tie_rule must be name_desc|name_asc|source_order')
     result = {}
     for field, unit in [('slew', 's'), ('load', 'F')]:
-        values = [p for p in points if isinstance(p.get(field), (int, float))]
+        if any(p.get(field + '_unresolved') for p in points):
+            result[field] = {'status': 'partial', 'max_value': None, 'unit': unit,
+                             'reason': 'invalid value or unknown unit', 'pin_names': [], 'selected_point': None}
+            continue
+        values = [p for p in points if type(p.get(field)) in (int, float)]
         if not values:
             result[field] = {'status': 'not_extracted', 'max_value': None, 'unit': unit,
                              'pin_names': [], 'selected_point': None}
@@ -518,6 +522,7 @@ def _path_objects(store, facts_id, points):
 
 def _path_engineering(store, snapshot, facts, path, points, query, entities, physical_rows):
     snapshot_id, facts_id = snapshot['snapshot_id'], facts['snapshot_id']
+    points = [point_si(p) for p in points]
     ids = list(dict.fromkeys(p['instance_id'] for p in points if p.get('instance_id')))
     instances, unmapped = [], []
     for oid in ids:
@@ -557,7 +562,8 @@ def _path_engineering(store, snapshot, facts, path, points, query, entities, phy
     unresolved_nets = [oid for oid in net_ids if oid not in found_nets]
     incomplete = bool(unresolved_points or unresolved_nets or unmapped)
     compact_points = [timing_values({key: p.get(key) for key in
-                       ('point_id', 'path_id', 'pin_id', 'pin_name', 'instance_id', 'instance_name', 'cell_name', 'net_id', 'net_name', 'slew', 'load', 'arrival')}, default_time_unit='s')
+                       ('point_id', 'path_id', 'pin_id', 'pin_name', 'instance_id', 'instance_name', 'cell_name', 'net_id', 'net_name', 'slew', 'load', 'arrival', 'load_unresolved', 'slew_unresolved')
+                       if key in p or not key.endswith('_unresolved')}, default_time_unit='s')
                       for p in points]
     masters = Counter(item['master'] for item in instances)
     result = {'snapshot_id': snapshot_id, 'snapshot': snapshot_identity(snapshot),
@@ -565,7 +571,7 @@ def _path_engineering(store, snapshot, facts, path, points, query, entities, phy
                        ('path_id', 'startpoint', 'endpoint', 'check', 'group', 'slack',
                         'data_arrival_time', 'required_time', 'margin', 'crpr', 'path_type',
                         'analysis', 'corner', 'source_clock', 'target_clock',
-                        'source_clock_edge', 'target_clock_edge', 'unit')}),
+                        'source_clock_edge', 'target_clock_edge', 'unit', 'time_unit')}),
               'data_path_pin_count': len(points), 'instance_count': len(instances),
               'instance_names': sorted(item['name'].replace('\\', '') for item in instances),
               'data_pin_names': [p.get('pin_name') for p in points],
@@ -620,6 +626,11 @@ def routing_layers(store, snapshot_id, net_ids):
     return sorted({v for row in rows for v in row if v})
 
 
+OVERVIEW_PARAMETERS = PATH_PARAMETERS | {
+    'include_physical', 'tie_rule', 'include_path_details', 'signal_type',
+    'net_limit', 'include_connectivity', 'connectivity_pin_limit', 'resolve'}
+
+
 def timing_overview(store, snapshot_id, query):
     """Worst paths and repeated instances/masters, over the declared sample."""
     if query.get('check') == 'both':
@@ -636,7 +647,10 @@ def timing_overview(store, snapshot_id, query):
             result['availability'] = {'complete_association_aggregates': {'status': 'unavailable',
                 'reason': 'some selected checks have unresolved associations; inspect each check coverage'}}
         return result
-    options = {**{key: value for key, value in query.items() if key not in ('fields', 'include_physical', 'tie_rule')},
+    unknown = set(query) - OVERVIEW_PARAMETERS
+    if unknown:
+        raise ValueError('unknown timing overview query fields: ' + ','.join(sorted(unknown)))
+    options = {**{key: value for key, value in query.items() if key in PATH_PARAMETERS and key != 'fields'},
                'sort': 'slack', 'order': 'worst', 'offset': '0',
                'detail': 'full' if query.get('detail', 'summary') == 'summary' else query['detail']}
     rows = list_timing_paths(store, snapshot_id, options)

@@ -23,7 +23,7 @@ def timing_fact_snapshot(store, snapshot):
     if (snapshot.get('record_counts') or {}).get('entities', 0) == 0:
         digests = database_digests(snapshot)
         if len(digests) == 1:
-            matches = [cand for cand in store.snapshots()
+            matches = [cand for cand in store.snapshots(run_id=snapshot['run_id'], design_id=snapshot['design_id'])
                        if cand['snapshot_id'] != snapshot['snapshot_id']
                        and not is_query_snapshot(cand)
                        and cand.get('design_id') == snapshot.get('design_id')

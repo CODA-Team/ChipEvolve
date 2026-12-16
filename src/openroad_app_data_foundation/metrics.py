@@ -31,7 +31,7 @@ CANONICAL_METRICS: dict[str, dict[str, Any]] = {
             "kind": "timing", "analysis": "setup"},
     "HOLD_WS": {"raw_keys": ("timing__hold__ws",), "unit_family": "time",
                 "kind": "timing", "analysis": "hold"},
-    "HOLD_WNS": {"raw_keys": ("timing__hold__ws",), "unit_family": "time",
+    "HOLD_WNS": {"raw_keys": ("timing__hold__wns", "timing__hold__ws"), "unit_family": "time",
                  "kind": "timing", "analysis": "hold"},
     "HOLD_TNS": {"raw_keys": ("timing__hold__tns",), "unit_family": "time",
                  "kind": "timing", "analysis": "hold"},
@@ -111,10 +111,20 @@ def project_run(store: DataStore, snapshots: list[dict[str, Any]]) -> dict[str, 
         for row in rows:
             by_tail.setdefault(_tail(observation_name(row)), []).append(row)
         for name, spec in CANONICAL_METRICS.items():
-            matches = next((by_tail[key] for key in spec["raw_keys"] if key in by_tail), [])
-            for row in matches:
-                consumed.add(id(row))
-                canonical.append(_canonical_row(name, spec, row, snapshot, hints))
+            # Prefer explicit WNS per corner and scene. A different corner
+            # may expose only WS. Keep same-priority duplicates detectable.
+            resolved = set()
+            for key in spec["raw_keys"]:
+                current = set()
+                for row in by_tail.get(key, []):
+                    item = _canonical_row(name, spec, row, snapshot, hints)
+                    context = (item["corner"], item["scene"])
+                    if context in resolved:
+                        continue
+                    current.add(context)
+                    consumed.add(id(row))
+                    canonical.append(item)
+                resolved.update(current)
         for row in rows:
             if id(row) in consumed:
                 continue
@@ -209,7 +219,10 @@ def _unit_hints(rows: list[dict[str, Any]]) -> dict[str, str]:
         name = observation_name(row)
         marker = "__flow__platform__"
         if marker in name:
-            hints[name.rsplit(marker, 1)[1]] = str(row.get("value"))
+            key = name.rsplit(marker, 1)[1]
+            value = str(row.get("value"))
+            # A conflicting unit declaration cannot silently replace an earlier one.
+            hints[key] = value if key not in hints or hints[key] == value else ""
     return hints
 
 

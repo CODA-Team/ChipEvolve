@@ -44,7 +44,10 @@ def resolve_scope(store: DataStore, query: dict[str, str]) -> dict[str, Any]:
         and (origin == 'all' or is_query_snapshot(row) == (origin == 'query'))]
     candidates = sorted((snapshot_identity(r) for r in rows), key=lambda r: r['snapshot_id'])
     if len(rows) == 1:
-        return {'snapshot': candidates[0], 'candidates': candidates}
+        counts = rows[0].get('record_counts') or {}
+        domains = [label for key, label in [('timing_paths', 'timing'), ('observations', 'metrics'),
+                                             ('entities', 'physical')] if counts.get(key, 0)]
+        return {'snapshot': candidates[0], 'candidates': candidates, 'fact_domains': domains}
     return {'resolution_status': 'partial' if rows else 'not_found',
             'missing_fields': ['unique_snapshot'], 'candidates': candidates,
             'reason': 'scope is ambiguous; refine selectors' if rows else 'no snapshot matches scope'}

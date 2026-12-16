@@ -7,7 +7,7 @@ import hashlib
 import json
 from functools import lru_cache
 from .projected_sources import projected_sources
-from .metadata import recovery_path, timing_values
+from .metadata import LOAD_TO_FF, TIME_TO_NS, recovery_path, timing_values
 
 from typing import Any, Mapping
 from urllib.parse import quote
@@ -80,8 +80,18 @@ def _order(record_type: str, query: dict[str, str]) -> tuple[str, dict[str, Any]
     # the extreme value (ibex has a five-way tie in slew), and an arbitrary member of
     # the tie is not reproducible.  Ordering by ordinal keeps the page stable and in
     # the order the artifact lists, which is also what a gold derived from it expects.
-    clause = f" ORDER BY json_extract(payload, '{expression}') IS NULL, " \
-             f"json_extract(payload, '{expression}') {direction}, {tie}"
+    # Use the same conversion table as the displayed row, before LIMIT/OFFSET.
+    # Only fixed internal constants form this expression. References to snapshot
+    # fields with undeclared units retain legacy raw ordering within that domain.
+    if sort == 'load':
+        units = "coalesce(json_extract(payload,'$.load_unit'),json_extract(payload,'$.capacitance_unit'),'F')"
+        scales = LOAD_TO_FF
+    else:
+        units = "coalesce(nullif(json_extract(payload,'$.time_unit'),''),nullif(json_extract(payload,'$.unit'),''),'s')"
+        scales = TIME_TO_NS
+    factors = ' '.join(f"WHEN '{unit}' THEN {factor}" for unit, factor in scales.items())
+    value = f"(json_extract(payload, '{expression}') * CASE {units} {factors} END)"
+    clause = f" ORDER BY {value} IS NULL, {value} {direction}, {tie}"
     return clause, {"sorted_by": sort, "order": order,
                     "ordered": "ascending" if ascending else "descending",
                     "worst_means": f"{worst_direction}ending", 'tie_break': tie_break}
@@ -98,7 +108,15 @@ def _timing_delivery(path, query, omitted):
     return result
 
 
+PATH_PARAMETERS = {'analysis', 'check', 'path_type', 'group', 'startpoint', 'endpoint', 'corner',
+                   'source_clock', 'target_clock', 'limit', 'offset', 'sort', 'order', 'tie_break',
+                   'detail', 'source_detail', 'fields'}
+
+
 def list_timing_paths(store: DataStore, snapshot_id: str, query: dict[str, str]) -> dict[str, Any]:
+    unknown = set(query) - PATH_PARAMETERS
+    if unknown:
+        raise ValueError('unknown timing path query fields: ' + ','.join(sorted(unknown)))
     if query.get('check') and query['check'] not in ('setup', 'hold'):
         raise ValueError('check must be setup|hold; use setup for max-delay checks and hold for min-delay checks')
     if query.get('path_type') and query['path_type'] not in ('max', 'min'):

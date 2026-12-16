@@ -141,14 +141,36 @@ def placement_geometry(fact, scale, orientation=None):
             'native_origin_note': 'dbInst.getOrigin is the transformed master origin; query it natively if needed; this is not pin XY'}
 
 
+TIME_TO_NS = {'s': 1e9, 'ms': 1e6, 'us': 1e3, 'ns': 1., 'ps': 1e-3, 'fs': 1e-6}
+LOAD_TO_FF = {'F': 1e15, 'mF': 1e12, 'uF': 1e9, 'nF': 1e6, 'pF': 1e3, 'fF': 1., 'aF': 1e-3}
+
+
+def point_si(point):
+    """Return an SI calculation copy. Never label an unconvertible observation SI."""
+    result = dict(point)
+    time = point.get('time_unit') or point.get('unit') or 's'
+    load = point.get('load_unit', point.get('capacitance_unit', 'F'))
+    for key, factor, divisor in (('arrival', TIME_TO_NS.get(time), 1e9),
+                                 ('slew', TIME_TO_NS.get(time), 1e9),
+                                 ('load', LOAD_TO_FF.get(load), 1e15)):
+        if point.get(key) is None:
+            continue
+        value = point[key]
+        if factor is None or type(value) not in (int, float):
+            result[key] = None
+            result[key + '_unresolved'] = True
+        elif factor != divisor:
+            result[key] = value * (factor / divisor)
+    result.update(time_unit='s', load_unit='F')
+    return result
+
+
 def timing_values(fact, *, default_time_unit=None):
     """Normalize declared time units; native point callers may declare SI defaults."""
     result = dict(fact)
     time_unit = fact.get('time_unit') or fact.get('unit') or default_time_unit
-    time_scale = {'s': 1e9, 'ms': 1e6, 'us': 1e3, 'ns': 1, 'ps': 1e-3,
-                  'fs': 1e-6}.get(time_unit)
-    load_scale = {'F': 1e15, 'mF': 1e12, 'uF': 1e9, 'nF': 1e6, 'pF': 1e3,
-                  'fF': 1.0, 'aF': 1e-3}.get(fact.get('load_unit', 'F'))
+    time_scale = TIME_TO_NS.get(time_unit)
+    load_scale = LOAD_TO_FF.get(fact.get('load_unit', fact.get('capacitance_unit', 'F')))
     fields = [('slack', 'slack_ns'), ('arrival', 'arrival_ns'),
               ('data_arrival_time', 'arrival_ns'), ('required_time', 'required_ns'),
               ('slew', 'slew_ns'), ('load', 'load_ff'), ('margin', 'margin_ns'),
