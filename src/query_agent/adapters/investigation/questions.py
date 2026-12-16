@@ -30,12 +30,22 @@ class StoredQuestions:
                 inspection = compile_inspection(question, stages)
                 if inspection:
                     required = {"physical"}
-                    if inspection["task"] in ("path_review", "path_map", "peak_load"):
+                    if inspection["task"] in (
+                        "critical_review",
+                        "path_review",
+                        "path_map",
+                        "peak_load",
+                    ):
                         required.add("timing")
                     if inspection["task"] == "path_history":
                         required = {"timing"}
                     if inspection["task"] == "directed" or any(
                         not required.issubset(s.fact_domains)
+                        or (
+                            inspection["task"] == "stage_review"
+                            and s.snapshot_id == inspection["to"]
+                            and "timing" not in s.fact_domains
+                        )
                         for s in scopes
                         if s.snapshot_id
                         in (

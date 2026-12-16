@@ -105,3 +105,9 @@ Codex can parse reports and compare values directly. This project supplies a
 reusable evidence and answerability policy; the paired pilot does not establish
 better reasoning or lower latency. See ../admin/ACCEPTANCE_REPORT.md and
 CONTRIBUTING.md for gates and known gaps.
+
+## Stage inspections
+
+In an investigation with explicitly fixed subject snapshots, the planner recognizes `place to global_route stage review` and `从布局到全局布线，建立裕量 < 0 ns 且 最高扇出 ≥ 50`. Each stage must belong to one design, revision and run. Both require physical facts and the destination additionally needs timing facts. The planner issues one read with the original scope ordering. The result covers stored timing samples, inventory changes and the highest fanout SIGNAL net. Conditions classify the observations only. Missing evidence cannot become a negative decision. Unknown requests continue through investigation.
+
+For smaller tasks use `global_route review the worst stored hold path`, `global_route highest fanout review`, `place region counts [0,0,100,100] um` or `place to global_route inventory history`. These requests do not submit a new execution.

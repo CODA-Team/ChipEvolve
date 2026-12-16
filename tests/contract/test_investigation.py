@@ -1571,3 +1571,32 @@ def test_stage_path_history_checks_each_timing_binding() -> None:
     assert {a.name: a.value for a in op.arguments}["via"] == "snap-place"
     scopes[1] = scopes[1].model_copy(update={"fact_domains": ("physical",)})
     assert not planner.plan(question, scopes)
+
+
+def test_stage_review_requires_physical_stages_and_destination_timing() -> None:
+    from query_agent.adapters.investigation.questions import StoredQuestions
+
+    plan = StoredQuestions().plan
+    left = scope("a").model_copy(
+        update={"stage": "place", "fact_domains": ("physical",)}
+    )
+    right = left.model_copy(
+        update={
+            "snapshot_id": "b",
+            "stage": "global_route",
+            "fact_domains": ("physical", "timing"),
+        }
+    )
+    text = "从布局到全局布线 阶段体检"
+    action = plan(text, [right, left])
+    assert action and action.path == "/snapshots/a/facts"
+    assert {x.name: x.value for x in action.arguments} == {
+        "task": "stage_review",
+        "to": "b",
+    }
+    physical = right.model_copy(update={"fact_domains": ("physical",)})
+    assert not plan(text, [left, physical])
+    assert not plan("全局布线 复核最差建立路径", [physical])
+    assert plan("全局布线 复核最差建立路径", [right])
+    assert plan("全局布线 区域统计 [1,0,2,4] 微米", [physical])
+    assert not plan(text, [left, right.model_copy(update={"run_id": "other"})])
