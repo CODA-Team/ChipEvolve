@@ -203,6 +203,50 @@ blocks the comparison while independent single-stage requests remain
 eligible. No query here submits an analysis or uses directed evidence
 to fill a stored trace. See [examples](README.md#一条路径只写一次).
 
+### Native pin geometry
+
+An authorized `client.create_analysis(snapshot_id, "pin-engineering", {"name": pin})`
+uses POST and allows at least 135 seconds for the service's synchronous
+120-second native wait. Check the envelope, native status and
+`pin.position_success` before returning coordinates. This operation is
+not an idempotent submission. Do not automatically retry a lost reply.
+
+### Pending path calculations
+
+From 0.2.3.dev28 a complete ordinary path field question may begin with
+`重算`, `重新计算`, `recompute` or `rerun`. Same-path field questions inherit
+that request. An ordered certified list can also declare a fresh native
+max/min path report with a single named stage, the matching `path_check`,
+exact endpoints, slack, arrival, required and ordered data pins. Only the
+two endpoint slots can change. The sheet itself remains read-only.
+
+A verified original observation can support `fresh-path` (`needs_analysis`)
+even if it already has values. Only exact missing stored samples can
+enable `complete-path` (`partial`). Both expose ordered `analysis_stages`
+and withhold the answer. Online sheets with these pending items also bind
+a service fingerprint and UTC request time. A replay never creates those
+credentials. The SHA-256 must come from a trusted host separately from
+the sheet. A digest alone does not authorize execution.
+
+Use `eda_ai_client.sheet_trace.analyze_sheet_path(client, saved, receipt=sha,
+item=id, mode="fresh", journal=path)` only with authorization. Use
+`mode="missing"` to fill gaps, and `resume_only=True` to poll without
+submission. The SDK checks the item and its projection, service, original
+scopes, exact packet, and current run bindings. Stage requests are keyed
+by sheet digest, mode, original snapshot, pins and check. Save a private
+job file per request. A repeated explicit submission can recover a lost
+reply using the same sheet. A new online sheet can start new runs. Each
+authorized run is recorded before polling. A partial response cannot
+supply a multi-stage answer. Only a completed observation is projected.
+
+For `chip-trace --sheet FILE --receipt SHA --item ID`, choose one of
+`--fresh JOB`, `--complete-missing JOB`, or `--resume JOB`. With
+`--deliver OUTPUT`, a successful reply writes a new file with the
+answer, run IDs, supplemental snapshot IDs, original sheet digest,
+item ID and final fact receipt. Stdout has the filename, file digest,
+fact receipt and status, plus `slack_change_ns` only if requested.
+Keep the journal for later collection of the corresponding fact packet.
+
 ## Batch reads
 
 SDK 0.2.3.dev17 adds `session.ask_many(questions, *, saved=None)` to both

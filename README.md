@@ -59,7 +59,7 @@ def review(url, run_id):
 
 ## 只有运行号，怎样一次交付多项检查
 
-安装 SDK 0.2.3.dev27。给出数据服务、流程运行号和每项的完整原话。
+安装 SDK 0.2.3.dev28。给出数据服务、流程运行号和每项的完整原话。
 
 ```bash
 chip-sheet --url "$DATA_URL" --run "$RUN" \
@@ -93,6 +93,23 @@ chip-sheet --run "$RUN" --reuse path.json --receipt "$SHA" --offline '同一路�
 ```
 
 把首次返回的摘要单独保存为 `SHA`。离线简写要求完整清单中只有一份可用的原始路径证明。多条路径、多份证明、混合问题或缺失字段时，请显式指定阶段和路径，或补充所需证据。涉及重算、额外条件或归因的要求会留在待办里。已存样本缺路径不能证明设计中没有这条路径。末阶段减首阶段只反映观测差异。
+
+### 按待办题号重算路径
+
+已有联网清单时，从回执取 `record`、`receipt` 和待办 `id`。要新算时，在完整短问前加“重算”。读取清单只检查证据，有旧值也不会拿来交付重算题。下例的第一步会留下待办并以 2 退出。
+
+```bash
+chip-sheet --url "$DATA_URL" --run "$RUN" --save path.json \
+  '重算从布局到全局布线，setup 路径 core/A/Q → core/B/D，各阶段的裕量、数据路径引脚序列和末阶段减首阶段的裕量差'
+
+# 仅在已授权重算时执行。SHA 是第一步单独保存的 receipt。
+chip-trace --url "$DATA_URL" --sheet path.json --receipt "$SHA" --item 1 \
+  --fresh path.job --deliver result.json
+```
+
+- `fresh-path` 对应 `--fresh`，重算所列全部阶段。普通查询只缺已存样本时，`complete-path` 对应 `--complete-missing`，只补 `analysis_stages` 中的阶段。缺其他证据时不能这样处理。
+- 已排队时将 `--fresh path.job` 换成 `--resume path.job`，其余参数不变。提交答复丢失或某阶段未提交时，用原提交命令重试。同一份清单和相同模式下，相同快照、端点和检查可共用计算。另起一份联网清单表示新的意图。
+- 只交付 `available`。完整结果写入新文件，回执含文件摘要 `sha256` 和事实摘要 `receipt`。题目要求末减首时，回执也给出 `slack_change_ns`，无需再把引脚列表送进模型。离线重放的文件不能用于提交。详见[交接契约](CONTRACT.md#pending-path-calculations)。
 
 ### 同样的工程报表换一批对象
 

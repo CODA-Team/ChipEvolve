@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 from copy import deepcopy
+from datetime import datetime, timezone
 from http.client import HTTPException
 from typing import Any
 
@@ -100,6 +101,18 @@ def _context(certified):
 def _plan(item, labels, current, check, scoped):
     question = item["question"]
     schema = item.get("answer_schema")
+    if schema is None and len(question) <= 4096:
+        fresh = re.fullmatch(
+            r"(?:请)?(?:重算|重新计算) *(.+)|(?:please )?(?:recompute|rerun) (.+)",
+            question,
+            re.I | re.ASCII,
+        )
+        if fresh:
+            exact = _path_fields(fresh[1] or fresh[2], labels)
+            if not exact:
+                return None
+            item["answer_schema"] = exact[1]
+            return dict(exact[0], task="fresh_path")
     if schema is None and (exact := _path_fields(question, labels)):
         item["answer_schema"] = exact[1]
         return exact[0]
@@ -205,7 +218,7 @@ def _followups(items, plans, prior):
         anchor = plans[0]
     else:
         return
-    if not anchor or anchor.get("task") != "path_trace":
+    if not anchor or anchor.get("task") not in ("path_trace", "fresh_path"):
         return
     count = len(_stages(anchor))
     for i, prefix in enumerate(prefixes):
@@ -389,14 +402,18 @@ def _paths(session, scopes, items, plans):
 
     groups = {}
     for item, plan in zip(items, plans):
-        if not plan or plan.get("task") != "path_trace" or "answer_schema" not in item:
+        if (
+            not plan
+            or plan.get("task") not in ("path_trace", "fresh_path")
+            or "answer_schema" not in item
+        ):
             continue
         stages = tuple(_stages(plan))
         if any(s not in scopes for s in stages):
             continue
         # Only vary the requested sections. Keep every other bound selector,
         # including the ordered snapshot IDs, in the lookup key.
-        _, sid, query = session._bind_call(plan)
+        _, sid, query = session._bind_call(dict(plan, task="path_trace"))
         query.pop("sections", None)
         key = _key(sid, query)
         _, _, entries = groups.setdefault(key, (stages, query, {}))
@@ -481,6 +498,32 @@ def _answer(session, scopes, plan, schema, extra, problems):
     return result
 
 
+def _pending_trace(row, plan):
+    """A fresh request can retain a preflight proof but never its stored answer."""
+    fresh = plan.get("task") == "fresh_path"
+    stages = _stages(plan)
+    missing = row.get("missing", [])
+    gaps = [s for s in stages if s + ".no_stored_match" in missing]
+    if row["status"] == "partial":
+        if not gaps or len(gaps) != len(missing) or "answer" in row:
+            return row
+    elif row["status"] != "available" or not fresh or missing:
+        return row
+    if fresh:
+        row = dict(
+            task="path_trace",
+            check=plan["check"],
+            status="needs_analysis",
+            receipt=row["receipt"],
+            source_receipt=row["source_receipt"],
+        )
+    return dict(
+        row,
+        operation="fresh-path" if fresh else "complete-path",
+        analysis_stages=stages if fresh else gaps,
+    )
+
+
 def read_sheet(
     client: EdaAiClient,
     run_id: str,
@@ -539,6 +582,8 @@ def read_sheet(
             row = _answer(
                 session, scopes, plan, item.get("answer_schema"), extra, problems
             )
+        elif row.get("task") == "path_trace":
+            row = _pending_trace(row, plan)
         results[item["id"]] = row
         if row["status"] != "available":
             pending.append(
@@ -547,12 +592,31 @@ def read_sheet(
                     question=item["question"],
                     **{
                         k: row[k]
-                        for k in ("status", "reason", "stages", "missing")
+                        for k in (
+                            "status",
+                            "reason",
+                            "stages",
+                            "missing",
+                            "analysis_stages",
+                            "operation",
+                        )
                         if row.get(k)
+                        and (k != "operation" or row.get("analysis_stages"))
                     },
                 )
             )
+    origin = {}
+    if (
+        not offline
+        and any(p.get("analysis_stages") for p in pending)
+        and isinstance(getattr(client, "data_url", None), str)
+    ):
+        origin["path_origin"] = dict(
+            service=hashlib.sha256(client.data_url.encode()).hexdigest(),
+            requested_at=datetime.now(timezone.utc).isoformat(),
+        )
     return dict(
+        **origin,
         format=_FORMAT,
         run_id=run_id,
         scopes=scopes,

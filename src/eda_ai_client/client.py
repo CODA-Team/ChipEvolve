@@ -111,7 +111,7 @@ class EdaAiClient:
                              "compare-inventory"}:
             raise ValueError("unknown public analysis operation")
         path = "/snapshots/" + _segment(snapshot_id) + "/analyses/" + operation
-        if operation == "instance-power" and "request_id" not in options:
+        if operation == "pin-engineering" or (operation == "instance-power" and "request_id" not in options):
             return self._post(path, options, timeout=max(self.timeout, 135.0))
         return self._post(path, options)
 

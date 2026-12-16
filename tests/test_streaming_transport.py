@@ -119,3 +119,17 @@ def test_native_query_timeout_covers_server_wait(monkeypatch, client, timeout, w
 
     opener(monkeypatch, open_request)
     assert client.get_native_query('run', wait_seconds=wait) == {'status': 'succeeded'}
+
+
+@pytest.mark.parametrize(("timeout", "expected"), [(60, 135), (180, 180)])
+def test_pin_geometry_allows_for_synchronous_native_wait(monkeypatch, client, timeout, expected):
+    client.timeout = timeout
+
+    def open_request(request, *, timeout):
+        assert timeout == expected
+        assert request.get_method() == "POST"
+        assert urlsplit(request.full_url).path == "/snapshots/s/analyses/pin-engineering"
+        return io.BytesIO(b'{"status":"available"}')
+
+    opener(monkeypatch, open_request)
+    assert client.create_analysis("s", "pin-engineering", {"name": "a/Q"})["status"] == "available"

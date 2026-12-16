@@ -98,6 +98,7 @@ def analyze_path(
     schema: Mapping[str, Any] | None = None,
     wait_seconds: int = 60,
     resume_only: bool = False,
+    _binding: tuple[str, dict] | None = None,
 ) -> dict[str, Any]:
     """Explicitly request fresh analyses or supplement only absent samples.
 
@@ -115,7 +116,7 @@ def analyze_path(
     session = StageSession(client, stages)
     if resume_only and not journal.is_file():
         raise ValueError("resume requires an existing job")
-    if schema is not None and not resume_only:
+    if schema is not None and not resume_only and _binding is None:
         if sections is not None:
             raise ValueError("choose sections or schema")
         sections = sections_for(schema, len(stages))
@@ -125,9 +126,11 @@ def analyze_path(
         startpoint=startpoint, endpoint=endpoint, check=check, sections=sections
     )
     output = dict(query)
-    if resume_only and schema is not None:
+    if resume_only and schema is not None and _binding is None:
         output["sections"] = sections_for(schema, len(stages))
     initial = session.trace(list(stages), **query)
+    if _binding and initial["receipt"] != _binding[0]:
+        raise ValueError("original path evidence changed since lookup")
     if initial["status"] == "available" and mode == "missing" and not journal.exists():
         return project_trace(initial, schema)
     gaps = {s + ".no_stored_match": s for s in stages}
@@ -138,6 +141,8 @@ def analyze_path(
         for s in stages
         if mode == "fresh" or s + ".no_stored_match" in initial["missing"]
     ]
+    if _binding and list(_binding[1]) != targets:
+        raise ValueError("unexpected stages for path calculation")
     request = dict(
         query,
         stages=list(stages.items()),
@@ -164,7 +169,9 @@ def analyze_path(
         record = dict(
             request=request,
             schema=schema,
-            jobs={
+            jobs=_binding[1]
+            if _binding
+            else {
                 s: dict(
                     request_id=uuid.uuid4().hex,
                     requested_at=datetime.now(timezone.utc).isoformat(),
@@ -189,17 +196,36 @@ def analyze_path(
             )
         ):
             raise ValueError("invalid timing job entry")
+    if _binding and any(
+        any(entry[k] != _binding[1][stage][k] for k in ("request_id", "requested_at"))
+        for stage, entry in jobs.items()
+    ):
+        raise ValueError("journal belongs to a different sheet")
     if resume_only and (not targets or any("run_id" not in j for j in jobs.values())):
         raise ValueError("unsubmitted stages require the original explicit command")
+
+    def submit(stage):
+        nonlocal prior
+        entry = jobs[stage]
+        if "run_id" not in entry:
+            entry["run_id"] = _submit(
+                client, stages[stage], entry, startpoint, endpoint
+            )
+            prior = _persist(journal, record, prior)
+
+    # A short wait can return while the first stage is still queued.
+    # Persist every explicitly authorized sheet job before polling any one.
+    if _binding:
+        for stage in targets:
+            submit(stage)
     supplements = {}
     aliases = {}
-    runs = {}
+    runs = {s: e["run_id"] for s, e in jobs.items() if "run_id" in e}
     for i, stage in enumerate(targets):
+        if not _binding:
+            submit(stage)
         entry = jobs[stage]
         sid = stages[stage]
-        if "run_id" not in entry:
-            entry["run_id"] = _submit(client, sid, entry, startpoint, endpoint)
-            prior = _persist(journal, record, prior)
         ticket = _ticket(sid, entry)
         status = client.resume_endpoint(
             ticket, wait_seconds=wait_seconds, import_result=True
@@ -231,13 +257,12 @@ def analyze_path(
         supplements[alias] = ticket["snapshot_id"]
         aliases[stage] = alias
     verified = StageSession(client, stages, supplements=supplements)
-    return dict(
-        project_trace(
-            verified.trace(list(stages), **output, supplements=aliases), schema
-        ),
-        runs=runs,
-        supplements=supplements,
-    )
+    result = verified.trace(list(stages), **output, supplements=aliases)
+    if _binding:
+        view = StoredPath(verified.proof(result["receipt"]), receipt=result["receipt"])
+        if result["status"] == "available" and view.stages != tuple(stages):
+            raise EdaAiError("inconsistent directed proof")
+    return dict(project_trace(result, schema), runs=runs, supplements=supplements)
 
 
 def _read_job(client, journal):
@@ -326,8 +351,81 @@ def resume_path(
     )
 
 
+def _sheet_command(args):
+    from .sheet_trace import analyze_sheet_path
+
+    if (
+        not args.item
+        or not args.receipt
+        or args.stage
+        or not (args.fresh or args.complete_missing or args.resume)
+        or any(
+            v is not None
+            for v in (
+                args.run,
+                args.path,
+                args.check,
+                args.sections,
+                args.question,
+                args.schema,
+                args.ask,
+                args.fields,
+                args.save,
+                args.at,
+                args.replay,
+                args.collect,
+            )
+        )
+        or args.resume
+        and (args.fresh or args.complete_missing)
+        or args.deliver
+        and (
+            args.answer_only
+            or args.deliver.exists()
+            or args.deliver.is_symlink()
+            or not args.deliver.parent.is_dir()
+        )
+    ):
+        raise ValueError(
+            "use --sheet FILE --receipt SHA --item ID with --fresh JOB, --complete-missing JOB or --resume JOB"
+        )
+    job = args.fresh or args.complete_missing or args.resume
+    if args.deliver and args.deliver.resolve() == job.resolve():
+        raise ValueError("use distinct delivery and journal files")
+    with EdaAiClient(data_url=args.url) as client:
+        mode = (
+            _read_job(client, job)[2]["mode"]
+            if args.resume
+            else ("fresh" if args.fresh else "missing")
+        )
+        result = analyze_sheet_path(
+            client,
+            args.sheet.read_bytes(),
+            receipt=args.receipt,
+            item=args.item,
+            mode=mode,
+            journal=job,
+            wait_seconds=args.wait_seconds,
+            resume_only=bool(args.resume),
+        )
+    if args.deliver and result["status"] == "available":
+        raw = _persist(
+            args.deliver, dict(result, sheet_receipt=args.receipt, item=args.item)
+        )
+        answer = result["answer"]
+        result = dict(
+            status="available",
+            record=str(args.deliver),
+            sha256=hashlib.sha256(raw).hexdigest(),
+            receipt=result["receipt"],
+        )
+        if "slack_change_ns" in answer:
+            result["slack_change_ns"] = answer["slack_change_ns"]
+    return _print(result, args.answer_only)
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--url", default=DEFAULT_DATA_URL)
     parser.add_argument(
         "--stage",
@@ -336,7 +434,7 @@ def main(argv: list[str] | None = None) -> int:
         metavar="STAGE[=ID]",
         help="repeat in observation order",
     )
-    source = parser.add_mutually_exclusive_group(required=True)
+    source = parser.add_mutually_exclusive_group()
     source.add_argument(
         "--resume",
         type=Path,
@@ -351,10 +449,21 @@ def main(argv: list[str] | None = None) -> int:
         help="read an already imported observation without polling or importing",
     )
     parser.add_argument(
-        "--receipt", help="trusted final receipt for replay or collection"
+        "--receipt", help="trusted receipt for the sheet, replay or collection"
     )
     parser.add_argument(
         "--save", type=Path, help="save read-only trace proof to a new file"
+    )
+    parser.add_argument(
+        "--sheet",
+        type=Path,
+        help="use a verified pending path from a saved online work list",
+    )
+    parser.add_argument("--item", help="ID from the sheet pending list")
+    parser.add_argument(
+        "--deliver",
+        type=Path,
+        help="write completed sheet answer and provenance to a new file",
     )
     parser.add_argument("--at", help="one stage in the saved trace")
     parser.add_argument("--run", help="resolve --stage names for a read-only trace")
@@ -390,8 +499,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--wait-seconds", type=int, default=60)
     parser.add_argument("--answer-only", action="store_true")
     args = parser.parse_args(argv)
+    if all(
+        v is None
+        for v in (
+            args.sheet,
+            args.resume,
+            args.collect,
+            args.replay,
+            args.path,
+            args.question,
+        )
+    ):
+        parser.error("select a path, question, saved sheet, replay, collection or job")
     try:
         file = args.fresh or args.complete_missing
+        if args.sheet is not None:
+            return _sheet_command(args)
+        if args.item is not None or args.deliver is not None:
+            raise ValueError("--item and --deliver require --sheet")
         schema = None
         if args.schema is not None:
             schema = json.loads(args.schema.read_bytes())

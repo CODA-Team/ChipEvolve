@@ -453,11 +453,63 @@ def _cell_history(text):
     )
 
 
+def _fresh_match(text):
+    pin = rf'(?:{_IDENT}|"{_QUOTED_IDENT}")'
+    return re.fullmatch(
+        rf"(?:run |request )?(?:a )?fresh (?:native )?(?P<kind>max|min|setup|hold)[ -]path (?:query )?for "
+        rf"(?P<a>{pin}) *(?:->|→| to ) *(?P<b>{pin}) at (?P<stage>{_STAGE})[.] "
+        r"(?:this endpoint lies outside the stored [a-z0-9]+-path sample[.] )?"
+        r"report startpoint/endpoint, slack, arrival, required and ordered complete data-path pin sequence[.]"
+        r'(?: return \{"answer": \.\.\.\} using the supplied schema[.](?: names must retain hierarchy and bus indices[.])?)?',
+        text,
+        _FLAGS,
+    )
+
+
+def _fresh_report(match, labels, schema, current, path_check):
+    from .path_view import field_schema
+
+    stage = match["stage"]
+    kind = match["kind"].lower()
+    check = {"max": "setup", "min": "hold"}.get(kind, kind)
+    expected = field_schema(
+        "startpoint,endpoint,slack_ns,arrival_ns,required_ns,data_pin_names", 1
+    )
+    if (
+        stage not in labels
+        or current
+        and stage != current
+        or check != path_check
+        or schema.get("type") != "object"
+        or schema.get("properties") != expected["properties"]
+        or set(schema) - {"type", "properties", "required", "additionalProperties"}
+        or schema.get("additionalProperties", False) is not False
+    ):
+        return None
+    required = schema.get("required", list(expected["properties"]))
+    if (
+        not isinstance(required, list)
+        or not all(isinstance(k, str) for k in required)
+        or sorted(required) != sorted(expected["properties"])
+    ):
+        return None
+    return dict(
+        task="fresh_path",
+        snapshot=labels[stage],
+        check=check,
+        startpoint=match["a"].strip('"'),
+        endpoint=match["b"].strip('"'),
+        sections="pins",
+    )
+
+
 def checklist_report(text, labels, schema, *, current, path_check, scoped):
     """Only an ordered host checklist can supply the meaning of 'all stages'."""
     if scoped:
         if len(text) > 4096 or not text.isprintable():
             return None
+        if m := _fresh_match(text):
+            return _fresh_report(m, labels, schema, current, path_check)
         if m := _cell_history(text):
             props = schema.get("properties")
             order = list(labels)
@@ -504,10 +556,10 @@ _ROLES = {
 
 def _bound_names(text, plan):
     """In scoped templates only, compare literal text outside parsed name spans."""
-    if plan["task"] == "path_trace":
+    if plan["task"] in ("path_trace", "fresh_path"):
         if text != text.strip():
             return None
-        hit = _path_match(text)
+        hit = _fresh_match(text) if plan["task"] == "fresh_path" else _path_match(text)
         slots = (("a", "startpoint"), ("b", "endpoint"))
     else:
         cell, pair = _link_match(text)
@@ -538,7 +590,7 @@ def _signature(text, plan, scoped=False):
     """Separate verified role spans from the unchanged text around them."""
     task = plan["task"]
     if scoped and (
-        task == "path_trace"
+        task in ("path_trace", "fresh_path")
         or task in ("macro_links", "net_links", "shared_links", "instance_links")
     ):
         return _bound_names(text, plan)
