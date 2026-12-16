@@ -317,3 +317,47 @@ def test_result_identity_is_checked_on_live_and_replayed_proof(calls):
             {"snapshot_ids": {"orfs": "s:1"}, "run_id": "a"},
             {"snapshot_ids": {"orfs": "s:1"}, "run_id": "b"},
         )
+
+
+@pytest.mark.parametrize(
+    "q, task",
+    [
+        ("先给我最差的保持路径", "critical"),
+        ("Give me a candidate review", "review"),
+        ("How many instances changed master?", "changes"),
+        ("Count instances that switched masters", "changes"),
+        ("有多少个实例更换了master", "changes"),
+        ("Give a design overview", "summary"),
+    ],
+)
+def test_report_nouns_and_count_questions(q, task):
+    from eda_ai_client import compile_question
+
+    subject = dict(metrics="m", physical="p", timing="t")
+    candidate = dict(metrics="c", physical="d", timing="s")
+    args = compile_question(
+        q, subject, candidate if task in ("changes", "review") else None
+    )
+    assert args and args["task"] == task
+
+
+def test_existing_result_aliases_refuse_conflicts(calls):
+    client = EdaAiClient()
+    assert FactSession(client, {"orfs": "s:1"}).ask("WS")["status"] == "available"
+    for args in (
+        {"orfs": "s:1", "metrics": "s:2"},
+        {"orfs": "s:1", "candidate.orfs": "s:2"},
+    ):
+        assert FactSession(client, args).ask("WS")["status"] == "needs_investigation"
+    assert len(calls) == 1
+
+
+def test_null_candidate_cannot_be_ignored(tmp_path, calls):
+    path = tmp_path / "result.json"
+    path.write_text(json.dumps({"snapshot_ids": {"orfs": "s:1"}}))
+    candidate = tmp_path / "candidate.json"
+    candidate.write_text("null")
+    assert (
+        main(["--result", str(path), "--candidate", str(candidate), "--ask", "WS"]) == 1
+    )
+    assert not calls

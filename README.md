@@ -29,6 +29,8 @@ def ask(data_url, result, question):
     return reply, proof
 ```
 
+已有的 `FactSession(client, result["snapshot_ids"])` 也可以直接使用 `session.ask(question)`。
+
 这是有限的中英文问法。支持 `设计概览`、`top 3 worst hold paths`、`实例 "U1" 的位置`、`网络 "n1" 的扇出`、`实例对 "A" 和 "B"`。比较请同时绑定两份实验结果，可问 `对比WS和面积`、`单元替换统计`。裸 WS 表示 setup 的带符号最差裕量，WNS 截断在零，裸功耗表示总功耗。最差路径仅限已存样本，默认 setup。
 
 只有 `available` 可直接返回。`partial` 请保留缺失项。`needs_investigation` 表示未能完整识别或绑定不明确，尚未发起读取。请进入调查或补充条件，避免强迫模型从一组不适用的工具中选择。后两种情况 CLI 退出码为 2，输入或服务错误为 1。

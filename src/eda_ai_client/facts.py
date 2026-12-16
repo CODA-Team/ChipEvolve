@@ -210,17 +210,29 @@ class FactSession:
         """One verified read for a complete request, no I/O on an uncertain parse."""
         from .questions import DOMAINS, compile_question
 
-        baseline = {d: d for d in DOMAINS.values() if d in self._scopes}
-        candidate = {
-            d: "candidate." + d
-            for d in DOMAINS.values()
-            if "candidate." + d in self._scopes
-        }
+        # Existing sessions often bind result["snapshot_ids"] directly.
+        # Resolve either convention, never guess between conflicting aliases.
+        baseline: dict[str, str] = {}
+        candidate: dict[str, str] = {}
+        ambiguous = False
+        for prefix, bindings in (("", baseline), ("candidate.", candidate)):
+            for exporter, domain in DOMAINS.items():
+                keys = [
+                    prefix + k for k in (domain, exporter) if prefix + k in self._scopes
+                ]
+                if keys:
+                    bindings[domain] = keys[0]
+                    if len(set(map(self._resolve, keys))) > 1:
+                        ambiguous = True
         arguments = compile_question(question, baseline, candidate or None)
-        if arguments is None or (
-            candidate
-            and set(map(self._resolve, baseline.values()))
-            & set(map(self._resolve, candidate.values()))
+        if (
+            ambiguous
+            or arguments is None
+            or (
+                candidate
+                and set(map(self._resolve, baseline.values()))
+                & set(map(self._resolve, candidate.values()))
+            )
         ):
             return {
                 "status": "needs_investigation",

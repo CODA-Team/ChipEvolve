@@ -35,12 +35,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         client = EdaAiClient(data_url=args.url)
         if args.result:
+            candidate = None
+            if args.candidate:
+                candidate = json.loads(args.candidate.read_text(encoding="utf-8"))
+                if not isinstance(candidate, dict):
+                    raise ValueError("expected candidate result object")
             session = FactSession.from_results(
-                client,
-                json.loads(args.result.read_text(encoding="utf-8")),
-                json.loads(args.candidate.read_text(encoding="utf-8"))
-                if args.candidate
-                else None,
+                client, json.loads(args.result.read_text(encoding="utf-8")), candidate
             )
         else:
             if args.candidate:

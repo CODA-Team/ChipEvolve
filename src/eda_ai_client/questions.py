@@ -36,7 +36,7 @@ _NAMES = {
 _COUNTS = r"(?:instances?|nets?|macros?|实例|宏块|宏单元|网络)"
 _SEP = r"\s*(?:[,，、/]\s*(?:and\s+)?|\band\b|和|与|及)\s*"
 _PREFIX = re.compile(
-    r"^(?:能否|能不能|告诉我|请告诉我|please\s+|请问|请|帮我|给我|查一下|查下|看看|列出|显示|查询|报告|(?:这次|这个)设计的?|"
+    r"^(?:先给我|先查|能否|能不能|告诉我|请告诉我|please\s+|请问|请|帮我|给我|查一下|查下|看看|列出|显示|查询|报告|(?:这次|这个)设计的?|"
     r"(?:could you|can you|tell me|show me|show|list|report|give me|give|what is|what's|what are|get|the)\s+)",
     re.I | re.ASCII,
 )
@@ -125,12 +125,16 @@ def _parse(question: str) -> tuple[str, dict[str, str]] | None:
     )
     text = _SUFFIX.sub("", text).strip()
     lower = text.lower()
-    if lower in ("设计概览", "设计摘要", "design summary", "design overview"):
+    # Handle articles only before named report nouns, never inside identifiers.
+    if lower in ("设计概览", "设计摘要") or re.fullmatch(
+        r"(?:a )?design (?:summary|overview)", lower
+    ):
         return "metrics", dict(task="summary", check="both")
     if lower in (
         "候选评审",
         "对比两个设计的ppa、最差路径和单元变化",
         "candidate review",
+        "a candidate review",
         "compare ppa, worst paths and master changes",
     ):
         return "metrics", dict(task="review", check="both")
@@ -141,12 +145,16 @@ def _parse(question: str) -> tuple[str, dict[str, str]] | None:
         "master changes",
         "instance changes",
         "compare instance masters",
+    ) or re.fullmatch(
+        r"(?:(?:how many|count) instances (?:that )?(?:changed|switched) masters?|"
+        r"有多少个?实例(?:更换了?|替换了?|改变了?)\s*master)",
+        lower,
     ):
         return "physical", dict(task="changes")
     if lower in ("inventory", "实例统计", "物理统计") or (
         requested_count
         and re.fullmatch(
-            rf"(?:how many |count (?:all )?|有多少个?|(?:一?共)?有多少个?)?{_COUNTS}(?:{_SEP}{_COUNTS})*(?:\s*(?:counts?|are there|does the design contain|数量|个数|总数|各有多少个?))?",
+            rf"(?:how many |count (?:all )?|(?:一?共)?有多少个?)?{_COUNTS}(?:{_SEP}{_COUNTS})*(?:\s*(?:counts?|are there|does the design contain|数量|个数|总数|各有多少个?))?",
             lower,
             re.ASCII,
         )
