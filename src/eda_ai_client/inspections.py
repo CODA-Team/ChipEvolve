@@ -338,6 +338,88 @@ def _project(value: Any, schema: Mapping[str, Any]) -> Any:
     raise ValueError("unsupported contract or missing typed value")
 
 
+def _power_plan(question, stages, current, schema, supplement, *, report=False):
+    """Recognize only an entire native instance power request. Never call a service."""
+    if (
+        supplement is not None
+        or not isinstance(question, str)
+        or len(question) > 4096
+        or any(ord(c) < 32 for c in question)
+    ):
+        return None
+    fields = {
+        k + "_w": {"type": "number"}
+        for k in ("internal", "switching", "leakage", "total")
+    }
+    if schema is not None or report:
+        if (
+            not isinstance(schema, dict)
+            or schema.get("type") != "object"
+            or schema.get("properties") != fields
+            or set(schema) - {"type", "properties", "required", "additionalProperties"}
+            or schema.get("additionalProperties", False) is not False
+        ):
+            return None
+        required = schema.get("required", list(fields))
+        if (
+            not isinstance(required, list)
+            or not all(isinstance(k, str) for k in required)
+            or sorted(required) != sorted(fields)
+        ):
+            return None
+    text = question.strip().rstrip("?？。")
+    if report:
+        text = text.removesuffix(".")
+        # A structured host supplies the four-field contract. Keep all command
+        # options and the original analysis basis explicit.
+        match = re.fullmatch(
+            rf"(?:run )?(?:native )?report_power -instances (?:with )?-format json -digits 9 for (?:instance|macro|cell) {_NAME} at ({_STAGE}) using (?:the )?original clock/RC(?: analysis)?"
+            r"(?:[.] return (?:the report JSON values of )?internal, switching, leakage and total power in (?:W|watts))?"
+            r'(?:[.] return \{"answer": [.]{3}\} using the supplied schema)?'
+            r"(?:[.] names must retain hierarchy and bus indices)?",
+            text,
+            _FLAGS,
+        )
+        if not match:
+            match = re.fullmatch(
+                rf"(?:run )?(?:native )?report_power -instances {_NAME} -format json -digits 9 at ({_STAGE})(?: using (?:the )?original clock/RC(?: analysis)?)?",
+                text,
+                _FLAGS,
+            )
+        if not match:
+            return None
+        stage = match[3]
+    else:
+        text = re.sub("^" + _PROMPT, "", text, flags=_FLAGS)
+        stage = current
+        prefix = re.fullmatch(rf"(?:at )?({_STAGE}|全局布线|布局)[，,：: ]+(.+)", text)
+        if prefix and prefix[1] in (*stages, "全局布线", "布局"):
+            stage = {"全局布线": "global_route", "布局": "place"}.get(
+                prefix[1], prefix[1]
+            )
+            text = prefix[2]
+        match = re.fullmatch(
+            rf"(?:实例|宏单元)\s*{_NAME}\s*的?功耗(?:是多少)?", text, _FLAGS
+        )
+        if not match:
+            match = re.fullmatch(
+                rf"(?:native )?power (?:of|for) (?:instance|macro|cell) {_NAME}",
+                text,
+                _FLAGS,
+            )
+        if not match:
+            return None
+    name = match[1] or match[2]
+    if stage not in stages or not name.strip() or len(name.encode()) > 4096:
+        return None
+    return dict(
+        status="needs_analysis",
+        operation="instance-power",
+        stage=stage,
+        options=dict(name=name),
+    )
+
+
 class StageSession(FactSession):
     """A result host binds one primary snapshot per stage, plus explicit supplements."""
 
@@ -421,6 +503,9 @@ class StageSession(FactSession):
         schema: Mapping[str, Any] | None = None,
         supplement: str | None = None,
     ) -> dict[str, Any]:
+        plan = _power_plan(question, self.stages, self.current, schema, supplement)
+        if plan:
+            return plan
         args = compile_inspection(
             question,
             {s: s for s in self.stages},
@@ -434,6 +519,17 @@ class StageSession(FactSession):
                 examples=self._examples(question),
             )
         return self.inspect(args, schema=schema, supplement=supplement)
+
+    def mentions(
+        self, question: str, *, kind: str = "instance", stage: str | None = None
+    ) -> dict[str, Any]:
+        """Locate literal names in one bound stage. Never select or execute a task."""
+        from .mentions import mentions
+
+        bound = self.current if stage is None else stage
+        if not bound or bound not in self.stages:
+            raise ValueError("bind an explicit stage or current stage")
+        return mentions(self.client, self.stages[bound], bound, question, kind)
 
     def prepare(self, question: str) -> dict[str, Any]:
         """Return at most one first read, always labeled for investigation."""
@@ -476,6 +572,11 @@ class StageSession(FactSession):
         """Use only for a fixed canonical report contract. Free text goes to ask."""
         from .reports import compile_report
 
+        plan = _power_plan(
+            question, self.stages, self.current, schema, supplement, report=True
+        )
+        if plan:
+            return plan
         args = compile_report(question, {s: s for s in self.stages}, schema)
         if not args:
             return dict(

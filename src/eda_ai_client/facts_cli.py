@@ -36,6 +36,15 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument(
         "--ask", help="stored facts, e.g. 'WNS是多少？' or 'worst hold path'"
     )
+    group.add_argument(
+        "--mentions",
+        help="locate verbatim names in text at --current without planning or executing",
+    )
+    parser.add_argument(
+        "--kind",
+        choices=("instance", "net", "pin"),
+        help="object kind for --mentions, default instance",
+    )
     group.add_argument("--call", help="JSON object or - for stdin")
     group.add_argument(
         "--replay", type=Path, help="offline proof JSON, requires --receipt"
@@ -74,7 +83,15 @@ def main(argv: list[str] | None = None) -> int:
             tool = session.question_tool() if args.question_schema else session.tool()
             print(json.dumps(tool, ensure_ascii=False))
             return 0
-        if args.ask is not None:
+        if args.kind is not None and args.mentions is None:
+            raise ValueError("--kind requires --mentions")
+        if args.mentions is not None:
+            if not isinstance(session, StageSession) or not args.current or args.save:
+                raise ValueError(
+                    "--mentions needs --stage and --current, without --save"
+                )
+            result = session.mentions(args.mentions, kind=args.kind or "instance")
+        elif args.ask is not None:
             result = session.ask(args.ask)
         elif args.replay:
             packet = json.loads(args.replay.read_text(encoding="utf-8"))

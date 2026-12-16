@@ -33,6 +33,25 @@ chip-facts --url "$DATA_URL" --stage "place=$PLACE_ID" --stage "global_route=$RO
 
 也可问“最高扇出至少50且建立裕量低于0纳秒吗？”。只查需要的记录。时间取已存样本中裕量最小的路径，扇出取最高扇出 SIGNAL 网的负载引脚数。返回的 `all_match=false` 表示至少一项条件不成立。缺证据时没有总判断。需要复核时用 `--save proof.json` 保留完整回执包。
 
+## 让宿主处理实例名和功耗任务
+
+已知道快照和实例名，且这一次计算已经获得授权时，只需一条命令。把 `job.json` 放在该任务的专属工作目录。等待超时、进程中断、提交回包丢失都可原样重试。另一次新计算请换新文件。
+
+```bash
+chip-power --url "$DATA_URL" --snapshot "$ROUTE_ID" --name 'top/u[2]' --save job.json --answer-only
+```
+
+成功时上层可以直接交付 `answer` 内的 `internal_w`、`switching_w`、`leakage_w`、`total_w` 四个数。退出码 2 仍在等待，1 表示失败或异常。这两种情况都没有可交付的功耗。去掉 `--answer-only` 会保留原始报告标识和摘要。已有回执可用 `chip-power --url "$DATA_URL" --resume job.json` 只读核查。
+
+收到原话时可先用下面的两个只读入口。它们不会提交计算。
+
+```bash
+chip-facts --stage "global_route=$ROUTE_ID" --current global_route --ask '实例 "top/u[2]" 的功耗是多少？'
+chip-facts --url "$DATA_URL" --stage "global_route=$ROUTE_ID" --current global_route --mentions '确认一下 top/u[2] 和 top/u[3] 的名字'
+```
+
+第一条只给出 `needs_analysis` 计划。第二条用快照核对原文里的对象，返回 `needs_investigation` 和出现位置。两者均退出 2。出现一次也可能是在说“不要运行”，上层须另行判断操作、对象与授权。查网或引脚可加 `--kind net` 或 `--kind pin`。详见[契约](CONTRACT.md#instance-power)。
+
 ## 一次拿到阶段体检
 
 宿主绑定同一设计、修订和运行中的两个阶段。目标阶段需要物理数据和已存时序样本。模型可以原样转交问题，宿主也可直接调用 SDK。

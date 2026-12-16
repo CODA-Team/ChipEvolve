@@ -109,7 +109,28 @@ class EdaAiClient:
                              "pin-engineering", "pin-inventory", "instance-power",
                              "compare-inventory"}:
             raise ValueError("unknown public analysis operation")
-        return self._post("/snapshots/" + _segment(snapshot_id) + "/analyses/" + operation, options)
+        path = "/snapshots/" + _segment(snapshot_id) + "/analyses/" + operation
+        if operation == "instance-power" and "request_id" not in options:
+            return self._post(path, options, timeout=max(self.timeout, 135.0))
+        return self._post(path, options)
+
+    def submit_instance_power(self, snapshot_id: str, *, name: str, request_id: str,
+                              scene: str | None = None) -> dict[str, str]:
+        """Submit once. Persist request_id before the POST and reuse it on transport failure."""
+        from .power import power_request, submitted
+        options = power_request(snapshot_id, name, request_id, scene)
+        packet = self.create_analysis(snapshot_id, "instance-power", options)
+        return submitted(packet, snapshot_id, options)
+
+    def resume_instance_power(self, ticket: dict[str, str], *,
+                              wait_seconds: int = 0) -> dict[str, Any]:
+        """Only poll this ticket. An incomplete or failed job never yields power."""
+        from .power import power_query, power_answer
+        sid, query = power_query(ticket, wait_seconds)
+        packet = self._get(self.data_url, "/snapshots/" + _segment(sid)
+                           + "/analyses/instance-power", query,
+                           timeout=max(self.timeout, wait_seconds + 15.0))
+        return power_answer(ticket, packet)
 
     def submit_endpoint(self, snapshot_id: str, *, to_pin: str) -> dict[str, Any]:
         """Explicit effect. Retain the ticket and resume this run after a timeout."""
@@ -157,11 +178,11 @@ class EdaAiClient:
                           "wait_seconds": int(wait) if wait.is_integer() else wait_seconds},
                          timeout=max(self.timeout, wait + 15.0))
 
-    def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def _post(self, path: str, payload: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
         body = json.dumps(payload).encode()
         request = urllib.request.Request(self.data_url + path, data=body,
             headers={"Content-Type": "application/json", "Accept": "application/json"})
-        return _json_object(self._request_bytes(request, self.timeout))
+        return _json_object(self._request_bytes(request, self.timeout if timeout is None else timeout))
 
     # ------------------------------------------------------- tool 1: designs
 
