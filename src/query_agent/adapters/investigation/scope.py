@@ -7,8 +7,10 @@ import uuid
 from pathlib import Path
 from typing import Any, cast
 
-from eda_ai_client import EdaAiClient
+from eda_ai_client import EdaAiClient, StageSession
 from pydantic import TypeAdapter
+
+from query_agent.domain.investigation import FixedScope
 
 
 def resolve_requests(
@@ -45,3 +47,18 @@ def resolve_requests(
     output.mkdir(parents=True, exist_ok=True)
     (output / (request_id + ".json")).write_text(json.dumps(result, indent=2) + "\n")
     return result
+
+
+def bind_run(
+    client: EdaAiClient,
+    run_id: str,
+    question: str,
+    *,
+    current: str | None,
+    baseline: str | None,
+) -> list[FixedScope]:
+    """Use explicitly named stages only. Recheck bindings at investigation creation."""
+    session = StageSession.for_question(
+        client, run_id, question, current=current, baseline=baseline
+    )
+    return [FixedScope.model_validate(row) for row in session.pinned_scopes()]

@@ -10,11 +10,12 @@ from typing import ClassVar, Literal
 from unittest.mock import Mock
 
 import pytest
-from eda_ai_client import EdaAiClient
+from eda_ai_client import EdaAiClient, EdaAiError
 from eda_toolkits.inputs import SnapshotExecutionClient
 
 from query_agent.adapters.investigation.analysis import ToolkitAnalysis
 from query_agent.adapters.investigation.data import ScopedDataReads
+from query_agent.adapters.investigation.scope import bind_run
 from query_agent.adapters.investigation.skills import InstalledInvestigationSkills
 from query_agent.adapters.investigation.store import (
     ConcurrentInvestigationUpdate,
@@ -1781,3 +1782,78 @@ def test_reporting_checks_each_bound_domain() -> None:
     assert not planner.plan(
         text, [destination.model_copy(update={"run_id": "other"}), timing]
     )
+
+
+def test_run_scope_is_unambiguous_and_missing_stage_never_reads() -> None:
+    client = Mock(spec=EdaAiClient)
+    for question, current, baseline in [
+        ("Why has timing changed?", None, None),
+        ("stage brief", None, None),
+        ("finish clocks", "place", None),
+        ("place clocks", None, "place"),
+        ("place clocks", "place", "place"),
+        ("place clocks and rerun STA", None, None),
+    ]:
+        with pytest.raises(ValueError):
+            bind_run(client, "run-s", question, current=current, baseline=baseline)
+    client.resolve_scope.assert_not_called()
+    row = scope().model_dump(exclude={"role", "parent_snapshot_id", "fact_domains"})
+    candidates = [row]
+    client.resolve_scope.return_value = {
+        "tool": "resolve_scope",
+        "contract_version": "0.2",
+        "scope": row,
+        "missing": [],
+        "status": "available",
+        "data": {"snapshot": row, "candidates": candidates},
+    }
+    assert bind_run(client, "run-s", "finish clocks", current=None, baseline=None) == [
+        scope()
+    ]
+    client.resolve_scope.assert_called_once_with(
+        run_id="run-s", stage="finish", origin="flow"
+    )
+    candidates.append(row)
+    with pytest.raises(EdaAiError):
+        bind_run(client, "run-s", "clocks", current="finish", baseline=None)
+
+
+@pytest.mark.parametrize(
+    "key", ["stage", "run_id", "snapshot_id", "revision_id", "design_id"]
+)
+def test_pinned_run_scope_is_checked_before_any_effect(
+    tmp_path: Path, key: str
+) -> None:
+    app, analysis = service(tmp_path)
+    with pytest.raises(InvestigationPolicyError, match="pinned scope"):
+        app.create(
+            "finish clocks",
+            ["s"],
+            run_binding=[scope().model_copy(update={key: "other"})],
+        )
+    assert not list(tmp_path.rglob("state.json"))
+    assert not analysis.requests
+    state = app.create("finish clocks", ["s"], run_binding=[scope()])
+    assert state.scopes == [scope()]
+
+
+def test_unresolved_run_requests_do_not_start_investigations(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert (
+        main(
+            [
+                "investigate",
+                "why did timing change?",
+                "--run",
+                "run-s",
+                "--state-root",
+                str(tmp_path),
+                "--output",
+                "answer",
+            ]
+        )
+        == 2
+    )
+    assert json.loads(capsys.readouterr().out)["status"] == "needs_scope"
+    assert not list(tmp_path.rglob("state.json"))

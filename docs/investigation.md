@@ -95,3 +95,17 @@ Version 0.3.0.dev9 uses the installed Data Interface 0.2.3.dev11 or later. A rea
 Version 0.3.0.dev10 requires Data Interface 0.2.3.dev12 or later within the 0.2 series. The planner can read a whole bound stage or only the sections specified by a short request. Inventory, core and region counts or macro names require physical facts. Clocks and worst stored max/min checks require timing facts. A mixed request requires both. Max/min select by path type and include asynchronous groups. They do not replace setup/hold signoff.
 
 For comparisons such as `Is cts worst max slack no worse than at place?`, the receiver checks the required domains at both stages. A transition stays within one design, revision and run. Conditions are evaluated by the data service, preserving operands, comparison direction and evidence. A false condition is a valid observation. A missing observation, extra instruction or causal question still requires investigation. The contract tests cover reversed scope order, missing domains, differing runs and extra clauses.
+
+### Start from one flow run
+
+Version 0.3.0.dev11 uses the installed Data Interface 0.2.3.dev13 or later within the 0.2 series. For a complete stored question, the host can avoid discovering and passing individual snapshot IDs.
+
+```bash
+query-agent investigate '全局布线的时钟表和最差 max 路径' \
+  --run "$RUN" --data-url "$DATA_URL" --state-root "$STATE" \
+  --model host --output answer
+```
+
+Choose one of `--run`, explicit `--snapshot` IDs or `--scope-request`. Supply `--current place` to bind an unqualified question such as `时钟表`. A `--baseline` also requires a distinct `--current`. Data Interface resolves only unique original flow scopes. The application verifies snapshot, design, revision, run and stage again before creating a checkpoint. A disagreement stops creation. The normal domain, evidence and budget checks remain in force.
+
+If the run or the complete request cannot be resolved, the CLI returns `needs_scope` with exit code 2 before opening an investigation. Clarify the question or start with explicit snapshot IDs. Once the scope is bound, inspect the status. Only `answered` is a completed answer. An `active` investigation still needs work. This host example makes no model call and submits no supplementary analysis. The new option does not enable automatic analysis or change other model modes.

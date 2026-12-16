@@ -15,6 +15,7 @@ from query_agent.domain.evidence import Evidence, EvidenceStatus, JsonValue
 from query_agent.domain.handoff import BufferPermission, HandoffPackage
 from query_agent.domain.investigation import (
     AnalysisRequest,
+    FixedScope,
     InvestigationAnswer,
     InvestigationBudget,
     InvestigationDecision,
@@ -97,12 +98,30 @@ class InvestigationService:
         prepare_evidence: bool = False,
         current: str | None = None,
         baseline: str | None = None,
+        run_binding: list[FixedScope] | None = None,
     ) -> InvestigationState:
         if not snapshot_ids or len(set(snapshot_ids)) != len(snapshot_ids):
             raise InvestigationPolicyError(
                 "investigation needs unique explicit snapshots"
             )
         scopes = [self.data.resolve_scope(sid, "subject") for sid in snapshot_ids]
+        if run_binding is not None:
+            keys = {"run_id", "design_id", "revision_id", "stage", "snapshot_id"}
+            if (
+                len(run_binding) != len(scopes)
+                or len({(s.run_id, s.revision_id) for s in scopes}) != 1
+                or len({s.stage for s in scopes}) != len(scopes)
+                or any(
+                    scope.snapshot_id != sid
+                    or scope.model_dump(include=keys) != pinned.model_dump(include=keys)
+                    for scope, sid, pinned in zip(
+                        scopes, snapshot_ids, run_binding, strict=True
+                    )
+                )
+            ):
+                raise InvestigationPolicyError(
+                    "resolved run and stages do not match the pinned scope"
+                )
         if len({scope.design_id for scope in scopes}) != 1:
             raise InvestigationPolicyError(
                 "comparison snapshots must belong to the same design"

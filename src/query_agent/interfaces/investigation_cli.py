@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from eda_ai_client import EdaAiClient
+from eda_ai_client import EdaAiClient, EdaAiError
 from eda_toolkits.inputs import SnapshotExecutionClient
 from openroad_platform_client import KernelClient
 from pydantic import TypeAdapter
@@ -17,7 +17,7 @@ from pydantic import TypeAdapter
 from query_agent.adapters.investigation.analysis import ToolkitAnalysis
 from query_agent.adapters.investigation.data import ScopedDataReads
 from query_agent.adapters.investigation.questions import StoredQuestions
-from query_agent.adapters.investigation.scope import resolve_requests
+from query_agent.adapters.investigation.scope import bind_run, resolve_requests
 from query_agent.adapters.investigation.skills import InstalledInvestigationSkills
 from query_agent.adapters.investigation.store import JsonInvestigationStore
 from query_agent.adapters.judgment.investigation import JevInvestigationJudgment
@@ -143,6 +143,10 @@ def add_commands(commands: Any) -> None:
             parser.add_argument("question")
             scopes = parser.add_mutually_exclusive_group(required=True)
             scopes.add_argument("--snapshot", action="append")
+            scopes.add_argument(
+                "--run",
+                help="resolve a stored question within one flow run",
+            )
             scopes.add_argument("--scope-request", type=Path)
             parser.add_argument("--current", help="selected measurement stage")
             parser.add_argument("--baseline", help="same-run reference stage")
@@ -257,6 +261,25 @@ def run_command(args: argparse.Namespace) -> int:
     before_evidence = before_operation = 0
     if args.command == "investigate":
         snapshot_ids = args.snapshot
+        run_binding = None
+        if args.run is not None:
+            try:
+                run_binding = bind_run(
+                    EdaAiClient(args.data_url, timeout=30),
+                    args.run,
+                    args.question,
+                    current=args.current,
+                    baseline=args.baseline,
+                )
+            except (ValueError, EdaAiError) as exc:
+                print(
+                    json.dumps(
+                        dict(status="needs_scope", reason=str(exc), snapshot_ids=[]),
+                        ensure_ascii=False,
+                    )
+                )
+                return 2
+            snapshot_ids = [scope.snapshot_id for scope in run_binding]
         if args.scope_request is not None:
             resolution = resolve_requests(
                 EdaAiClient(args.data_url, timeout=30),
@@ -282,6 +305,7 @@ def run_command(args: argparse.Namespace) -> int:
             prepare_evidence=args.prepare_evidence,
             current=args.current,
             baseline=args.baseline,
+            run_binding=run_binding,
         )
         if args.model != "host" and state.status not in (
             "answered",
