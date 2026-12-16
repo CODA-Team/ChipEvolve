@@ -75,6 +75,8 @@ def stored_answer(item: Evidence, question: str) -> InvestigationAnswer | None:
     selectors = cast(dict[str, str], facts["selectors"])
     task = selectors["task"]
     data = cast(dict[str, Any], facts["answer"])
+    if task == "pair" and data.get("examples_truncated"):
+        return None
     chinese = any("\u4e00" <= c <= "\u9fff" for c in question)
     try:
         text = _summary(task, data, chinese)

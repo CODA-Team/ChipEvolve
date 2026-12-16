@@ -2,7 +2,7 @@
 
 from urllib.parse import quote
 
-from eda_ai_client import compile_question, prepare_evidence
+from eda_ai_client import compile_inspection, compile_question, prepare_evidence
 
 from query_agent.domain.investigation import (
     FixedScope,
@@ -21,6 +21,31 @@ class StoredQuestions:
     def _read(
         self, question: str, scopes: list[FixedScope], *, prepare: bool
     ) -> ReadOperation | None:
+        if not prepare and scopes and all(s.role == "subject" for s in scopes):
+            stages = {s.stage: s.snapshot_id for s in scopes}
+            identities_by_stage = {
+                (s.design_id, s.revision_id, s.run_id) for s in scopes
+            }
+            if len(identities_by_stage) == 1 and len(stages) == len(scopes):
+                inspection = compile_inspection(question, stages)
+                if inspection:
+                    required = {"physical"}
+                    if inspection["task"] in ("path_review", "path_map", "peak_load"):
+                        required.add("timing")
+                    if inspection["task"] == "path_history":
+                        required = {"timing"}
+                    if inspection["task"] == "directed" or any(
+                        not required.issubset(s.fact_domains)
+                        for s in scopes
+                        if s.snapshot_id
+                        in (
+                            inspection["snapshot"],
+                            inspection.get("to"),
+                            inspection.get("via"),
+                        )
+                    ):
+                        return None
+                    return self._operation(question, inspection)
         bindings: dict[str, dict[str, str]] = {}
         identities: dict[str, tuple[str, str]] = {}
         for scope in scopes:
@@ -64,6 +89,10 @@ class StoredQuestions:
             )
         if not args:
             return None
+        return self._operation(question, args)
+
+    @staticmethod
+    def _operation(question: str, args: dict[str, str]) -> ReadOperation:
         sid = args.pop("snapshot")
         return ReadOperation(
             path="/snapshots/" + quote(sid, safe="") + "/facts",

@@ -22,6 +22,15 @@ compatible. `--manual`, context output, explicit semantic judgments and budgets
 below two steps bypass automatic delivery. Failed and partial reads retain their
 evidence for investigation.
 
+For an ordered stage comparison, bind one subject snapshot per stage of the same
+run. For example, use `investigate 'place → global_route turnover' --snapshot "$P" --snapshot "$G" --output answer`
+with the usual state root and data URL. Stage order comes from the question.
+`global_route setup 路径复核 A/Q → B/D` joins stored timing and physical facts.
+`place → global_route hold 路径变化 A/Q → B/D` tracks the same endpoints.
+A third stage can be named in the middle. A missing sample, truncated shared
+net list, ambiguous binding or request for new STA keeps the investigation open.
+The read planner never submits a native job.
+
 For longer requests, `--prepare-evidence` can additionally make one scoped,
 budgeted initial read. An inferred starting point can never produce an automatic
 answer. Inspect the returned identifiers and complete the remaining work. This

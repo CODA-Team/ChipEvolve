@@ -1523,3 +1523,51 @@ def test_preparation_checks_stage_of_target_scope_only() -> None:
         planner.prepare(question.replace("finish", "timing"), [physical, timing])
         is None
     )
+
+
+def test_stage_questions_keep_order_and_decline_extra_scope() -> None:
+    from query_agent.adapters.investigation.questions import StoredQuestions
+
+    planner = StoredQuestions()
+    place = scope("p").model_copy(
+        update={"stage": "place", "fact_domains": ("physical",)}
+    )
+    finish = place.model_copy(update={"stage": "finish", "snapshot_id": "f"})
+    text = "place→finish 位移 Core/R[3]"
+    op = planner.plan(text, [finish, place])
+    assert op and op.path == "/snapshots/p/facts"
+    assert {a.name: a.value for a in op.arguments} == {
+        "task": "movement",
+        "name": "Core/R[3]",
+        "to": "f",
+    }
+    assert planner.plan("finish top 3 fanout", [finish, place])
+    assert not planner.plan(text, [finish, finish, place])
+    assert not planner.plan(
+        text, [finish.model_copy(update={"run_id": "other"}), place]
+    )
+    assert not planner.plan("finish worst hold to R/D", [finish, place])
+    assert not planner.plan("finish worst hold endpoints", [finish, place])
+    assert not planner.plan("finish top 3 fanout and explain impact", [finish, place])
+
+
+def test_stage_path_history_checks_each_timing_binding() -> None:
+    from query_agent.adapters.investigation.questions import StoredQuestions
+
+    planner = StoredQuestions()
+    scopes = [
+        scope().model_copy(
+            update={
+                "stage": name,
+                "snapshot_id": "snap-" + name,
+                "fact_domains": ("timing",),
+            }
+        )
+        for name in ("input", "place", "finish")
+    ]
+    question = "input→place→finish setup 路径变化 A/Q → B/D"
+    op = planner.plan(question, scopes[::-1])
+    assert op and op.path == "/snapshots/snap-input/facts"
+    assert {a.name: a.value for a in op.arguments}["via"] == "snap-place"
+    scopes[1] = scopes[1].model_copy(update={"fact_domains": ("physical",)})
+    assert not planner.plan(question, scopes)
