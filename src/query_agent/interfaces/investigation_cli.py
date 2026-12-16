@@ -31,6 +31,7 @@ from query_agent.application.investigation import (
 )
 from query_agent.application.investigation_context import fact_content
 from query_agent.application.stored_answer import stored_answer
+from query_agent.domain.evidence import EvidenceStatus
 from query_agent.domain.handoff import BufferPermission, HandoffPackage
 from query_agent.domain.investigation import (
     InvestigationBudget,
@@ -143,6 +144,8 @@ def add_commands(commands: Any) -> None:
             scopes = parser.add_mutually_exclusive_group(required=True)
             scopes.add_argument("--snapshot", action="append")
             scopes.add_argument("--scope-request", type=Path)
+            parser.add_argument("--current", help="selected measurement stage")
+            parser.add_argument("--baseline", help="same-run reference stage")
             parser.add_argument("--max-seconds", type=float, default=180)
             parser.add_argument("--max-analyses", type=int, default=2)
             parser.add_argument("--max-tool-calls", type=int, default=32)
@@ -192,6 +195,24 @@ def answer_view(state: InvestigationState) -> dict[str, Any]:
         "status": state.status.value,
     }
     if state.answer is None:
+        if state.status == "active" and len(state.evidence) == 1:
+            item = state.evidence[0]
+            facts = fact_content(item)
+            if (
+                facts
+                and not facts["missing_fields"]
+                and item.status == EvidenceStatus.SUFFICIENT
+            ):
+                selectors, observations = facts["selectors"], facts["answer"]
+                if (
+                    isinstance(selectors, dict)
+                    and selectors.get("task") == "measure"
+                    and isinstance(observations, dict)
+                    and "values" in observations
+                ):
+                    view["evidence_only"] = dict(
+                        observations=observations, receipt=facts["receipt"]
+                    )
         return {
             **view,
             "answer": None,
@@ -259,6 +280,8 @@ def run_command(args: argparse.Namespace) -> int:
             ),
             use_skills=not args.no_skills,
             prepare_evidence=args.prepare_evidence,
+            current=args.current,
+            baseline=args.baseline,
         )
         if args.model != "host" and state.status not in (
             "answered",

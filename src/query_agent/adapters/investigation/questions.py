@@ -2,7 +2,13 @@
 
 from urllib.parse import quote
 
-from eda_ai_client import compile_inspection, compile_question, prepare_evidence
+from eda_ai_client import (
+    compile_inspection,
+    compile_question,
+    prepare_evidence,
+    prepare_measurements,
+)
+from eda_ai_client.measurements import measurement_domains
 
 from query_agent.domain.investigation import (
     FixedScope,
@@ -21,14 +27,39 @@ class StoredQuestions:
     def _read(
         self, question: str, scopes: list[FixedScope], *, prepare: bool
     ) -> ReadOperation | None:
-        if not prepare and scopes and all(s.role == "subject" for s in scopes):
+        to_compare = {s.role: s.stage for s in scopes}
+        selected = (
+            len(scopes) == 2 and set(to_compare) == {"candidate", "baseline"}
+        ) or (len(scopes) == 1 and "candidate" in to_compare)
+        if scopes and (
+            selected or (not prepare and all(s.role == "subject" for s in scopes))
+        ):
             stages = {s.stage: s.snapshot_id for s in scopes}
             identities_by_stage = {
                 (s.design_id, s.revision_id, s.run_id) for s in scopes
             }
             if len(identities_by_stage) == 1 and len(stages) == len(scopes):
-                inspection = compile_inspection(question, stages)
+                compile_read = prepare_measurements if prepare else compile_inspection
+                inspection = compile_read(
+                    question,
+                    stages,
+                    current=to_compare.get("candidate"),
+                    baseline=to_compare.get("baseline"),
+                )
+                if prepare and not inspection:
+                    target_scope = next(s for s in scopes if s.role == "candidate")
+                    proposal = prepare_evidence(
+                        question,
+                        dict.fromkeys(
+                            target_scope.fact_domains, target_scope.snapshot_id
+                        ),
+                        stage=target_scope.stage,
+                    )
+                    return self._operation(question, proposal) if proposal else None
                 if inspection:
+                    target = inspection.get("to", inspection["snapshot"])
+                    if selected and target != stages[to_compare["candidate"]]:
+                        return None
                     required = {"physical"}
                     if inspection["task"] in (
                         "critical_review",
@@ -39,6 +70,17 @@ class StoredQuestions:
                         required.add("timing")
                     if inspection["task"] == "path_history":
                         required = {"timing"}
+                    if inspection["task"] == "measure":
+                        domains = measurement_domains(inspection["measures"])
+                        if any(
+                            not (
+                                domains if s.snapshot_id == target else required
+                            ).issubset(s.fact_domains)
+                            for s in scopes
+                            if s.snapshot_id in (target, inspection["snapshot"])
+                        ):
+                            return None
+                        return self._operation(question, inspection)
                     if inspection["task"] == "directed" or any(
                         not required.issubset(s.fact_domains)
                         or (
@@ -56,10 +98,12 @@ class StoredQuestions:
                     ):
                         return None
                     return self._operation(question, inspection)
+        if prepare and selected:
+            return None
         bindings: dict[str, dict[str, str]] = {}
         identities: dict[str, tuple[str, str]] = {}
         for scope in scopes:
-            role = scope.role
+            role = "subject" if len(scopes) == 1 and selected else scope.role
             if role == "supplement" or not scope.fact_domains:
                 return None
             identity = (scope.run_id, scope.revision_id)

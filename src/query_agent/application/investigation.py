@@ -95,6 +95,8 @@ class InvestigationService:
         budget: InvestigationBudget | None = None,
         use_skills: bool = True,
         prepare_evidence: bool = False,
+        current: str | None = None,
+        baseline: str | None = None,
     ) -> InvestigationState:
         if not snapshot_ids or len(set(snapshot_ids)) != len(snapshot_ids):
             raise InvestigationPolicyError(
@@ -106,7 +108,26 @@ class InvestigationService:
                 "comparison snapshots must belong to the same design"
             )
         run_ids = list(dict.fromkeys(scope.run_id for scope in scopes))
-        if len(run_ids) > 1:
+        if current is not None or baseline is not None:
+            names = [current] if baseline is None else [baseline, current]
+            if (
+                not current
+                or current == baseline
+                or len(scopes) != len(names)
+                or {s.stage for s in scopes} != set(names)
+                or len({(s.run_id, s.revision_id) for s in scopes}) != 1
+            ):
+                raise InvestigationPolicyError(
+                    "current and optional baseline must name distinct stages "
+                    "covering the selected snapshots of one run and revision"
+                )
+            scopes = [
+                s.model_copy(
+                    update={"role": "candidate" if s.stage == current else "baseline"}
+                )
+                for s in scopes
+            ]
+        elif len(run_ids) > 1:
             scopes = [
                 scope.model_copy(
                     update={

@@ -111,3 +111,15 @@ CONTRIBUTING.md for gates and known gaps.
 In an investigation with explicitly fixed subject snapshots, the planner recognizes `place to global_route stage review` and `从布局到全局布线，建立裕量 < 0 ns 且 最高扇出 ≥ 50`. Each stage must belong to one design, revision and run. Both require physical facts and the destination additionally needs timing facts. The planner issues one read with the original scope ordering. The result covers stored timing samples, inventory changes and the highest fanout SIGNAL net. Conditions classify the observations only. Missing evidence cannot become a negative decision. Unknown requests continue through investigation.
 
 For smaller tasks use `global_route review the worst stored hold path`, `global_route highest fanout review`, `place region counts [0,0,100,100] um` or `place to global_route inventory history`. These requests do not submit a new execution.
+
+## Measurements with a selected stage
+
+```bash
+query-agent investigate '新增实例数和标准单元数分别是多少？' \
+  --state-root "$STATE" --data-url "$DATA_URL" --output answer \
+  --snapshot "$PLACE_ID" --snapshot "$ROUTE_ID" --current global_route --baseline place
+```
+
+Give the current stage for a single snapshot. For a same-run transition also name a baseline. The names must exactly cover the selected snapshots of a single revision. Argument order does not determine direction. The ordinary multi-run workflow remains separate. The default host can answer a recognized request with one stored read, an evidence ID and a receipt. Comparisons such as “最高扇出至少50且建立裕量低于0纳秒吗？” use stored samples and the highest fanout SIGNAL net. Incomplete evidence cannot close an investigation.
+
+For complex text, add `--prepare-evidence` to try one initial observation. An active response with `answer: null` may carry `evidence_only.observations` and a receipt. Use these values to start reasoning. Recheck every requested field, scope and unit. Initial evidence never supplies a verdict. The host still owns fallback and any execution authorization.

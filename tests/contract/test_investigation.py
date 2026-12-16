@@ -1600,3 +1600,96 @@ def test_stage_review_requires_physical_stages_and_destination_timing() -> None:
     assert plan("全局布线 复核最差建立路径", [right])
     assert plan("全局布线 区域统计 [1,0,2,4] 微米", [physical])
     assert not plan(text, [left, right.model_copy(update={"run_id": "other"})])
+
+
+def test_numeric_questions_only_bind_the_requested_domains() -> None:
+    from query_agent.adapters.investigation.questions import StoredQuestions
+
+    planner = StoredQuestions()
+    timing = scope().model_copy(
+        update={"stage": "global_route", "fact_domains": ("timing",)}
+    )
+    physical = timing.model_copy(update={"fact_domains": ("physical",)})
+    assert planner.plan("global_route hold slack < 0 ns", [timing])
+    assert not planner.plan("global_route hold slack < 0 ns", [physical])
+    assert planner.plan("global_route net count > 5", [physical])
+    assert not planner.plan("global_route net count > 5", [timing])
+    assert not planner.plan("net count > 5", [physical])
+    left = physical.model_copy(
+        update={"role": "baseline", "snapshot_id": "p", "stage": "place"}
+    )
+    right = physical.model_copy(
+        update={"role": "candidate", "fact_domains": ("physical", "timing")}
+    )
+    query = "added instances > 3 and setup slack < 0 ns"
+    op = planner.plan(query, [right, left])
+    assert op and op.path == "/snapshots/p/facts"
+    assert {a.name: a.value for a in op.arguments} == {
+        "task": "measure",
+        "measures": "added_count>3,setup_slack_ns<0",
+        "to": "s",
+    }
+    assert not planner.plan(query, [left, right.model_copy(update={"run_id": "other"})])
+    assert not planner.plan(
+        query, [left, right.model_copy(update={"fact_domains": ("physical",)})]
+    )
+    assert not planner.plan(
+        query, [left.model_copy(update={"fact_domains": ("timing",)}), right]
+    )
+    assert not planner.plan("place net count > 5", [left, right])
+
+
+def test_numeric_suggestions_keep_the_question_open() -> None:
+    from query_agent.adapters.investigation.questions import StoredQuestions
+
+    planner = StoredQuestions()
+    left = scope().model_copy(
+        update={"stage": "place", "role": "baseline", "fact_domains": ("physical",)}
+    )
+    right = left.model_copy(
+        update={
+            "stage": "global_route",
+            "snapshot_id": "g",
+            "role": "candidate",
+            "fact_domains": ("physical", "timing"),
+        }
+    )
+    question = "比较新增实例数和最差 hold 裕量, 说明可能的根因"
+    assert planner.plan(question, [left, right]) is None
+    op = planner.prepare(question, [right, left])
+    assert op and op.path == "/snapshots/s/facts"
+    assert {a.name: a.value for a in op.arguments} == {
+        "task": "measure",
+        "to": "g",
+        "measures": "added_count,hold_slack_ns,instance_count",
+    }
+    assert not planner.prepare(
+        question, [left, right.model_copy(update={"fact_domains": ("physical",)})]
+    )
+    assert not planner.prepare(
+        question, [left, right.model_copy(update={"run_id": "other"})]
+    )
+    assert not planner.prepare("重跑后" + question, [left, right])
+
+
+def test_unresolved_measurements_show_observations_without_an_answer(
+    tmp_path: Path,
+) -> None:
+    app, _ = service(tmp_path)
+    state = app.create("Investigate the discrepancy", ["s"])
+    item = Facts().read(
+        ReadOperation(path="/snapshots/s/facts", purpose="collect observations"),
+        state.scopes,
+    )
+    assert isinstance(item.content, dict)
+    data = item.content["data"]
+    assert isinstance(data, dict)
+    data["selectors"] = {"task": "measure"}
+    data["answer"] = {"stage": "finish", "values": {"instance_count": 7}}
+    state.evidence.append(item)
+    view = investigation_cli.answer_view(state)
+    assert view["answer"] is None and view["status"] == "active"
+    assert view["evidence_only"]["observations"] == data["answer"]
+    assert "source-details" not in json.dumps(view)
+    data["missing_fields"] = ["inventory"]
+    assert "evidence_only" not in investigation_cli.answer_view(state)

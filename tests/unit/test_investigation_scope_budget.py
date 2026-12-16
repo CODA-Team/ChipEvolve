@@ -5,7 +5,10 @@ import pytest
 
 from query_agent.adapters.investigation.store import JsonInvestigationStore
 from query_agent.adapters.llm import codex_host
-from query_agent.application.investigation import InvestigationService
+from query_agent.application.investigation import (
+    InvestigationPolicyError,
+    InvestigationService,
+)
 from query_agent.domain.investigation import (
     AnalysisRequest,
     FixedScope,
@@ -162,3 +165,65 @@ def test_investigation_accepts_larger_explicit_resource_budgets() -> None:
     assert budget.max_read_bytes == 32 << 20
     assert budget.max_seconds == 14400
     assert request.timeout_seconds == 1800
+
+
+def test_cli_bound_stages_are_named_and_persisted(
+    application: InvestigationService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def resolve(snapshot_id: str, role: str) -> FixedScope:
+        run, stage = snapshot_id.split("-")
+        return FixedScope(
+            snapshot_id=snapshot_id,
+            design_id="d",
+            run_id=run,
+            revision_id="r",
+            stage=stage,
+        )
+
+    monkeypatch.setattr(application.data, "resolve_scope", resolve)
+    monkeypatch.setattr(investigation_cli, "service", Mock(return_value=application))
+    assert (
+        main(
+            [
+                "investigate",
+                "How many changes?",
+                "--snapshot",
+                "a-finish",
+                "--snapshot",
+                "a-place",
+                "--baseline",
+                "place",
+                "--current",
+                "finish",
+                "--state-root",
+                str(tmp_path),
+            ]
+        )
+        == 0
+    )
+    state = InvestigationState.model_validate_json(capsys.readouterr().out)
+    assert [s.role for s in application.store.load(state.investigation_id).scopes] == [
+        "candidate",
+        "baseline",
+    ]
+    assert (
+        application.create("Question", ["a-place"], current="place").scopes[0].role
+        == "candidate"
+    )
+    for a, b in (
+        ("place", "place"),
+        ("other", "finish"),
+        (None, "finish"),
+        ("place", None),
+    ):
+        with pytest.raises(InvestigationPolicyError):
+            application.create(
+                "Question", ["a-place", "a-finish"], current=a, baseline=b
+            )
+    with pytest.raises(InvestigationPolicyError):
+        application.create(
+            "Question", ["a-place", "b-finish"], current="finish", baseline="place"
+        )
