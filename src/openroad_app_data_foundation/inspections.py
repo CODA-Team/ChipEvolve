@@ -2,18 +2,18 @@
 
 import json
 import math
-import operator
 import re
 from collections import Counter
 from decimal import Decimal
 
-from . import inspection_index
+from . import inspection_index, measurements
 from .discovery import list_objects
 from .engineering import _entity, _path_objects, net_engineering, point_extrema
 from .instance_changes import instance_changes
 from .metadata import placement_geometry
 
 TASKS = {
+    "measure": ({"measures", "to"}, {"measures"}),
     "stage_review": ({"to", "criteria"}, {"to"}),
     "fanout_review": (set(), set()),
     "critical_review": ({"check", "group", "corner"}, {"check"}),
@@ -600,6 +600,8 @@ def _timing(book, snap, task):
 def inspect(book, main, task):
     if book.query.get("check") == "both":
         raise ValueError("choose exactly one check for this task")
+    if task == "measure":
+        return measurements.measure(book, main)
     if task == "stage_review":
         return _stage_review(book, main)
     if task == "pin_counts":
@@ -639,37 +641,15 @@ _FIELDS = {
     "max_fanout": ("highest_signal_fanout", "load_pin_count"),
     "receiving_instance_count": ("highest_signal_fanout", "receiving_instance_count"),
 }
-_COMPARE = {
-    "<": operator.lt,
-    "<=": operator.le,
-    ">": operator.gt,
-    ">=": operator.ge,
-    "=": operator.eq,
-}
-
-
-def _criteria(raw):
-    terms = raw.split(",")
-    if not 1 <= len(terms) <= 8 or len(set(terms)) != len(terms):
-        raise ValueError("expected 1..8 distinct review conditions")
-    result = []
-    for term in terms:
-        match = re.fullmatch(
-            r"([a-z_]+)(<=|>=|<|>|=)(-?[0-9]{1,12}(?:\.[0-9]{1,12})?)", term
-        )
-        if (
-            not match
-            or match[1] not in _FIELDS
-            or (not match[1].endswith("_ns") and not match[3].isdigit())
-        ):
-            raise ValueError("invalid field, relation or threshold")
-        result.append(match.groups())
-    return result
 
 
 def _stage_review(book, left):
     """One scoped receipt. Compare inventory, then inspect the destination stage."""
-    criteria = _criteria(book.query["criteria"]) if "criteria" in book.query else []
+    criteria = (
+        measurements.parse(book.query["criteria"], set(_FIELDS), conditions_only=True)
+        if "criteria" in book.query
+        else []
+    )
     target = book.query["to"]
     right = book.store.snapshot(target)
 
@@ -734,23 +714,10 @@ def _stage_review(book, left):
     # A review is a whole report. A missing section is never a negative decision.
     if book.missing:
         return {}
-    results = []
-    for field, relation, target_value in criteria:
-        section, key = _FIELDS[field]
-        actual = summary[section][key]
-        if type(actual) not in (int, float) or not math.isfinite(actual):
-            book.missing.append("stage_review." + field)
-            return {}
-        matched = _COMPARE[relation](Decimal(str(actual)), Decimal(target_value))
-        results.append(
-            dict(
-                field=field,
-                observed=actual,
-                relation=relation,
-                threshold=target_value,
-                matched=matched,
-            )
-        )
+    values = {key: summary[section][name] for key, (section, name) in _FIELDS.items()}
+    results = measurements.compare(book, values, criteria)
+    if book.missing:
+        return {}
     return dict(
         from_stage=left["stage"],
         to_stage=right["stage"],

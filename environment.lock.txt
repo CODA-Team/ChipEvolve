@@ -1,6 +1,6 @@
 eda-toolkits==0.1.1.dev2
 iniconfig==2.3.1
-openroad-app-data_foundation==0.2.2.dev7
+openroad-app-data_foundation==0.2.2.dev8
 openroad-platform-client==0.2.0
 openroad-platform-contracts==0.2.0
 openroad-platform-runtime==0.2.1.dev3
