@@ -639,6 +639,7 @@ def test_conditions_all_ineligible_distinct_from_missing_or_unsupported(cohort):
     )
     yes, unknown = report["answer"]["checks"]
     assert yes["status"] == "available" and yes["matches"] == yes["evaluations"] == []
+    assert yes["expression"] == "delta_POWER_TOTAL<0" and "expression" not in unknown
     assert "matches" not in unknown and len(calls) == 3
 
 

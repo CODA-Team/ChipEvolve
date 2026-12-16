@@ -44,6 +44,26 @@ A candidate-minus-baseline expression cannot assign the candidate role
 to an unqualified absolute bound later in the question. An explicit
 savings threshold applies only to power or instance area.
 
+In 0.2.3.dev23 explicit paired comparisons accept directional amounts,
+loss bounds relative to baseline and joint checks with a common subject.
+For example, `降功耗至少 5 微瓦了吗？` is `delta_POWER_TOTAL<=-5uW`,
+and `Is setup and hold slack each no worse than baseline?` requires both
+`delta_WS>=0` and `delta_HOLD_WS>=0`. Here `两项时序裕量` means the two
+signed worst slacks. A shared numerical bound requires the same dimension
+and a candidate subject. A reference to the same operating conditions and
+measurement scope requires the usual verified paired measurements. A
+different corner, comparison with another run or additional decision
+remains unresolved. The SDK never executes a model rephrasing.
+
+Since 0.2.3.dev23 an available `ppa_check` includes `answer.expression`.
+Each available cohort condition also includes `expression`. The SDK builds
+it from the actual parsed terms, without substituting a candidate value
+for a field comparison. It must round-trip with the same role binding,
+terms, units after conversion, strictness and logical operator. If it does
+not fit the input grammar it is null. Keep the original question. Check the
+interpretation before reusing the expression in a new scope. It does not
+certify the user's intent, snapshot identity, eligibility or analysis scope.
+
 ### Cohort conditions
 
 In 0.2.3.dev22 pass `checks` as a list or tuple of separate nonempty

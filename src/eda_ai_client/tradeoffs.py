@@ -198,6 +198,7 @@ def describe_tradeoffs(report, header):
                 lines.append(f"{question} 待核对。")
             else:
                 matches = "、".join(item["matches"]) or "无"
-                lines.append(f"{question} 满足条件的候选为{matches}。")
+                rule = f"（{item['expression']}）" if item.get("expression") else ""
+                lines.append(f"{question}{rule} 满足条件的候选为{matches}。")
     lines.append("这里只比较实测值，不推断原因。独立验证和采用仍需另行判断。")
     return "\n".join(lines)

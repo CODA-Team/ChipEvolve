@@ -438,3 +438,242 @@ def test_role_and_qualifier_conflicts(monkeypatch, question):
     session, calls = install(monkeypatch)
     assert session.ask(question)["status"] == "needs_investigation"
     assert not calls
+
+
+@pytest.mark.parametrize(
+    "question, reference",
+    [
+        ("降功耗至少 5 微瓦了吗？", "delta_POWER_TOTAL<=-5uW"),
+        ("降低功耗超过 5 微瓦？", "delta_POWER_TOTAL<-5uW"),
+        ("候选方案相对于基准方案至少节省了6微瓦的总功率", "delta_POWER_TOTAL<=-6uW"),
+        ("候选的总功耗至少比基线低4微瓦", "delta_POWER_TOTAL<=-4uW"),
+        ("候选建立裕量比基准方案高超过1ps", "delta_WS>1ps"),
+        ("候选设计减去基准方案的总功率是否大于15微瓦？", "delta_POWER_TOTAL>15uW"),
+        (
+            "Is the candidate's power more than baseline by over 4 microwatts?",
+            "delta_POWER_TOTAL>4uW",
+        ),
+        (
+            "Is the candidate's area smaller than baseline by at least 1 square micron?",
+            "delta_AREA<=-1um^2",
+        ),
+        (
+            "Is the total power reduction from baseline at least 5 µW?",
+            "delta_POWER_TOTAL<=-5uW",
+        ),
+        (
+            "Is the candidate hold slack at least 1 ps better than the baseline?",
+            "delta_HOLD_WS>=1ps",
+        ),
+        (
+            "Is the candidate power more than 5 uW better than baseline?",
+            "delta_POWER_TOTAL<-5uW",
+        ),
+        (
+            "Does the candidate save at least 5 microwatts of total power relative to baseline?",
+            "delta_POWER_TOTAL<=-5uW",
+        ),
+        (
+            "Is the setup slack loss relative to baseline less than or equal to 1 ps and the hold slack no worse?",
+            "delta_WS>=-1ps and delta_HOLD_WS>=0",
+        ),
+        (
+            "Is the candidate run meeting setup slack loss relative to baseline of 0.5 ps or less and hold slack no worse than baseline?",
+            "delta_WS>=-0.5ps and delta_HOLD_WS>=0",
+        ),
+        (
+            "候选运行的建立松弛损失相对于基线不超过1皮秒，且保持松弛不恶化",
+            "delta_WS>=-1ps and delta_HOLD_WS>=0",
+        ),
+        ("候选保持松弛大于候选设置松弛", "candidate HOLD_WS>WS"),
+        ("两项时序裕量都没变差吗？", "delta_WS>=0 and delta_HOLD_WS>=0"),
+        (
+            "建立时间和保持时间松弛值是否都不比基线运行更差？",
+            "delta_WS>=0 and delta_HOLD_WS>=0",
+        ),
+        (
+            "Is setup and hold slack each no worse than baseline?",
+            "delta_WS>=0 and delta_HOLD_WS>=0",
+        ),
+        (
+            "Is the total power and cell area both lower than the baseline?",
+            "delta_POWER_TOTAL<0 and delta_AREA<0",
+        ),
+        (
+            "Does the candidate hold slack of at least 101 ps?",
+            "candidate HOLD_WS>=101ps",
+        ),
+        (
+            "Does the candidate's total power meet the threshold of less than 2.25 mW when comparing the two runs under the same scope and conditions?",
+            "candidate POWER_TOTAL<2.25mW",
+        ),
+    ],
+)
+def test_paired_terms_retain_boundaries_and_exact_deltas(
+    monkeypatch, question, reference
+):
+    s, calls = install(monkeypatch)
+    batch = s.ask_many([question, reference])
+    first = batch["results"][question]
+    assert first["task"] == "ppa_check" and first["status"] == "available"
+    assert first["answer"] == batch["results"][reference]["answer"]
+    assert s.ask_many([question], saved=batch["proofs"])["results"][question] == first
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "降功耗至少5微瓦",
+        "降功耗至少 5 微瓦后采用",
+        "两项时序裕量都没变差而且所有角达标吗",
+        "保持时间和建立时间都不比基线差",
+        "候选方案相对于基准方案至少节省了5微瓦的总功率且在ff角通过",
+        "候选方案减去基准方案的总功率是否大于15毫秒",
+        "基线相对于候选至少节省5微瓦的功耗",
+        "候选的功耗比基线多至少-1微瓦",
+        "候选功耗比基准低超过0微瓦",
+        "候选建立松弛损失相对于基线保持松弛不超过1ps",
+        "候选设置的松弛量比基线高且修复了所有路径",
+        "候选方案单元面积<400 UM^2",
+        "Candidate power better than baseline by 7 percent",
+        "Is the candidate hold slack at least 1 ps better than the baseline in the latest run?",
+        "Does the candidate save more than 1 MW of power relative to baseline?",
+        "Is the candidate power 5 uW better than the baseline?",
+        "Is the setup slack loss relative to baseline at least 1 ps?",
+        "Is the setup slack loss relative to baseline of 1 ps or less and hold slack better than last time?",
+        "Is the setup and hold slack each no worse than baseline at all corners?",
+        "Is either setup and hold slack no worse than baseline?",
+        "Is setup or hold slack both no worse than baseline?",
+        "Is total power and area both lower than the baseline if timing passes?",
+        "Is the candidate power below 2.2mW under the same operating conditions and measurement scope and should we adopt it?",
+        "Is the candidate's power below 2.2mW for both runs under the same operating conditions and measurement scope?",
+    ],
+)
+def test_paired_limits_do_not_drop_other_intent(monkeypatch, question):
+    s, calls = install(monkeypatch)
+    assert s.ask(question)["status"] == "needs_investigation"
+    assert not calls
+
+
+@pytest.mark.parametrize(
+    "text, ref",
+    [
+        ("候选方案的总功耗至少比基线降低了5微瓦吗", "delta_POWER_TOTAL<=-5uW"),
+        ("候选的建立裕量相对于基线的损失是否不超过1皮秒", "delta_WS>=-1ps"),
+        ("候选方案的保持裕量是否比基准提升了超过0.1皮秒", "delta_HOLD_WS>0.1ps"),
+        (
+            "候选功耗是否比基线低，或者建立裕量是否比基线高",
+            "delta_POWER_TOTAL<0 or delta_WS>0",
+        ),
+        (
+            "候选方案的建立和保持裕量是否都大于39皮秒",
+            "candidate WS>39ps and candidate HOLD_WS>39ps",
+        ),
+        (
+            "候选方案的建立和保持裕量是否都大于38皮秒",
+            "candidate WS>38ps and candidate HOLD_WS>38ps",
+        ),
+        ("候选方案的保持裕量是否至少为100皮秒", "candidate HOLD_WS>=100ps"),
+        ("候选减基准的总功耗差值是否小于负5微瓦", "delta_POWER_TOTAL<-5uW"),
+        (
+            "Does the candidate solution's setup margin loss relative to baseline not exceed 1 picosecond?",
+            "delta_WS>=-1ps",
+        ),
+        (
+            "Does the candidate solution's setup margin improve by more than 1 ps compared to baseline?",
+            "delta_WS>1ps",
+        ),
+        (
+            "Does the candidate solution's setup and hold margins not decrease compared to the baseline?",
+            "delta_WS>=0 and delta_HOLD_WS>=0",
+        ),
+        (
+            "Is the candidate's power less than 3 mW and its area smaller than 100 square micrometers?",
+            "candidate POWER_TOTAL<3mW and candidate AREA<100um^2",
+        ),
+        (
+            "Does the candidate solution have a setup margin of at least 39 ps?",
+            "candidate WS>=39ps",
+        ),
+        (
+            "Does the candidate solution have both power and area no greater than the baseline?",
+            "delta_POWER_TOTAL<=0 and delta_AREA<=0",
+        ),
+    ],
+)
+def test_role_reordering_keeps_reference(monkeypatch, text, ref):
+    session, _ = install(monkeypatch)
+    assert session.ask(text)["answer"] == session.ask(ref)["answer"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "候选方案的建立和保持裕量是否都大于1微瓦",
+        "候选的建立和保持裕量是否都大于1皮秒，或者在ff角达标",
+        "候选功耗和保持裕量是否都大于0",
+        "候选方案的建立和保持裕量是否都大于0，结果可以采用吗",
+        "候选的建立裕量相对基线保持裕量的损失不超过1ps",
+        "建立裕量和保持裕量是否都大于0皮秒",
+        "候选减基线的功耗差值小于负-5微瓦",
+        "候选方案的功耗相对基线提升了至少5微瓦",
+        "候选方案的功耗比基线提升了超过5微瓦",
+        "Is the candidate power less than 3 mW compared with the baseline?",
+        "Does the candidate solution's setup slack not decrease by at least 1 ps?",
+        "Does the candidate have both area or power no greater than the baseline?",
+        "Does the candidate solution's hold margin improve by more than 1 ps compared to the previous iteration?",
+        "Does the candidate solution's setup margin loss relative to the baseline not exceed 1 ps in all modes?",
+        "Is power lower than the baseline and its area smaller than 100 square microns?",
+    ],
+)
+def test_reordering_does_not_relax_scope(monkeypatch, text):
+    session, calls = install(monkeypatch)
+    assert session.ask(text)["status"] == "needs_investigation"
+    assert not calls
+
+
+@pytest.mark.parametrize(
+    "paired,q,expression",
+    [
+        (
+            True,
+            "功耗下降至少5微瓦且建立裕量损失不超过2ps",
+            "delta_POWER_TOTAL<=-5uW and delta_WS>=-2ps",
+        ),
+        (
+            True,
+            "候选保持裕量大于建立裕量或总功耗不变",
+            "candidate HOLD_WS>WS or delta_POWER_TOTAL=0",
+        ),
+        (True, "候选单元面积小于100平方微米", "candidate AREA<100um^2"),
+        (
+            True,
+            "候选总功耗大于12345678901234567890W",
+            "candidate POWER_TOTAL>12345678901234567890W",
+        ),
+        (False, "总功耗不超过2.233毫瓦", "POWER_TOTAL<=2233uW"),
+        (
+            False,
+            "建立裕量>0.000000000000000000000001ps",
+            "WS>0.000000000000000000000001ps",
+        ),
+    ],
+)
+def test_reuse_exact_expression_offline(monkeypatch, paired, q, expression):
+    s, calls = install(monkeypatch, paired)
+    first = s.ask_many([q])
+    row = first["results"][q]
+    assert row["answer"]["expression"] == expression
+    repeat = s.ask_many([expression], saved=first["proofs"])
+    assert row == repeat["results"][expression]
+    assert len(calls) == 1
+
+
+def test_no_expression_when_expanded_roles_would_be_too_long(monkeypatch):
+    s, _ = install(monkeypatch)
+    q = "候选" + "且".join(
+        "功耗下降至少" + str(i) * 20 + "." + str(i) * 24 + "微瓦" for i in range(1, 9)
+    )
+    answer = s.ask(q)["answer"]
+    assert len(answer["checks"]) == 8 and answer["expression"] is None
