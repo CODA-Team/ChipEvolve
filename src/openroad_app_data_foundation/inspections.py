@@ -19,6 +19,13 @@ TASKS = {
     "critical_review": ({"check", "group", "corner"}, {"check"}),
     "inventory_history": ({"via", "to"}, {"to"}),
     "region_counts": ({"bbox_um"}, {"bbox_um"}),
+    "instance_links": ({"name", "limit", "via", "to"}, {"name"}),
+    "macro_links": ({"name", "limit", "via", "to"}, {"name"}),
+    "net_links": ({"name", "limit", "via", "to"}, {"name"}),
+    "shared_links": (
+        {"name", "with_instance", "limit", "via", "to"},
+        {"name", "with_instance"},
+    ),
     "pin_counts": ({"members"}, {"members"}),
     "receivers": ({"name", "limit"}, {"name"}),
     "largest": ({"limit"}, set()),
@@ -614,6 +621,10 @@ def _timing(book, snap, task):
 def inspect(book, main, task):
     if book.query.get("check") == "both":
         raise ValueError("choose exactly one check for this task")
+    if task in ("instance_links", "macro_links", "net_links", "shared_links"):
+        from .connectivity import review
+
+        return review(book, main, task)
     if task == "measure":
         return measurements.measure(book, main)
     if task == "stage_review":

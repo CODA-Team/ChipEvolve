@@ -68,3 +68,16 @@ python -m openroad_app_data_foundation.build_archive --scratch "$FAST_VOLUME" \
 ```
 
 Save the printed SHA-256 with the input identities. The digest covers the entire archive file. A query receipt covers an individual request and its sources. Serve the archive with the usual read-only flags. This procedure leaves existing files and the normal online importer unchanged.
+
+## Connectivity reports
+
+In 0.2.2.dev11, request `instance_links`, `macro_links`, `net_links` or `shared_links` with `name`, optional `to` and intermediate `via`. For the shared report also give `with_instance`. The read validates one raw database reference and seven coverage labels at every stage. Only distinct stages of a single design, revision and run are comparable. Exact object IDs are local to each stage. The resolved native names must agree.
+
+The service reads records through the snapshot connection. Pin inventories cross-check parent and ownership edges. Network totals cross-check forward and reverse connections, native fanout, declared driver IDs and driver roles. Internal outputs and input ports drive. INOUT is counted as a load following the extractor. Receiving instances exclude ports and count each owner once. Large populations can reuse the immutable placement projection. Sparse or older snapshots use bounded record batches. No read builds an index or submits a tool.
+
+- For an instance, use the native SIGNAL pin type even when a pin is disconnected. A missing connection is null. Return the first local inputs and highest-load distinct output nets, sorting ties by native name. The macro variant also requires macro classification.
+- For a network, return sorted drivers (at most ten, otherwise partial), load and receiving instance counts, owner bbox union in micrometres, macro and standard-cell counts, and first and last macro names. The empty union is null.
+- For two different instances, compute bbox-center Manhattan distance and the intersection of directly connected SIGNAL nets. This establishes no timing path.
+- Example lists default to three and allow 1–10. Totals precede slicing. One stage returns a flat record. Ordered comparisons return stages, plus last minus first load_change for nets or unchanged over bbox, orientation, SIGNAL pin and distinct connected net counts for cells. Missing coverage or inconsistent evidence yields a partial report with no answer.
+
+The proof uses `links.<stage>` for ordered scope verification. Check `tests/test_connectivity.py` for ports, disconnections, multi-driver networks, corrupt relationships, owner deduplication, empty unions and comparison boundaries.
