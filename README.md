@@ -9,6 +9,16 @@ python -m pip install --no-index ./eda_ai_client-*.whl
 python examples/verify_example.py
 ```
 
+## 看全局布线的网格和重叠实例
+
+```bash
+chip-facts --url "$DATA_URL" --run "$RUN" --ask '全局布线 M2-M9 拥塞热点前3个' --text --save grid.json
+```
+
+一次返回合并排名、网格坐标、容量、使用量、溢出、原表行号、重叠标准单元数和宏名单。只看排名用 `全局布线 M2-M9 网格溢出排名`。连续层用 `M2-M9`，仅两个层用 `M2,M9`。先看有溢出的网格数。溢出全部为零时，排第一也可能只是利用率最高。几何重叠不能证明拥塞原因。
+
+需要服务端配置原生报告根目录和含生产者清单的同阶段快照。证据不足时停止。保留单独可信的 SHA-256，可用 `chip-facts --stage "global_route=$SID" --replay grid.json --receipt "$SHA" --text` 离线核对。详见[网格契约](CONTRACT.md#routing-grid-questions)。
+
 ## 一个阶段先用一条命令
 
 已有流程快照时，给出数据服务地址和运行 ID 即可读阶段概览。只关心部分字段时，可以省掉不相关的查询。

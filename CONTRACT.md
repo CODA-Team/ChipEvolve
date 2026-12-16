@@ -630,6 +630,43 @@ control characters or unresolved stages do not qualify for this direct read.
 Common conversational openings can refer to the one supplied result.
 No freshness lookup, new analysis or comparison is implied.
 
+### Routing grid questions
+
+SDK 0.2.3.dev16 uses the Data Foundation 0.2.2.dev13 facts extension.
+Bind a flow run and an explicit stage. The same read is available to typed hosts.
+
+```python
+s = StageSession.from_run(client, run_id, ["global_route"])
+r = s.ask("global_route M2-M5 routing hotspots top 3")
+# Equivalently, supply the expanded layers to the structured operation.
+r = s.inspect(dict(snapshot="global_route", task="hotspots",
+                   layers="M2,M3,M4,M5", limit=3))
+```
+
+`grid_rank` returns `cell_count`, `overflow_cell_count`, `total_overflow` and
+`cells`. Select 1–10 cells (default 1) across the union of named layers.
+Order by descending overflow, descending utilization (zero at zero capacity),
+then natural layer, x and y indices ascending. Each cell has a source line,
+indices, capacity, usage, overflow, utilization and DBU and micrometre boxes.
+`hotspots` adds `overlap` with standard cell and macro counts and sorted macro
+names from the same snapshot. A zero-overflow winner is possible. Never
+infer causality from geometric overlap. Missing evidence blocks the ranking.
+
+The question parser expands an inclusive range of at most 128 numbered layers
+with one prefix. Commas list distinct exact names. Preserve spelling and case.
+Single-cell `grid_rank` supports a flat typed projection. A host using `report`
+must specify original global-routing data, the full supported tie policy and
+the six fields `layer,x_index,y_index,capacity,usage,overflow`. A shape alone
+cannot select the calculation. The saved proof retains the complete read.
+
+`--text` renders a single online read or verified saved packet in Chinese.
+Keep the receipt separately. Replay checks identity, selectors, region boxes,
+source categories, totals, order and units against the packet. It cannot
+authenticate the producer or rescan the original grid. Use the original
+typed projection online when a particular output schema is required.
+For unsupported wording, `prepare_evidence` can suggest one scoped read to
+investigate. A suggestion is never an answer or a reason to drop a clause.
+
 ### Final PPA screening
 
 SDK 0.2.3.dev15 adds a client operation over the existing 0.2 comparison

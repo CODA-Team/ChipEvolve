@@ -9,6 +9,7 @@ from collections import OrderedDict
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping
 
+from . import grid
 from .measurements import TRANSITIONS, measure_fields
 
 if TYPE_CHECKING:
@@ -38,6 +39,8 @@ TASKS = {
     "fanout_review": (set(), set()),
     "critical_review": ({"check", "group", "corner"}, {"check"}),
     "inventory_history": ({"via", "to"}, {"to"}),
+    "hotspots": ({"layers", "limit"}, {"layers"}),
+    "grid_rank": ({"layers", "limit"}, {"layers"}),
     "region_counts": ({"bbox_um"}, {"bbox_um"}),
     "region_macros": ({"bbox_um"}, {"bbox_um"}),
     "stage_facts": ({"sections"}, {"sections"}),
@@ -168,6 +171,8 @@ def selectors(task: str, options: Mapping[str, Any]) -> dict[str, str]:
                 value = str(value)
             if value not in tuple(map(str, range(1, 11))):
                 raise ValueError("limit must be an integer from 1 to 10")
+        if key == "layers":
+            grid.layers(value)
         if key == "measures":
             fields = measure_fields(value)
             if bool(fields & TRANSITIONS) != ("to" in options):
@@ -327,6 +332,7 @@ def verify_facts(
             )
             and data["selectors"] == query
             and _verified_links(data, snapshot_id, query)
+            and grid.verified(data, query)
             and actual == data["receipt"] == response["evidence"][0]["sha256"]
             and (receipt is None or actual == receipt)
             and isinstance(data["answer"], dict)
@@ -338,7 +344,7 @@ def verify_facts(
             and (response["missing"] or (data["proof"] and data["answer"]))
         ):
             return actual
-    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError, OverflowError):
         pass
     raise EdaAiError("engineering facts failed scope, status or receipt verification")
 
@@ -464,6 +470,7 @@ class FactSession:
                 "name",
                 "with_instance",
                 "criteria",
+                "layers",
                 "measures",
                 "sections",
                 "startpoint",
@@ -500,7 +507,7 @@ class FactSession:
             "type": "function",
             "name": "chip_facts",
             "strict": False,
-            "description": "Read stored EDA facts. metrics needs names. critical ranks sampled paths with delay split (check defaults setup, limit 1 per check). profile adds peak reported slew/load. instance/net need name. pair adds with_instance for distance and shared SIGNAL nets. inventory counts. changes or compare (metrics with names) need to, candidate minus baseline. summary on metrics needs timing and physical aliases. review combines compare, worst paths and master changes with to, timing, physical, to_timing, to_physical. instance_links, macro_links, net_links take name. shared_links adds with_instance. All accept limit, to and optional via. pin_counts needs members. receivers, nearest need name. fanout, largest, nearest use limit. movement needs name and to, turnover needs to. path_map, peak_load (startpoint and endpoint) join physical. path_review takes check and exact endpoints. path_history adds to, optional via. path_trace takes check and exact endpoints, optional via/to and sections (timing,pins,peaks,footprint,increments). net_history takes name, to and optional via. directed needs endpoint, check and a timing supplement. measure takes comma-separated measures (names or comparisons), with to for changes. stage_review needs to for inventory, changes and destination worst paths and fanout. Optional criteria e.g. setup_slack_ns<0,max_fanout>=100 (all must match). critical_review needs check for the worst stored path. fanout_review joins the highest fanout SIGNAL net to its receivers. inventory_history needs to, optional via. stage_facts takes comma-separated sections inventory,core,clocks,max,min. region_macros adds macro names. region_counts needs bbox_um [left,bottom,right,top] with positive intersection. Respect missing fields and sample limits.",
+            "description": "Read stored EDA facts. metrics needs names. critical ranks sampled paths with delay split (check defaults setup, limit 1 per check). profile adds peak reported slew/load. instance/net need name. pair adds with_instance for distance and shared SIGNAL nets. inventory counts. changes or compare (metrics with names) need to, candidate minus baseline. summary on metrics needs timing and physical aliases. review combines compare, worst paths and master changes with to, timing, physical, to_timing, to_physical. instance_links, macro_links, net_links take name. shared_links adds with_instance. All accept limit, to and optional via. pin_counts needs members. receivers, nearest need name. fanout, largest, nearest use limit. movement needs name and to, turnover needs to. path_map, peak_load (startpoint and endpoint) join physical. path_review takes check and exact endpoints. path_history adds to, optional via. path_trace takes check and exact endpoints, optional via/to and sections (timing,pins,peaks,footprint,increments). net_history takes name, to and optional via. directed needs endpoint, check and a timing supplement. measure takes comma-separated measures (names or comparisons), with to for changes. stage_review needs to for inventory, changes and destination worst paths and fanout. Optional criteria e.g. setup_slack_ns<0,max_fanout>=100 (all must match). critical_review needs check for the worst stored path. fanout_review joins the highest fanout SIGNAL net to its receivers. inventory_history needs to, optional via. grid_rank ranks overflow for comma-separated layers. hotspots adds overlapping cells and macro names. Both accept limit. stage_facts takes comma-separated sections inventory,core,clocks,max,min. region_macros adds macro names. region_counts needs bbox_um [left,bottom,right,top] with positive intersection. Respect missing fields and sample limits.",
             "parameters": {
                 "type": "object",
                 "properties": properties,

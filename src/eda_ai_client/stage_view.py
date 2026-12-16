@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from . import report_phrases
+from . import grid, report_phrases
 from .facts import selectors
 
 _KEYS = {
@@ -47,6 +47,8 @@ def short(text):
         text.strip(),
         flags=_FLAGS,
     )
+    if request := grid.request(text):
+        return request
     if re.fullmatch(r"(?:stage|design) brief|阶段概览|设计概览", text, _FLAGS):
         return dict(task="stage_facts", sections=",".join(_KEYS))
     region = re.fullmatch(
@@ -168,6 +170,11 @@ def scoped(text, stages, current):
         tokens = re.split("[、和与]", worst[2].replace("slack", "裕量"))
         if len(tokens) == 3 and set(tokens) == {"起点", "终点", "裕量"}:
             return query(worst[1].lower())
+    if opts := grid.request(rest):
+        try:
+            return dict(snapshot=stages[name], **selectors(opts.pop("task"), opts))
+        except ValueError:
+            return None
     if parts := report_phrases.sections(rest):
         return query(parts)
     return None
@@ -194,7 +201,19 @@ def project(result, fields):
 def canonical(text, stages, current, fields):
     """Trusted shape is authoritative. Bind stage/region slots, never a new calculation."""
     if not fields or fields - (
-        _FIELDS.keys() | {"macro_names", "stages", "instance_change", "net_change"}
+        _FIELDS.keys()
+        | {
+            "layer",
+            "x_index",
+            "y_index",
+            "capacity",
+            "usage",
+            "overflow",
+            "macro_names",
+            "stages",
+            "instance_change",
+            "net_change",
+        }
     ):
         return None
 
@@ -214,6 +233,8 @@ def canonical(text, stages, current, fields):
     def match(pattern):
         return re.fullmatch(pattern, text, _FLAGS)
 
+    if "overflow" in fields:
+        return grid.report(text, stages, fields)
     if "stages" in fields:
         order = match(
             rf"compare (?:all (?:three|two) )?(?:stages|states) ({_STAGE}(?:/{_STAGE}){{1,2}}): instance/net/macro counts(?:, and final-minus-(initial|input|first) changes in instances and nets)?"

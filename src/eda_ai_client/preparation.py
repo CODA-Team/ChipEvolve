@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import Mapping
 
+from . import grid
 from .facts import selectors
 
 # Preserve bus indices, local punctuation and hierarchy. Ambiguous names,
@@ -48,6 +49,9 @@ def prepare_evidence(
 
     def add(domain: str, task: str, **options: str) -> None:
         criteria.append((domain, task, options))
+
+    if stage == "global_route" and (proposal := grid.propose(question)):
+        add("physical", **proposal)
 
     regions = re.findall(
         r"(?:\bregion|区域)\s*(\[[^][]+\])\s*(?:[uµμ]m\b|微米)", question, _FLAGS

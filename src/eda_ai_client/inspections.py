@@ -797,6 +797,14 @@ class StageSession(FactSession):
         cn = isinstance(question, str) and bool(re.search(r"[一-鿿]", question[:4096]))
         labels = list(self.stages)
         first = self.current or labels[0]
+        if isinstance(question, str) and re.search(
+            r"grid (?:cell|overflow)|routing hotspots?|网格|拥塞热点", question[:4096], _FLAGS
+        ):
+            stage = "global_route" if "global_route" in labels else first
+            return [
+                stage + (" M2-M5 网格溢出排名前3个" if cn else " M2-M5 grid overflow top 3"),
+                stage + (" M2,M5 拥塞热点前3个" if cn else " M2,M5 routing hotspots top 3"),
+            ]
         examples = [
             first + (" 阶段概览" if cn else " stage brief"),
             first
@@ -1055,6 +1063,8 @@ class StageSession(FactSession):
             )
         if schema is None:
             return result
+        if task == "grid_rank" and int(args.get("limit", 1)) == 1:
+            fields.update(fields["cells"][0])
         if task in ("movement", "turnover"):
             for key, val in list(fields.items()):
                 for prefix, stage in (("from_", start), ("to_", args["to"])):

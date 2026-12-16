@@ -10,7 +10,8 @@ from pathlib import Path
 
 from .client import DEFAULT_DATA_URL, EdaAiClient, EdaAiError
 from .facts import FactSession
-from .inspections import StageSession
+from .grid import grid_text
+from .inspections import FLOW_STAGES, StageSession, compile_inspection
 from .scan import scan_runs
 from .screen import compile_screen, screen_results, screen_text
 
@@ -73,6 +74,37 @@ def _screen(client, args):
             )
         )
     return 0 if result["status"] == "available" else 2
+
+
+def _grid_text_read(args):
+    """Reject unrelated modes before sending any request or writing a file."""
+    if (
+        args.answer_only
+        or args.answer_schema
+        or args.fields is not None
+        or args.baseline is not None
+        or (args.replay and args.current is not None)
+        or args.result
+        or args.bind
+        or args.exceptions_only
+        or len(args.run or []) > 1
+    ):
+        raise ValueError("--text needs one complete grid question or saved grid proof")
+    if args.replay:
+        return
+    stages = {v.split("=", 1)[0] for v in args.stage or FLOW_STAGES}
+    if args.current and not args.stage:
+        stages.add(args.current)
+    plan = compile_inspection(
+        args.ask or "",
+        {k: k for k in stages},
+        current=args.current,
+        baseline=args.baseline,
+    )
+    if not plan or plan["task"] not in ("grid_rank", "hotspots"):
+        raise ValueError(
+            "--text needs a grid question, e.g. 'global_route M2-M9 routing hotspots'"
+        )
 
 
 def _scan(client, args):
@@ -158,7 +190,9 @@ def main(argv: list[str] | None = None) -> int:
         help="reuse trusted --save packets offline with --receipt",
     )
     parser.add_argument(
-        "--text", action="store_true", help="ready-to-display Chinese screen result"
+        "--text",
+        action="store_true",
+        help="Chinese screen result or grid read, e.g. --ask 'global_route M2-M9 routing hotspots'",
     )
     group.add_argument("--schema", action="store_true")
     group.add_argument(
@@ -223,9 +257,10 @@ def main(argv: list[str] | None = None) -> int:
                 )
         if args.min is not None or args.max is not None:
             return _screen(client, args)
+        if args.text:
+            _grid_text_read(args)
         if (
-            args.text
-            or args.where is not None
+            args.where is not None
             or args.saved_comparisons
             or len(args.candidate or []) > 1
         ):
@@ -363,9 +398,16 @@ def main(argv: list[str] | None = None) -> int:
                 result = session.select_links(
                     result["receipt"], fields=args.fields, schema=schema
                 )
+        if args.text and result.get("task") not in ("grid_rank", "hotspots"):
+            raise ValueError("--text requires a grid response or a saved grid proof")
         if args.save and "receipt" in result:
             with args.save.open("x", encoding="utf-8") as file:
                 json.dump(session.proof(result["receipt"]), file, ensure_ascii=False)
+        if args.text:
+            print(grid_text(result, session.proof(result["receipt"])))
+            if args.save:
+                print("SHA-256", result["receipt"])
+            return 0 if result["status"] == "available" else 2
         output = (
             {"answer": result["answer"]}
             if args.answer_only and result["status"] == "available"
