@@ -58,7 +58,18 @@ starting a job. The native wait is up to 120 seconds. Check `status`,
 `native_query.status` and `pin.position_success` before using either coordinate.
 For projected replies, GET `delivery.full_details` to inspect the original
 native report. It contains the getter result in DBU. Request the joined
-fields together on the first POST. A repeated POST may run OpenROAD again.
+fields together on the first POST. A repeated unkeyed POST may run OpenROAD again.
+
+For a connected macro ITerm, use the recoverable form on the same route from
+0.2.2.dev17. POST only the exact stored `name`, `object_id` such as `iterm:12`,
+and a stable `request_id` (1–64 ASCII letters, digits, underscores or hyphens).
+A lost response can be recovered with the identical POST. Save `data.ticket`.
+GET the same route with all ticket fields except `snapshot_id` and an optional
+`wait_seconds` from 0 through 120. A successful submission means a ticket is
+available. Only a verified report with `position_success=true` yields
+`position_dbu` and `position_um`. Orientation and net are in `data.pin` and
+come from the original database. An unsuccessful getter leaves the position
+missing. The job runs the fixed Toolkits getAvgXY script without timing inputs.
 
 `POST /snapshots/{id}/timing-queries` explicitly submits STA. Status GET does not
 import results; `POST /timing-queries/{run}/import` with `{}` explicitly imports.

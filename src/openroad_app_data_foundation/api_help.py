@@ -331,7 +331,9 @@ instance joins its owning instance's placement/orientation, or null for a top-le
 native_connection gives connected net ID/name/type and direction using the same original ODB.
 For an instance pin add "fields":"pin.position_success,pin.position_um,instance.orientation,native_connection.net_name" to the body.
 For ports omit instance.orientation. delivery.full_details reads the native report for the existing run.
-Check native_query.status and position_success before using coordinates. A repeated POST can start a new run.
+Check native_query.status and position_success before using coordinates. A repeated unkeyed POST can start a new run.
+For a connected macro ITerm only, POST exact name, object_id and a stable request_id instead.
+Recover by GET on the same route with the ticket fields except snapshot_id. Require position_success and position_um.
 S/facts?task=grid_rank&layers=M2,M4&limit=3&detail=full ranks a pooled top three in the declared stage grid.
 task=hotspots adds positive-area placement counts and exact overlapping macro names for each cell.
 Use explicit layer names and limit 1-10. Check overflow totals before drawing conclusions. Overlap alone establishes no cause.
@@ -506,6 +508,7 @@ counts the COMPLETE matching domain; include_physical=1 gives full bbox union/ar
 POST S/analyses/pin-engineering with {"name":"<pin name or id>"} runs native OpenDB. Only submit when authorized.
 For ITerm getAvgXY add "fields":"pin.position_success,pin.position_um,instance.orientation,native_connection.net_name" to the body.
 Check native_query.status and pin.position_success. Ports use getFirstPinLocation and have no instance.
+For recoverable macro ITerm jobs use submit_pin_geometry and resume_pin_geometry in the SDK.
 S/nets/<name>/routing-summary gives full indexed native segment/via lengths and per-layer totals.
 Add source=global_route to read original global-route estimates: route.wirelength_um, same_layer_segment_count,
 interlayer_transition_count and layers. Detailed dbWire records can be empty at global_route; estimates retain their own source.

@@ -50,6 +50,7 @@ from .global_routing import global_route_summary
 from .native_queries import submit_native_query, native_query_result
 from .instance_power import instance_power
 from .timing_gap_jobs import submit_gaps, gap_result
+from .pin_jobs import submit_pin, pin_result
 from .power_jobs import submit_power, power_result
 from .timing_queries import (import_directed, submit_timing_query, timing_query_execution,
                              timing_query_snapshots, timing_query_status)
@@ -137,7 +138,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             query = parse_parameters(parsed.path, parsed.query)
             if (self.read_pool is None or parsed.path == "/health"
-                    or tool_name_for(parsed.path) in ("instance_power", "timing_gaps")
+                    or tool_name_for(parsed.path) in ("instance_power", "timing_gaps", "pin_engineering")
                     or parsed.path.startswith(('/native-queries/', '/timing-queries/'))):
                 payload = self._get(parsed.path, query)
             else:
@@ -175,10 +176,15 @@ class Handler(BaseHTTPRequestHandler):
                 body = self._read_body()
                 if parts[3] == "instance-power" and tool_name_for(parsed_path) != "instance_power":
                     raise ValueError("use the canonical instance-power path")
+                if parts[3] == "pin-engineering" and (
+                        tool_name_for(parsed_path) != "pin_engineering" or parsed_path.count("/") != 4
+                        or urllib.parse.urlparse(self.path).query):
+                    raise ValueError("use the canonical pin-engineering path without query options")
                 if parts[3] == "timing-gaps" and (tool_name_for(parsed_path) != "timing_gaps"
                         or urllib.parse.urlparse(self.path).query):
                     raise ValueError("use the canonical timing-gaps path without query options")
-                if parts[3] in ("instance-power", "timing-gaps") and self.read_pool is not None:
+                if self.read_pool is not None and (parts[3] in ("instance-power", "timing-gaps")
+                        or (parts[3] == "pin-engineering" and "request_id" in body)):
                     # These analyses only read DF. EF owns idempotency and all job writes.
                     with self._read_store() as reader:
                         payload = self._execute_analysis(parts[1], parts[3], body, reader)
@@ -288,13 +294,16 @@ class Handler(BaseHTTPRequestHandler):
             return {"app": "data_foundation", "status": "ok",
                     "source_fingerprint": STARTUP_FINGERPRINT,
                     "database": database}
-        if tool_name_for(path) in ("instance_power", "timing_gaps"):
+        if tool_name_for(path) == "pin_engineering" and path.count("/") != 4:
+            raise ValueError("use the canonical pin-engineering path")
+        if tool_name_for(path) in ("instance_power", "timing_gaps", "pin_engineering"):
             if store is not None:
                 raise ValueError("poll analysis tickets individually, outside read batches")
             if self.execution_client is None:
                 raise KernelUnavailable("execution service is not configured")
             sid = [urllib.parse.unquote(p) for p in path.split("/") if p][1]
-            poll = gap_result if tool_name_for(path) == "timing_gaps" else power_result
+            poll = {"instance_power": power_result, "timing_gaps": gap_result,
+                    "pin_engineering": pin_result}[tool_name_for(path)]
             return poll(self._read_store(), self.execution_client, sid, query)
         store = store if store is not None else self.store
         if path.startswith('/native-queries/'):
@@ -356,6 +365,8 @@ class Handler(BaseHTTPRequestHandler):
             parts = [urllib.parse.unquote(item) for item in path.split("/") if item]
             if parts[2:] == ["analyses", "timing-gaps"]:
                 raise ValueError("use the canonical timing-gaps path")
+            if parts[2:] == ["analyses", "pin-engineering"]:
+                raise ValueError("use the canonical pin-engineering path")
             if parts[2:] == ["analyses", "instance-power"]:
                 raise ValueError("use the canonical instance-power path")
             if len(parts) == 3 and parts[2] == "facts":
@@ -607,6 +618,8 @@ class Handler(BaseHTTPRequestHandler):
         store = self.store if reader is None else reader
         if operation == 'timing-gaps':
             return submit_gaps(store, client, snapshot_id, query)
+        if operation == 'pin-engineering' and 'request_id' in query:
+            return submit_pin(store, client, snapshot_id, query)
         if operation == 'instance-power' and 'request_id' in query:
             return submit_power(store, client, snapshot_id, query)
         if any(not isinstance(key, str) or not isinstance(value, (str, int, float, bool))
