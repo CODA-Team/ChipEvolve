@@ -31,6 +31,22 @@ with EdaAiClient(data_url=data_url) as client:
 
 传入 `saved` 后只查本批保存的完整证明，空字典也禁止联网。保存到磁盘时，请将可信摘要单独保管。原始读数有 `receipt`，从大报告提取的答案保留 `source_receipt` 和筛选条件。未答项保留完整原话及状态。详见[批量读取契约](CONTRACT.md#batch-reads)。
 
+## 直接问读数是否满足条件
+
+单份结果可以问 `session.ask("功耗低于2.3mW吗？")`。有两份结果时，用原来的入口指定方向。
+
+```python
+session = FactSession.from_results(client, baseline, candidate)
+questions = ["功耗至少降了5微瓦且建立裕量损失不超过2皮秒吗？", "为什么功耗下降"]
+batch = session.ask_many(questions)
+row = batch["results"][questions[0]]
+if row["status"] == "available":
+    print(row["answer"]["matched"], row["answer"]["checks"])
+again = session.ask_many(["功耗下降超过10微瓦吗？"], saved=batch["proofs"])
+```
+
+`matched=False` 表示读数不满足所问条件。证据缺失、问题不完整或询问原因时保留原题待查。两份结果比较绝对值要点明候选，例如 `候选总功耗低于2.3mW且建立裕量大于38ps`。差值为候选减基线。判断只适用于已记录的角和条件，不能决定采用。见[条件与回放](CONTRACT.md#measured-conditions)。
+
 ## 看全局布线的网格和重叠实例
 
 ```bash

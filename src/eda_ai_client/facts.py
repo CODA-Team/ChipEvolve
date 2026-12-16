@@ -7,6 +7,7 @@ import json
 import re
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping
+from copy import deepcopy
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
@@ -366,6 +367,7 @@ class FactSession:
             raise ValueError("capacity must be positive")
         self.client, self._scopes, self._capacity = client, dict(scopes), capacity
         self._identities: dict[str, dict[str, str]] = {}
+        self._measured: dict[str, dict[str, Any]] = {}
         self._proofs: OrderedDict[str, str] = OrderedDict()
 
     @classmethod
@@ -399,11 +401,45 @@ class FactSession:
                 raise ValueError("expected nonempty design and run identities")
             if session._identities.setdefault(sid, identity) != identity:
                 raise ValueError("snapshot bound to conflicting result identities")
+        for prefix, frame in (("", result), ("candidate.", candidate)):
+            alias = prefix + "metrics"
+            if frame is not None and alias in scopes:
+                fields = {
+                    k: frame[k] for k in ("objective_id", "condition_id") if k in frame
+                }
+                if "conditions" in frame:
+                    conditions = frame["conditions"]
+                    fields["conditions"] = (
+                        deepcopy(dict(conditions))
+                        if isinstance(conditions, Mapping)
+                        else None
+                    )
+                if "metrics" in frame:
+                    from .screen import _FIELDS
+
+                    metrics = frame["metrics"]
+                    fields["metrics"] = (
+                        {
+                            key: metrics[key]
+                            for key, _ in _FIELDS.values()
+                            if key in metrics
+                        }
+                        if isinstance(metrics, Mapping)
+                        else None
+                    )
+                session._measured[scopes[alias]] = fields
         return session
 
     def ask(self, question: str) -> dict[str, Any]:
         """One verified read for a complete request, no I/O on an uncertain parse."""
         plan = self._question(question)
+        if "ppa_check" in plan:
+            from .ppa_checks import checked
+
+            row = self.call(plan["read"])
+            return checked(
+                plan["ppa_check"], row, self.proof(row["receipt"]), self._measured
+            )
         if "task" not in plan:
             return plan
         return self._finish(plan, self.call(plan))
@@ -440,15 +476,29 @@ class FactSession:
                     if len(set(map(self._resolve, keys))) > 1:
                         ambiguous = True
         arguments = compile_question(question, baseline, candidate or None)
-        if (
-            ambiguous
-            or arguments is None
-            or (
-                candidate
-                and set(map(self._resolve, baseline.values()))
-                & set(map(self._resolve, candidate.values()))
-            )
+        if candidate and set(map(self._resolve, baseline.values())) & set(
+            map(self._resolve, candidate.values())
         ):
+            ambiguous = True
+        if (
+            not ambiguous
+            and arguments is None
+            and "metrics" in baseline
+            and (not candidate or "metrics" in candidate)
+        ):
+            from .ppa_checks import parse
+
+            check = parse(question, bool(candidate))
+            if check is not None:
+                read = dict(
+                    snapshot=baseline["metrics"],
+                    task="metrics",
+                    names=",".join(check.names),
+                )
+                if candidate:
+                    read.update(task="compare", to=candidate["metrics"])
+                return dict(ppa_check=check, read=read)
+        if ambiguous or arguments is None:
             return {
                 "status": "needs_investigation",
                 "reason": "request or scope is not unambiguous",

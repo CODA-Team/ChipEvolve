@@ -192,6 +192,9 @@ def read_questions(
     if not items or any(not isinstance(q, str) for q in items):
         raise ValueError("expected a nonempty sequence of questions")
     plans = {q: session._question(q) for q in dict.fromkeys(items)}
+    checks = {q: p["ppa_check"] for q, p in plans.items() if "ppa_check" in p}
+    for q in checks:
+        plans[q] = plans[q]["read"]
     proofs = {}
     exact = {}
 
@@ -279,4 +282,12 @@ def read_questions(
                 )
             )
         results[question] = result
+    if checks:
+        from .ppa_checks import checked
+
+        for q, check in checks.items():
+            row = results[q]
+            receipt = row.get("source_receipt") or row.get("receipt")
+            if receipt:
+                results[q] = checked(check, row, proofs[receipt], session._measured)
     return dict(results={q: results[q] for q in plans}, proofs=proofs)

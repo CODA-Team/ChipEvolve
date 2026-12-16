@@ -1,5 +1,41 @@
 # Data Interface contract 0.2
 
+## Measured conditions
+
+In 0.2.3.dev20 `FactSession.ask` and `ask_many` can evaluate complete
+final PPA conditions on the caller's pinned measurements. Bind one result
+or pass baseline first, candidate second. The ordinary lookup language takes
+precedence. This client operation adds no HTTP task, tool action, model call
+or analysis. `compile_question` keeps its original read-only grammar.
+
+- Supported quantities are signed setup and hold slack (`WS`, `HOLD_WS`),
+  `TNS`, `HOLD_TNS`, instance `AREA` and `POWER_TOTAL`. A nonzero constant
+  needs a matching unit. Examples include `WS >= 40 ps`, `功耗<2.3mW` and
+  `面积≤700 µm²`. SI symbols are case-sensitive. A bare zero is allowed.
+  Conditions can also compare two measures of the same dimension.
+- For a pair, specify the candidate for absolute bounds. A leading
+  candidate subject can govern coordinated conditions. Relative comparisons
+  use candidate minus baseline. Examples include `功耗下降至少5微瓦`,
+  `delta_WS>=-2 ps and delta_POWER_TOTAL<-5 uW` and `候选功耗<2.3mW且WS>0`.
+  Up to eight distinct terms can use a single conjunction or disjunction
+  in a printable question of at most 512 characters. Mixed connectives,
+  unrecognized qualifiers and causal questions stay unresolved.
+- An available `ppa_check` contains `answer.matched` (a boolean),
+  `mode` (`all` or `any`), ordered `snapshot_ids`, `measurements` and
+  `checks`. Each check reports `field`, `change` (true for a difference),
+  `unit`, `actual`, `op`, `limit`, optional `limit_field` and `matched`.
+  Decimal strings express both operands in native units (ns, W, um^2).
+  A false predicate is a complete answer. Partial results carry no verdict.
+  These checks convey no signoff, causal attribution or adoption decision.
+- The SDK checks the original fields, finite values, units, source references,
+  snapshots, measurement context and reported differences. Where supplied
+  in the result it also checks objective, conditions and measured values.
+  Integrity failures raise an error. The derived answer cites `source_receipt`
+  and `projection` of a verified read. Save trusted source proofs separately.
+  `replay` alone returns the underlying read. To recompute the judgment
+  use `ask_many([question], saved=proofs)` with the same bindings.
+  Missing coverage stays unresolved offline.
+
 ## Batch reads
 
 SDK 0.2.3.dev17 adds `session.ask_many(questions, *, saved=None)` to both

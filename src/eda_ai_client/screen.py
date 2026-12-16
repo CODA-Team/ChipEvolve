@@ -231,20 +231,22 @@ def _validate(row: Mapping[str, Any]) -> None:
             raise ValueError(f"invalid or missing measured value: {field}")
 
 
-def _values(frame, side, packet):
-    data = packet["data"]
-    proof = data["proof"]
+def verified_values(proof, rows, prefix, snapshot_id, names, *, expected=None):
+    """Bind final metric values to their original source and a common evaluation."""
+    expected = expected if expected is not None else {}
     values = {}
     context = None
-    for name, (key, unit) in _FIELDS.items():
-        source = proof[side + "." + name]
+    origin = None
+    for name in names:
+        key, unit = _FIELDS[name]
+        source = proof[prefix + name]
         conditions = (
             proof[source["same_conditions_as"]]
             if "same_conditions_as" in source
             else source
         )
         evaluation = conditions["evaluation_conditions"]
-        obs = data["answer"][side][name]
+        obs = rows[name]
         snapshot = source["snapshot"]
         value = obs["value"]
         identity = (
@@ -254,38 +256,78 @@ def _values(frame, side, packet):
             obs.get("scene"),
         )
         if (
-            snapshot["run_id"] != frame["run_id"]
-            or snapshot["design_id"] != frame["design_id"]
-            or snapshot["snapshot_id"] != frame["snapshot_ids"]["orfs"]
+            snapshot["snapshot_id"] != snapshot_id
+            or (origin is not None and snapshot != origin)
+            or any(
+                not isinstance(record[k], str)
+                or not record[k].strip()
+                or (k in expected and expected[k] != record[k])
+                for record, keys in (
+                    (snapshot, ("run_id", "design_id")),
+                    (evaluation, ("objective_id", "condition_id")),
+                )
+                for k in keys
+            )
+            or ("conditions" in expected and evaluation != expected["conditions"])
             or snapshot["stage"] != "finish"
-            or evaluation["objective_id"] != frame["objective_id"]
-            or evaluation["condition_id"] != frame["condition_id"]
-            or not evaluation["corner"]
+            or not isinstance(evaluation["corner"], str)
+            or not evaluation["corner"].strip()
+            or (
+                obs.get("scene") is not None
+                and (not isinstance(obs["scene"], str) or not obs["scene"].strip())
+            )
+            or (
+                "units" in evaluation
+                and evaluation["units"][
+                    {"ns": "time", "W": "power", "um^2": "area"}[unit]
+                ]
+                != unit
+            )
             or evaluation["corner"] != obs.get("corner")
             or not isinstance(source["sources"], list)
             or not source["sources"]
             or not all(
                 isinstance(item, Mapping)
                 and isinstance(item.get("artifact_id"), str)
-                and item["artifact_id"]
+                and item["artifact_id"].strip()
                 and isinstance(item.get("sha256"), str)
                 and re.fullmatch("[0-9a-f]{64}", item["sha256"])
                 for item in source["sources"]
             )
             or not isinstance(source["authoritative_source"], str)
-            or not source["authoritative_source"]
+            or not source["authoritative_source"].strip()
             or not _number(value)
-            or value != frame["metrics"][key]
+            or (name in ("POWER_TOTAL", "AREA") and value < 0)
+            or (
+                "metrics" in expected
+                and (
+                    not _number(expected["metrics"][key])
+                    or value != expected["metrics"][key]
+                )
+            )
             or not _number(source["raw_value"])
             or source["raw_value"] != value
             or source["raw_key"] != key
             or obs["unit"] != unit
             or (context is not None and context != identity)
         ):
-            raise EdaAiError("screen measurement differs from the pinned result")
+            raise EdaAiError("PPA measurement differs from the pinned result")
+        origin = snapshot
         context = identity
         values[name] = value
     return values, context
+
+
+def _values(frame, side, packet):
+    data = packet["data"]
+    return verified_values(
+        data["proof"],
+        data["answer"][side],
+        side + ".",
+        frame["snapshot_ids"]["orfs"],
+        _FIELDS,
+        expected=frame,
+    )
 
 
 def _failures(terms, values, base):
