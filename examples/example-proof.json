@@ -1,0 +1,174 @@
+{
+  "contract_version": "0.2",
+  "tool": "engineering_facts",
+  "scope": {
+    "design_id": "synthetic",
+    "revision_id": "example",
+    "run_id": "tutorial",
+    "snapshot_id": "tutorial-finish",
+    "stage": "finish"
+  },
+  "status": "available",
+  "missing": [],
+  "data": {
+    "version": 1,
+    "scope": {
+      "design_id": "synthetic",
+      "revision_id": "example",
+      "run_id": "tutorial",
+      "snapshot_id": "tutorial-finish",
+      "stage": "finish"
+    },
+    "snapshot_id": "tutorial-finish",
+    "selectors": {
+      "task": "metrics",
+      "names": "WS,WNS,TNS,AREA"
+    },
+    "answer": {
+      "WS": {
+        "value": 0.042,
+        "unit": "ns",
+        "corner": "typical"
+      },
+      "WNS": {
+        "value": 0.0,
+        "unit": "ns",
+        "corner": "typical"
+      },
+      "TNS": {
+        "value": 0,
+        "unit": "ns",
+        "corner": "typical"
+      },
+      "AREA": {
+        "value": 128.5,
+        "unit": "um^2",
+        "corner": "typical"
+      }
+    },
+    "missing_fields": [],
+    "proof": {
+      "WS": {
+        "snapshot": {
+          "design_id": "synthetic",
+          "revision_id": "example",
+          "run_id": "tutorial",
+          "snapshot_id": "tutorial-finish",
+          "stage": "finish"
+        },
+        "sources": [
+          {
+            "artifact_id": "example-report",
+            "sha256": "85577e2f09a7ed7272bd45e642d6eb09a39d70669e2beac06988b5d2278ded70",
+            "logical_path": "example-metrics.json",
+            "category": "raw_flow_metadata",
+            "detail": {
+              "field": "metrics.finish__timing__setup__ws"
+            },
+            "run_id": "tutorial"
+          }
+        ],
+        "raw_key": "finish__timing__setup__ws",
+        "raw_value": 0.042,
+        "value_basis": "source value",
+        "quantity_scope": "original source metric identified by raw_key",
+        "unit_declared": "1ns",
+        "corner_status": "declared",
+        "authoritative_source": "synthetic tutorial"
+      },
+      "WNS": {
+        "snapshot": {
+          "design_id": "synthetic",
+          "revision_id": "example",
+          "run_id": "tutorial",
+          "snapshot_id": "tutorial-finish",
+          "stage": "finish"
+        },
+        "sources": [
+          {
+            "artifact_id": "example-report",
+            "sha256": "85577e2f09a7ed7272bd45e642d6eb09a39d70669e2beac06988b5d2278ded70",
+            "logical_path": "example-metrics.json",
+            "category": "raw_flow_metadata",
+            "detail": {
+              "field": "metrics.finish__timing__setup__ws"
+            },
+            "run_id": "tutorial"
+          }
+        ],
+        "raw_key": "finish__timing__setup__ws",
+        "raw_value": 0.042,
+        "value_basis": "min(0, worst slack)",
+        "quantity_scope": "original source metric identified by raw_key",
+        "unit_declared": "1ns",
+        "corner_status": "declared",
+        "authoritative_source": "synthetic tutorial"
+      },
+      "TNS": {
+        "snapshot": {
+          "design_id": "synthetic",
+          "revision_id": "example",
+          "run_id": "tutorial",
+          "snapshot_id": "tutorial-finish",
+          "stage": "finish"
+        },
+        "sources": [
+          {
+            "artifact_id": "example-report",
+            "sha256": "85577e2f09a7ed7272bd45e642d6eb09a39d70669e2beac06988b5d2278ded70",
+            "logical_path": "example-metrics.json",
+            "category": "raw_flow_metadata",
+            "detail": {
+              "field": "metrics.finish__timing__setup__tns"
+            },
+            "run_id": "tutorial"
+          }
+        ],
+        "raw_key": "finish__timing__setup__tns",
+        "raw_value": 0,
+        "value_basis": "source value",
+        "quantity_scope": "original source metric identified by raw_key",
+        "unit_declared": "1ns",
+        "corner_status": "declared",
+        "authoritative_source": "synthetic tutorial"
+      },
+      "AREA": {
+        "snapshot": {
+          "design_id": "synthetic",
+          "revision_id": "example",
+          "run_id": "tutorial",
+          "snapshot_id": "tutorial-finish",
+          "stage": "finish"
+        },
+        "sources": [
+          {
+            "artifact_id": "example-report",
+            "sha256": "85577e2f09a7ed7272bd45e642d6eb09a39d70669e2beac06988b5d2278ded70",
+            "logical_path": "example-metrics.json",
+            "category": "raw_flow_metadata",
+            "detail": {
+              "field": "metrics.finish__design__instance__area"
+            },
+            "run_id": "tutorial"
+          }
+        ],
+        "raw_key": "finish__design__instance__area",
+        "raw_value": 128.5,
+        "value_basis": "source value",
+        "quantity_scope": "source-reported cell instance area; filler area excluded; not die/core footprint or the sum of all master footprints",
+        "unit_declared": "1um",
+        "corner_status": "declared",
+        "authoritative_source": "synthetic tutorial"
+      }
+    },
+    "receipt": "2e517f4947070fdddebed1e2c181c22842bea64585d8763a309f3bbfbc50a87f"
+  },
+  "evidence": [
+    {
+      "sha256": "2e517f4947070fdddebed1e2c181c22842bea64585d8763a309f3bbfbc50a87f",
+      "kind": "facts_v1",
+      "replay": "same selectors with detail=full"
+    }
+  ],
+  "limitations": []
+}

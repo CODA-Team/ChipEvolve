@@ -1,11 +1,10 @@
-# Editable Git install with no remote (eda-ai-client==0.2.3.dev1)
--e /home/wjyuan/projects/eda-development/data-interface
+eda-ai-client==0.2.3.dev3
 iniconfig==2.3.1
 packaging==26.3
 pip==23.2.1
-pluggy==1.6.0
+pluggy==1.7.0
 Pygments==2.21.0
 pytest==9.1.1
 ruff==0.16.8
-setuptools==84.0.0
+setuptools==84.1.0
 wheel==0.48.0

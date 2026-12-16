@@ -1,0 +1,10 @@
+{
+  "synthetic": true,
+  "metrics": {
+    "run__flow__platform__time_units": "1ns",
+    "run__flow__platform__distance_units": "1um",
+    "finish__timing__setup__ws": 0.042,
+    "finish__timing__setup__tns": 0,
+    "finish__design__instance__area": 128.5
+  }
+}

@@ -1,5 +1,41 @@
 # data-interface
 
+## ChipEvolve Facts · 一个模型工具，按问题取证
+
+在 Python 3.10+ 中安装 `eda_ai_client` wheel。SDK 只依赖标准库。离线示例使用合成数据，可校验源文件和数值变换，无需账户、模型或服务。
+
+```bash
+python -m pip install --no-index ./eda_ai_client-*.whl
+python examples/verify_example.py
+```
+
+服务在线时，宿主只需绑定允许本次会话访问的快照。下面的代码将一个函数交给支持函数调用的模型。应用负责把模型返回的 JSON 参数传给 `call`，向模型回传 `answer` 所在的紧凑结果，并留存证明。模型不会获得 HTTP、脚本或任务提交权限。
+
+```python
+from eda_ai_client import EdaAiClient, FactSession
+
+session = FactSession(EdaAiClient(data_url="http://127.0.0.1:18924"),
+                      {"chip": "tutorial-finish"})
+tools = [session.tool()]  # Responses API. Other hosts can use tools[0]["parameters"].
+arguments = {"snapshot": "chip", "task": "metrics", "names": ["WS", "WNS", "AREA"]}
+result = session.call(arguments)
+proof = session.proof(result["receipt"])  # no second round trip
+if result["status"] == "available":
+    print(result["answer"])
+else:
+    print(result["missing"])
+```
+
+也可以直接运行以下命令。替换快照 ID 即可连接现有设计。离线回放应使用经可信渠道取得的原收据。
+
+```bash
+chip-facts --bind chip=tutorial-finish --schema
+chip-facts --bind chip=tutorial-finish --call '{"snapshot":"chip","task":"metrics","names":["WS","WNS","TNS","AREA"]}' --save proof.json
+chip-facts --bind chip=tutorial-finish --replay examples/example-proof.json --receipt 2e517f4947070fdddebed1e2c181c22842bea64585d8763a309f3bbfbc50a87f
+```
+
+`--call -` 从标准输入读 JSON。完整、部分、失败分别退出 0、2、1。详见 [接口契约](CONTRACT.md)。示例文件随接入包和源码提供，安装 wheel 后也可以只用 CLI。
+
 独立项目，负责对外接口契约和标准库 Python SDK。安装包名称与原实现保持一致，保留其文件 Git 历史。
 
 从上级工作区使用：

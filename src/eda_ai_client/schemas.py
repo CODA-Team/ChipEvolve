@@ -57,11 +57,11 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
           "status=partial means the unit or corner is unresolved; status=unavailable "
           "means the fact is not indexed - never substitute a neighbouring value.",
           {"run_id": _STRING, "snapshot_id": _STRING, "stage": _STRING, "name": _STRING,
-           "include_raw": _BOOL, "limit": _PAGE, "offset": _OFFSET}),
+           "names": _STRING, "fields": _STRING, "include_raw": _BOOL, "limit": _PAGE, "offset": _OFFSET}),
     _tool("get_timing_paths",
           "Timing path summaries; check is setup or hold. sort=slack with order=worst "
           "returns the worst paths first, so the worst five need one call, not every path.",
-          {"snapshot_id": _STRING, "check": _STRING, "sort": _STRING, "order": _STRING,
+          {"snapshot_id": _STRING, "check": _STRING, "sort": _STRING, "order": _STRING, "fields": _STRING,
            "limit": _PAGE, "offset": _OFFSET,
            "detail": {"type": "string", "enum": ["summary", "full"]}},
           ("snapshot_id",)),

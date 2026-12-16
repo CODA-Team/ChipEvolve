@@ -1,5 +1,27 @@
 # Data Interface contract 0.2
 
+## ChipEvolve Facts v1 · optional read-only function
+
+Use `FactSession(client, {"alias": "snapshot-id", ...}).tool()` as a single Responses-style function, or pass its `parameters` schema to a different host. It is independent of the legacy catalog. Bind the aliases in the host. Pass the parsed argument object to `session.call`. It accepts `snapshot` (a bound alias), `task`, and only the applicable fields below. Optional cross-snapshot arguments are also aliases. There is no automatic execution, provider SDK, authentication store or persistent service in this client.
+
+| Task | Required | Optional | Output boundary |
+| --- | --- | --- | --- |
+| metrics | names | corner, scene | Exact canonical values and units in one snapshot |
+| critical | — | check, limit, endpoint, startpoint, group, corner | Minimum slack and adjacent data-path delay increments in a stored sample |
+| instance | name | — | Master, µm geometry and pin/net counts |
+| net | name | limit | Driver/load counts and bounded pin examples |
+| inventory | — | — | Indexed counts checked against native declarations |
+| changes | to | limit | Added, removed and changed masters by unique exact instance name |
+| compare | names, to | corner, scene | Observed candidate minus baseline deltas for comparable rows |
+| summary | timing, physical | names, check, corner | Metrics, critical paths and inventory of a common database, design, revision and run |
+
+`names` is an array of canonical names from the schema. `limit` is 1–10, default 1 per check or 3 for examples. `check` is setup (default), hold or both. Summary defaults to WS, WNS, TNS, HOLD_WS, AREA and POWER_TOTAL. WS preserves positive slack. WNS is clipped at zero. Timing values with suffix `_ns` are in nanoseconds. Cell increments connect adjacent data points having the same nonempty original instance name. Other adjacent arrival differences are classed as wire. No path in a stored sample does not establish absence in the design. Do not treat incomplete inventories as proof of removal. Do not infer causes or acceptance from observations.
+
+The model result contains `snapshot, task, status, missing, answer, receipt`. Inspect status and missing fields before claiming coverage. The host obtains a verified full response in that same HTTP request and retains the latest 32 receipts by default. `session.proof(receipt)` returns a copy. Persist that JSON and its receipt independently for offline `session.replay(packet, receipt=...)`. Retain original sources when source-byte verification is required. Full proofs can include proprietary paths, object names and conditions. Treat them as design data.
+
+Direct Python callers use `client.facts(snapshot_id, task, **options)` with exact IDs and optionally `receipt=...` to pin a repeated read. The SDK sends one `GET /snapshots/{id}/facts?task=...&detail=full` with comma-separated names. HTTP `detail=compact` omits the proof and keeps the same receipt. The v0.2 envelope reports tool `engineering_facts`, with v1 packet data. The SHA-256 covers the UTF-8 encoding of exactly `version, scope, snapshot_id, selectors, answer, missing_fields, proof` from data. Use Python JSON sorted keys, separators (comma, colon), ensure_ascii=False, allow_nan=False. Selectors omit detail. Evidence references use registered artifact IDs and SHA-256 plus locators. A proof entry's `same_conditions_as` points to another entry's `evaluation_conditions`. Integrity checks do not authenticate the service. `partial` indicates specific gaps. Invalid options raise ValueError before a model request leaves the SDK. Invalid scope, HTTP and integrity failures raise EdaAiError for service responses.
+
+
 Breaking changes from 0.1: all Data Foundation SDK methods return the service envelope, including list_designs and get_instance. get_instance returns data.entities/data.target rather than a client-built flattened instance. get_net_context defaults to exact name; use by="object_id" for an ID. list_runs no longer accepts stage: execution status belongs to Execution Foundation, stage snapshots to Data Foundation. No client-side grouping, name matching, metric ownership lookup or per-run stage requests.
 
 New tools: resolve_scope and get_object_context (15 published tools total). resolve_scope accepts snapshot/design/revision/run/stage and origin=flow|query|all. Zero matches is not_found; multiple matches is partial with candidates and missing=[unique_snapshot]. Selection is never implicit latest. Exact object resolution is at /snapshots/{id}/resolve-object. Metrics at /snapshots/{id}/metrics enforce the owning run in one request.

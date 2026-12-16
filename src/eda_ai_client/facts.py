@@ -1,0 +1,257 @@
+"""A bounded read-only model tool. The host binds snapshots and retains proofs."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections import OrderedDict
+from typing import TYPE_CHECKING, Any, Mapping
+
+if TYPE_CHECKING:
+    from .client import EdaAiClient
+
+METRIC_NAMES = (
+    "WS",
+    "WNS",
+    "TNS",
+    "HOLD_WS",
+    "HOLD_WNS",
+    "HOLD_TNS",
+    "SETUP_VIOLATIONS",
+    "AREA",
+    "POWER_TOTAL",
+    "STDCELL_COUNT",
+    "MACRO_COUNT",
+    "STDCELL_AREA",
+    "MACRO_AREA",
+    "INSTANCE_COUNT",
+)
+METRICS = {"names", "corner", "scene"}
+TIMING = {"corner", "check", "startpoint", "endpoint", "group", "limit"}
+TASKS = {
+    "metrics": (METRICS, {"names"}),
+    "critical": (TIMING, set()),
+    "instance": ({"name"}, {"name"}),
+    "net": ({"name", "limit"}, {"name"}),
+    "inventory": (set(), set()),
+    "changes": ({"to", "limit"}, {"to"}),
+    "compare": (METRICS | {"to"}, {"names", "to"}),
+    "summary": (
+        {"names", "timing", "physical", "corner", "check"},
+        {"timing", "physical"},
+    ),
+}
+SCOPES = ("to", "physical", "timing")
+
+
+def selectors(task: str, options: Mapping[str, Any]) -> dict[str, str]:
+    if not isinstance(task, str) or task not in TASKS:
+        raise ValueError("task must be one of " + ",".join(TASKS))
+    allowed, required = TASKS[task]
+    if set(options) - allowed or required - options.keys():
+        raise ValueError(
+            f"{task} requires {sorted(required)} and accepts {sorted(allowed)}"
+        )
+    query = {"task": task}
+    for key, value in options.items():
+        if key == "limit":
+            if type(value) is int and 1 <= value <= 10:
+                value = str(value)
+            if value not in tuple(map(str, range(1, 11))):
+                raise ValueError("limit must be an integer from 1 to 10")
+        if key == "names":
+            if isinstance(value, (tuple, list)) and all(
+                isinstance(v, str) for v in value
+            ):
+                value = ",".join(value)
+            names = value.split(",") if isinstance(value, str) else []
+            if (
+                not names
+                or len(set(names)) != len(names)
+                or set(names) - set(METRIC_NAMES)
+            ):
+                raise ValueError(
+                    "use distinct canonical names from " + ",".join(METRIC_NAMES)
+                )
+        if key == "check" and value not in ("setup", "hold", "both"):
+            raise ValueError("check must be setup, hold or both")
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{key} must be a nonempty string")
+        query[key] = value
+    return query
+
+
+def verify_facts(
+    response: dict[str, Any],
+    snapshot_id: str,
+    query: Mapping[str, str],
+    *,
+    receipt: str | None = None,
+) -> str:
+    """Check the full packet against the request and optionally a prior receipt.
+
+    Integrity and identity checks, not authentication of the upstream service.
+    """
+    from .client import EdaAiError
+
+    try:
+        data = response["data"]
+        keys = (
+            "version",
+            "scope",
+            "snapshot_id",
+            "selectors",
+            "answer",
+            "missing_fields",
+            "proof",
+        )
+        packet = {key: data[key] for key in keys}
+        raw = json.dumps(
+            packet,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+            ensure_ascii=False,
+        )
+        actual = hashlib.sha256(raw.encode()).hexdigest()
+        if (
+            response["tool"] == "engineering_facts"
+            and response["contract_version"] == "0.2"
+            and data["version"] == 1
+            and response["scope"]["snapshot_id"] == data["snapshot_id"] == snapshot_id
+            and response["scope"] == data["scope"]
+            and all(
+                isinstance(entry, dict)
+                and (
+                    "same_conditions_as" not in entry
+                    or "evaluation_conditions"
+                    in data["proof"][entry["same_conditions_as"]]
+                )
+                and entry["snapshot"]["snapshot_id"]
+                in {snapshot_id, *(query[key] for key in SCOPES if key in query)}
+                for label, entry in data["proof"].items()
+                if label != "database_sha256"
+            )
+            and data["selectors"] == query
+            and actual == data["receipt"] == response["evidence"][0]["sha256"]
+            and (receipt is None or actual == receipt)
+            and isinstance(data["answer"], dict)
+            and isinstance(data["proof"], dict)
+            and isinstance(response["missing"], list)
+            and response["missing"] == data["missing_fields"]
+            and response["status"]
+            == ("partial" if response["missing"] else "available")
+            and (response["missing"] or (data["proof"] and data["answer"]))
+        ):
+            return actual
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+        pass
+    raise EdaAiError("engineering facts failed scope, status or receipt verification")
+
+
+class FactSession:
+    """One function tool. Only host-bound aliases can appear in model arguments."""
+
+    def __init__(
+        self, client: EdaAiClient, scopes: Mapping[str, str], *, capacity: int = 32
+    ):
+        if not scopes or any(
+            not isinstance(s, str) or not s.strip()
+            for pair in scopes.items()
+            for s in pair
+        ):
+            raise ValueError("bind nonempty snapshot aliases")
+        if type(capacity) is not int or capacity < 1:
+            raise ValueError("capacity must be positive")
+        self.client, self._scopes, self._capacity = client, dict(scopes), capacity
+        self._proofs: OrderedDict[str, str] = OrderedDict()
+
+    def tool(self) -> dict[str, Any]:
+        """Responses function definition. Other hosts can use parameters directly."""
+        scope = {"type": "string", "enum": list(self._scopes)}
+        properties = {
+            k: {"type": "string"}
+            for k in ("name", "startpoint", "endpoint", "group", "corner", "scene")
+        }
+        properties.update({k: scope for k in (*SCOPES, "snapshot")})
+        properties.update(
+            task={"type": "string", "enum": list(TASKS)},
+            names={
+                "type": "array",
+                "minItems": 1,
+                "items": {"type": "string", "enum": list(METRIC_NAMES)},
+            },
+            check={"type": "string", "enum": ["setup", "hold", "both"]},
+            limit={"type": "integer", "minimum": 1, "maximum": 10},
+        )
+        return {
+            "type": "function",
+            "name": "chip_facts",
+            "strict": False,
+            "description": "Read stored EDA facts. metrics needs names. critical ranks sampled paths with delay split (check defaults setup, limit 1 per check). instance/net need name. inventory counts. changes or compare (metrics with names) need to, candidate minus baseline. summary on metrics needs timing and physical aliases. Respect missing fields and sample limits.",
+            "parameters": {
+                "type": "object",
+                "properties": properties,
+                "required": ["task", "snapshot"],
+                "additionalProperties": False,
+            },
+        }
+
+    def _resolve(self, alias: str) -> str:
+        if not isinstance(alias, str) or alias not in self._scopes:
+            raise ValueError("unknown snapshot alias")
+        return self._scopes[alias]
+
+    def call(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
+        options = dict(arguments)
+        alias, task = options.pop("snapshot", None), options.pop("task", None)
+        snapshot = self._resolve(alias)
+        for key in SCOPES:
+            if key in options:
+                options[key] = self._resolve(options[key])
+        query = selectors(task, options)
+        result = self.client.facts(snapshot, **query)
+        return self._retain(alias, task, result)
+
+    def replay(self, packet: dict[str, Any], *, receipt: str) -> dict[str, Any]:
+        """Verify and present a pinned saved packet without touching the network."""
+        from .client import EdaAiError
+
+        try:
+            snapshot = packet["data"]["snapshot_id"]
+            query = packet["data"]["selectors"]
+            if not isinstance(query, dict) or not isinstance(receipt, str):
+                raise ValueError
+            options = dict(query)
+            task = options.pop("task")
+            normalized = selectors(task, options)
+        except (KeyError, TypeError, ValueError) as error:
+            raise EdaAiError("invalid saved fact request") from error
+        bound = {sid: alias for alias, sid in self._scopes.items()}
+        for sid in [snapshot] + [normalized[k] for k in SCOPES if k in normalized]:
+            if not isinstance(sid, str) or sid not in bound:
+                raise ValueError("saved request is outside bound snapshots")
+        verify_facts(packet, snapshot, normalized, receipt=receipt)
+        return self._retain(bound[snapshot], task, packet)
+
+    def _retain(self, alias: str, task: str, result: dict[str, Any]) -> dict[str, Any]:
+        data = result["data"]
+        self._proofs[data["receipt"]] = json.dumps(
+            result, ensure_ascii=False, separators=(",", ":")
+        )
+        if len(self._proofs) > self._capacity:
+            self._proofs.popitem(last=False)
+        return {
+            "snapshot": alias,
+            "task": task,
+            "status": result["status"],
+            "missing": result["missing"],
+            "answer": data["answer"],
+            "receipt": data["receipt"],
+        }
+
+    def proof(self, receipt: str) -> dict[str, Any]:
+        """Return a fresh copy of the retained response, without an HTTP request."""
+        if receipt not in self._proofs:
+            raise KeyError("receipt not retained in this session")
+        return json.loads(self._proofs[receipt])

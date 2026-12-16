@@ -4,13 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "eda-ai-client"
-version = "0.2.3.dev2"
+version = "0.2.3.dev3"
 description = "Python query contract and explicit analysis client for structured EDA facts"
 requires-python = ">=3.10"
 dependencies = []
 license = "MIT"
 license-files = ["LICENSE"]
 readme = "README.md"
+
+[project.scripts]
+chip-facts = "eda_ai_client.facts_cli:main"
 
 [project.urls]
 Documentation = "CONTRACT.md"

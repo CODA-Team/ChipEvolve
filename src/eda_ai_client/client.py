@@ -69,6 +69,19 @@ class EdaAiClient:
         """Liveness of the data service."""
         return self._get(self.data_url, "/health")
 
+    def facts(self, snapshot_id: str, task: str, *, receipt: str | None = None,
+              **options: Any) -> dict[str, Any]:
+        """Fetch one complete, verified fact packet. A receipt pins a replay."""
+        from .facts import selectors, verify_facts
+
+        if not isinstance(snapshot_id, str) or not snapshot_id.strip():
+            raise ValueError("snapshot_id is required")
+        query = selectors(task, options)
+        result = self._get(self.data_url, f"/snapshots/{_segment(snapshot_id)}/facts",
+                           {**query, "detail": "full"})
+        verify_facts(result, snapshot_id, query, receipt=receipt)
+        return result
+
     def read_query(self, path: str, *, parameters: dict[str, Any] | None = None) -> dict[str, Any]:
         """Read a documented service extension through the same wire contract.
 
@@ -169,6 +182,7 @@ class EdaAiClient:
 
     def get_metrics(self, *, run_id: str | None = None, snapshot_id: str | None = None,
                     stage: str | None = None, name: str | None = None,
+                    names: str | None = None, fields: str | None = None,
                     include_raw: bool = False, limit: int = 100,
                     offset: int = 0) -> dict[str, Any]:
         """Canonical metrics, with ownership/scoping enforced by the service."""
@@ -179,14 +193,14 @@ class EdaAiClient:
         return self._get(self.data_url, path, {
             "run_id": run_id if snapshot_id is not None else None,
             "stage": stage, "name": name, "limit": limit, "offset": offset,
-            "include_raw": 1 if include_raw else None})
+            "names": names, "fields": fields, "include_raw": 1 if include_raw else None})
 
     # -------------------------------------------------- tool 7: timing paths
 
     def get_timing_paths(self, snapshot_id: str, *, check: str | None = None,
                          sort: str | None = None, order: str = "worst",
                          limit: int = 100, offset: int = 0,
-                         detail: str = "summary") -> dict[str, Any]:
+                         detail: str = "summary", fields: str | None = None) -> dict[str, Any]:
         """Timing path summaries; ``check`` filters setup/hold on the server.
 
         Filtering here instead used to break the pagination envelope: the count
@@ -194,7 +208,7 @@ class EdaAiClient:
         ``count=10, returned=0, truncated=true``.
         """
         params = {"limit": limit, "offset": offset, "check": check,
-                  "sort": sort, "order": order, "detail": detail}
+                  "sort": sort, "order": order, "detail": detail, "fields": fields}
         return self._get(self.data_url,
                          f"/snapshots/{_segment(snapshot_id)}/timing-paths",
                          {key: value for key, value in params.items()

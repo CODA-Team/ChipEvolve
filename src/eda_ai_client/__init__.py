@@ -14,7 +14,8 @@ the tool surface and for what each response field means.
 """
 
 from .client import DEFAULT_DATA_URL, EdaAiClient, EdaAiError
+from .facts import FactSession, verify_facts
 from .schemas import TOOL_NAMES, TOOL_SCHEMAS
 
-__all__ = ["EdaAiClient", "EdaAiError", "DEFAULT_DATA_URL", "TOOL_NAMES", "TOOL_SCHEMAS"]
-__version__ = "0.2.0"
+__all__ = ["FactSession", "verify_facts", "EdaAiClient", "EdaAiError", "DEFAULT_DATA_URL", "TOOL_NAMES", "TOOL_SCHEMAS"]
+__version__ = "0.2.3.dev3"
