@@ -38,6 +38,8 @@ def tool_name_for(path: str) -> str:
     if parts[0] == "snapshots":
         if len(parts) == 1:
             return "list_snapshots"
+        if parts[2:] == ["analyses", "pin-engineering"]:
+            return "pin_engineering"
         if parts[2:] == ["analyses", "instance-power"]:
             return "instance_power"
         if parts[2:] == ["analyses", "timing-gaps"]:

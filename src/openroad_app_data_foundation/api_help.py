@@ -325,10 +325,13 @@ other_port_directions keeps INOUT separate. Missing explicit delay is a coverage
 kind=propagation returns clock propagation statements; kind=all pages every original non-comment SDC line
 in original order, including statements beyond named-clock creation. Read later matching declarations too.
 ''',
-    'physical': '''S/pins/<native name or id>/engineering gives original native pin position and bbox in dbu/um, source and getter basis.
+    'physical': '''POST S/analyses/pin-engineering with {"name":"<native pin name or id>"} runs native OpenDB on the original snapshot.
+The response contains the pin position and bbox in dbu/um, source and getter basis. Allow the 120 second server wait.
 instance joins its owning instance's placement/orientation, or null for a top-level port.
 native_connection gives connected net ID/name/type and direction using the same original ODB.
-Use fields=pin.position_um,pin.position_success,instance.orientation,native_connection.net_name for these facts together.
+For an instance pin add "fields":"pin.position_success,pin.position_um,instance.orientation,native_connection.net_name" to the body.
+For ports omit instance.orientation. delivery.full_details reads the native report for the existing run.
+Check native_query.status and position_success before using coordinates. A repeated POST can start a new run.
 S/facts?task=grid_rank&layers=M2,M4&limit=3&detail=full ranks a pooled top three in the declared stage grid.
 task=hotspots adds positive-area placement counts and exact overlapping macro names for each cell.
 Use explicit layer names and limit 1-10. Check overflow totals before drawing conclusions. Overlap alone establishes no cause.
@@ -500,8 +503,9 @@ Use help topic=sources for FULL original report-array queries, topic=native for 
 S/objects?kind=instance&include_physical=1 joins native placement geometry; fields selects needed columns.
 S/objects/statistics?kind=instance&region=xmin,ymin,xmax,ymax&region_units=um&intersection=positive_area
 counts the COMPLETE matching domain; include_physical=1 gives full bbox union/area; group_by=is_macro splits native types.
-S/pins/<name>/engineering?fields=pin.position_success,pin.position_um,instance.orientation,native_connection.net_name
-gives transformed native pin coordinates, owning orientation and actual connection in one read. Check position_success.
+POST S/analyses/pin-engineering with {"name":"<pin name or id>"} runs native OpenDB. Only submit when authorized.
+For ITerm getAvgXY add "fields":"pin.position_success,pin.position_um,instance.orientation,native_connection.net_name" to the body.
+Check native_query.status and pin.position_success. Ports use getFirstPinLocation and have no instance.
 S/nets/<name>/routing-summary gives full indexed native segment/via lengths and per-layer totals.
 Add source=global_route to read original global-route estimates: route.wirelength_um, same_layer_segment_count,
 interlayer_transition_count and layers. Detailed dbWire records can be empty at global_route; estimates retain their own source.

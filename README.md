@@ -50,6 +50,16 @@ Use `POST /snapshots/{id}/analyses/{operation}` for these explicit operations;
 `net-inventory`, `instance-power`, `compare-inventory` retain their existing calculation
 implementations during Toolkit migration. Object operations receive `name` in the JSON body.
 
+For native instance-pin coordinates, POST to `/snapshots/{id}/analyses/pin-engineering`
+with `{"name":"top/u/Q","fields":"pin.position_success,pin.position_um,instance.orientation,native_connection.net_name"}`.
+An ITerm uses OpenDB getAvgXY. A port uses getFirstPinLocation and has no instance.
+Omit `instance.orientation` for a port. The service checks the projection before
+starting a job. The native wait is up to 120 seconds. Check `status`,
+`native_query.status` and `pin.position_success` before using either coordinate.
+For projected replies, GET `delivery.full_details` to inspect the original
+native report. It contains the getter result in DBU. Request the joined
+fields together on the first POST. A repeated POST may run OpenROAD again.
+
 `POST /snapshots/{id}/timing-queries` explicitly submits STA. Status GET does not
 import results; `POST /timing-queries/{run}/import` with `{}` explicitly imports.
 When a timing-overview analysis returns before its task finishes, read the Run ID

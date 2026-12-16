@@ -16,6 +16,10 @@ def test_public_usage_preserves_complete_topics_and_real_snapshot_scope(tmp_path
         for topic in catalog['topics']:
             guide = api_help(store, 's', {'topic': topic['topic']})['guide']
             assert guide and '{design}' not in guide and '{variant}' not in guide
+        for detail in ('full', 'summary'):
+            guide = api_help(store, 's', {'topic': 'physical', 'detail': detail})['guide']
+            assert 'POST S/analyses/pin-engineering' in guide and 'S/pins/' not in guide
+            assert 'position_success' in guide and 'instance.orientation' in guide
         assert 'wait_seconds=120' in GUIDES['native']
         with pytest.raises(ValueError):
             api_help(store, 's', {'topic': 'not-a-topic'})

@@ -626,10 +626,10 @@ class Handler(BaseHTTPRequestHandler):
             query['resolve'] = '1'
             payload = resolved_timing_overview(store, store, client, snapshot_id, query)
         elif operation == 'pin-engineering':
-            name = query.pop('name')
-            if set(query) - {'fields', 'detail'}:
-                raise ValueError('pin-engineering accepts name, fields and detail')
-            payload = pin_engineering(store, client, snapshot_id, name, self.native_root)
+            name = query.pop('name', None)
+            if not name or set(query) - {'fields', 'detail'}:
+                raise ValueError('pin-engineering requires name and accepts fields and detail')
+            return pin_engineering(store, client, snapshot_id, name, self.native_root, query=query)
         elif operation == 'pin-inventory':
             payload = pin_inventory(store, client, snapshot_id, query.pop('name'), query, self.native_root)
         elif operation == 'instance-power':

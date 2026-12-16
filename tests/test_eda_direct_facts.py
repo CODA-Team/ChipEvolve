@@ -128,6 +128,9 @@ def test_pin_getter_success_failure_and_original_native_identity(tmp_path, monke
             return
         result = pin_engineering(store, None, 's', kind + ':12', tmp_path)
         if native_status != 'succeeded':
+            pending = pin_engineering(store, None, 's', kind + ':12', tmp_path,
+                                      query={'fields': 'pin.position_um'})
+            assert pending == result
             assert result['native_query']['status'] == native_status
             assert result['native_query']['report']['run']['run_id'] == 'actual'
             assert 'position_dbu' not in result['pin']
@@ -167,7 +170,16 @@ def test_pin_query_joins_same_snapshot_ownership_and_connection_with_projection(
         store.register(pack)
         handler = Handler.__new__(Handler)
         handler.store, handler.auto_import, handler.execution_client, handler.native_root = store, False, object(), tmp_path
-        path = '/snapshots/s/pins/' + pin['object_id'] + '/engineering'
+        from openroad_app_data_foundation.envelope import envelope
+        path = '/snapshots/s/analyses/pin-engineering'
+        for extra in ({'fields': 'pin.x_um'}, {'detail': 'invalid'}, {'fields': 'pin.position_um.x'}):
+            with pytest.raises(ValueError):
+                handler._execute_analysis('s', 'pin-engineering', {'name': pin['object_id'], **extra})
+        if port:
+            with pytest.raises(ValueError):
+                handler._execute_analysis('s', 'pin-engineering',
+                    {'name': pin['object_id'], 'fields': 'instance.orientation'})
+        assert calls == []
         fields = 'pin.position_um,pin.position_success,native_connection.net_name,native_connection.signal_type,instance'
         selected = handler._execute_analysis('s', 'pin-engineering', {'name': pin['object_id'], 'fields': fields})
         assert len(calls) == 1 and not calls[0]['with_timing']
@@ -178,6 +190,9 @@ def test_pin_query_joins_same_snapshot_ownership_and_connection_with_projection(
         else:
             assert selected['instance']['name'] == 'u' and selected['instance']['orientation'] == 'MY'
             assert selected['instance']['orientation_names']['def'] == 'FN'
-        assert selected['delivery']['full_details'].endswith('detail=full')
+        assert selected['delivery']['full_details'] == '/native-queries/original?detail=full'
+        assert selected['native_query'] == {'run_id': 'original', 'status': 'succeeded'}
+        response = envelope(path, {}, selected)
+        assert response['tool'] == 'pin_engineering' and response['status'] == 'available'
     finally:
         store.close()
