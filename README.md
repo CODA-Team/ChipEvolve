@@ -110,3 +110,7 @@ For timing changes without known endpoints use [timing_regressions](docs/facts-v
 显式提交仍走 `POST /snapshots/{id}/timing-queries`。双端点恢复模式要求 from_pin、to_pin、path_count=20、endpoint_path_count=1、32 位小写十六进制 request_id 和 UTC requested_at。用同一组参数重试，执行服务核验幂等键。GET 状态返回真实任务和父快照。读取原始输入走读连接。显式 `POST /timing-queries/{run}/import` 可传 snapshot_id、parent_snapshot_id、wait_seconds（0 到 120 的整数）。核对成功执行、唯一产物与导入身份。写锁繁忙返回 HTTP 202 和 `waiting_for_writer`，由调用方继续同一任务。原有空对象导入保留。普通问答不执行、不导入。
 
 针对性测试覆盖三阶段、缺样本、错父快照、不同输入摘要、时钟条件、连通性、重复请求和写入繁忙。正式组合导出由 Toolkit 0.1.1.dev3 提供。
+
+For negative target samples, [the worksheet and explicit completion API](docs/facts-v1.md#negative-sample-worksheet-and-explicit-completion)
+retains all paired negatives and can submit a bounded directed batch for
+missing baselines. Configure the upgraded tool worker before using the POST.

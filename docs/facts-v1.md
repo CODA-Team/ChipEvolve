@@ -122,3 +122,29 @@ curl -fsS "$URL/snapshots/$SID/facts?task=hotspots&layers=M2,M4&limit=3&detail=f
 - The first scan validates the entire declared file. Reuse the ten highest cells per layer only while file identity, size, nanosecond modification/change times and declared digest match. No persistent index is required. As with other native reads, use a trusted, stable flow tree. Complete coverage refers to the declared grid. An absent or undeclared report cannot be reconstructed from placement.
 
 [grid_fixture.py](../examples/grid_fixture.py) projects a trusted archived OpenDB inventory into a separate physical test fixture. It verifies the collector receipt and output digests and assigns a distinct snapshot ID. Never publish that database as the source snapshot.
+
+### Negative sample worksheet and explicit completion
+
+With 0.2.2.dev15, add `coverage=negative` to `timing_regressions` to retain
+all paired negative target rows in `after.sample.negative_pairs` and raw
+report locators in each gap. Duplicate target keys stay ambiguous even
+if absent in the baseline. With this selector a valid sample may have zero
+shared keys and an empty ranking. Missing checks still fail closed.
+
+`POST /snapshots/{baseline}/analyses/timing-gaps` accepts only `to`, explicit
+`check` (setup, hold or both), the receipt for this exact covered request
+without a limit and a stable 32-character lowercase hexadecimal `request_id`.
+The service reconstructs the worksheet, accepts 1 to 256 absent endpoint
+pairs matching the original analysis and corner, and submits one fixed
+Toolkits task to EF. Reads and batch reads never schedule it. Only the
+explicit POST may create a job. A read-only service rejects that POST.
+
+GET the same route with the returned ticket fields except `snapshot_id`
+and optional `wait_seconds` from 0 to 120. The service checks the request
+binding, EF run, staged input digests and downloaded report size and digest.
+Only completed runs return `baselines` ordered by check (setup first)
+and worksheet gap order. Each reading identifies the target path and a
+JSON pointer in the EF report. A missing directed reading has a reason
+and a corresponding entry in `missing`. While pending or failed, no
+baselines are returned. Poll outside batches. All source snapshots remain
+unchanged. The worker requires eda-toolkits 0.1.1.dev4.

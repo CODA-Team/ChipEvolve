@@ -59,7 +59,7 @@ def parse_parameters(path, raw):
     strict = unquote(path.rstrip("/").rsplit("/", 1)[-1]) == "facts"
     parts = [unquote(part) for part in path.split("/") if part]
     power = parts[2:] == ["analyses", "instance-power"]
-    strict = strict or power
+    strict = strict or power or parts[2:] == ["analyses", "timing-gaps"]
     query = parse_qs(raw, keep_blank_values=strict, strict_parsing=strict)
     if strict and any(len(values) != 1 for values in query.values()):
         raise ValueError("duplicate power selector" if power else "duplicate fact selector")

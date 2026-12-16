@@ -170,7 +170,12 @@ def _sample(book, snap, label, checks):
     return groups, conditions, reports
 
 
-def _stats(groups, other, paired, gaps):
+def _locator(entry):
+    (artifact_id, _), index = entry["origin"]
+    return dict(artifact_id=artifact_id, path_index=index)
+
+
+def _stats(groups, other, paired, gaps, worksheet):
     endpoints = {k[:2] for k in other}
     counts = dict(absent_endpoints=0, different_context=0, ambiguous=0)
     rows = []
@@ -178,7 +183,7 @@ def _stats(groups, other, paired, gaps):
         if key not in paired:
             reason = (
                 "ambiguous"
-                if key in other
+                if key in other or (worksheet and len(entries) != 1)
                 else (
                     "different_context" if key[:2] in endpoints else "absent_endpoints"
                 )
@@ -189,6 +194,7 @@ def _stats(groups, other, paired, gaps):
                     gaps.append(
                         dict(
                             reason=reason,
+                            **(dict(report=_locator(entry)) if worksheet else {}),
                             path_id=entry["path"]["path_id"],
                             slack_ps=_number(entry["slack"]),
                             **dict(zip(_KEY, key)),
@@ -315,16 +321,35 @@ def _compare(book, snaps, samples, check):
         k for k in left.keys() & right.keys() if len(left[k]) == len(right[k]) == 1
     }
     ranked = sorted((right[k][0]["slack"] - left[k][0]["slack"], k) for k in pairs)
+    worksheet = book.query.get("coverage") == "negative"
     before, after = [
         _stats(
             group,
             other,
             pairs,
             book.proof[side + ".sample"]["negative_gaps"].setdefault(check, []),
+            worksheet,
         )
         for group, other, side in ((left, right, "before"), (right, left, "after"))
     ]
-    if not pairs:
+    if worksheet:
+        # Keep every already paired negative alongside the gaps. This lets a consumer
+        # produce a complete worksheet without re-querying the ranked top paths.
+        book.proof["after.sample"].setdefault("negative_pairs", {})[check] = [
+            dict(
+                **dict(zip(_KEY, key)),
+                path_id=b["path"]["path_id"],
+                slack_ps=_number(b["slack"]),
+                report=_locator(b),
+                before_path_id=a["path"]["path_id"],
+                before_ps=_number(a["slack"]),
+                before_report=_locator(a),
+            )
+            for _, key in ranked
+            for a, b in [(left[key][0], right[key][0])]
+            if b["slack"] < 0
+        ]
+    elif not pairs:
         # Preserve counts and extrema in the full receipt when no change can be inferred.
         book.proof["before.sample"].setdefault("unmatched", {})[check] = before
         book.proof["after.sample"].setdefault("unmatched", {})[check] = after

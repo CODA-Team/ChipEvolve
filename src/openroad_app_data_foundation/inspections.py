@@ -16,7 +16,7 @@ from .metadata import placement_geometry
 TASKS = {
     "measure": ({"measures", "to"}, {"measures"}),
     "stage_review": ({"to", "criteria"}, {"to"}),
-    "timing_regressions": ({"to", "check", "limit"}, {"to"}),
+    "timing_regressions": ({"to", "check", "limit", "coverage"}, {"to"}),
     "fanout_review": (set(), set()),
     "critical_review": ({"check", "group", "corner"}, {"check"}),
     "inventory_history": ({"via", "to"}, {"to"}),
@@ -672,6 +672,8 @@ def inspect(book, main, task):
     if task == "timing_regressions":
         from .timing_regressions import review
 
+        if book.query.get("coverage", "negative") != "negative":
+            raise ValueError("timing coverage must be negative")
         return review(book, main, destination(book, main))
     if book.query.get("check") == "both":
         raise ValueError("choose exactly one check for this task")
