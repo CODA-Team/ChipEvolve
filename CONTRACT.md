@@ -629,3 +629,49 @@ is ambiguous. Supply each fully qualified name. Queries with extra conditions,
 control characters or unresolved stages do not qualify for this direct read.
 Common conversational openings can refer to the one supplied result.
 No freshness lookup, new analysis or comparison is implied.
+
+### Final PPA screening
+
+SDK 0.2.3.dev15 adds a client operation over the existing 0.2 comparison
+contract. No server change is required. Supply result objects with one design,
+objective and condition, distinct runs and distinct ORFS snapshots.
+
+```python
+from eda_ai_client import compile_screen, screen_results, screen_text
+
+plan = compile_screen("minimum power where WS>=base,HOLD_WS>=base")
+if plan is not None:
+    archive = {}
+    report = screen_results(client, reference, candidates, **plan,
+                            on_proof=archive.__setitem__)
+    print(screen_text(report))
+```
+
+- A plan contains exactly one of `minimum` and `maximum`, and `where`. An
+  unsupported complete question returns `None`. Preserve it for clarification
+  or investigation. The SDK never calls a model to guess a narrower question.
+- The six final measurements are WS and HOLD_WS (signed), TNS and HOLD_TNS
+  in ns, POWER_TOTAL in W and AREA in um^2. A predicate compares a field with
+  `base` or a signed decimal using `< <= = >= >`. Prefix `delta_` compares
+  candidate minus reference against a decimal only. Separate conjunctions
+  by commas. There is no tolerance or automatic unit conversion. Thresholds
+  use decimal arithmetic on the JSON numbers as parsed by the SDK.
+- Every candidate needs a verified baseline-to-candidate comparison. The SDK
+  checks final scope, corner, conditions, source references, keys, values,
+  units and deltas. The reference is excluded. An optional `eligible` set
+  restricts ranking to particular candidate run IDs. It never suppresses a
+  read. The caller owns business eligibility, validation and adoption.
+- An available result returns all ties in input order. Each carries its
+  comparison receipt and all six values and changes. No eligible match gives
+  an empty tie list and a null value. `failed_checks` counts failed predicates
+  independently. Partial evidence gives `answer=None`. Invalid input or a
+  conflicting measurement fails the request.
+- Pass a trusted, complete run-to-packet map in `proofs` to recompute offline.
+  The caller authenticates the archive separately. The SDK verifies packet
+  hashes, query direction, coverage and measured bindings on every replay.
+  Compare receipts do not authenticate the archive or attest to local file
+  contents. CLI `--save` creates a new comparison archive. The top-level
+  `receipt` hashes that file. Supply it with `--saved-comparisons` and the
+  same measured inputs. Incomplete archives cannot reconstruct missing reads.
+  CLI exit codes are 0 for a complete answer including an empty set, 2 for
+  partial evidence and 1 for rejected data. Argument parsing errors exit 2.

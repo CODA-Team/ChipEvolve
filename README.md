@@ -41,6 +41,22 @@ def clocks_and_worst(url, run):
 
 最后一行只复用已核实的记录。自然语言入口支持完整短句，未知条件需进一步调查。宿主已有可信输出格式时，可用 [阶段报告契约](CONTRACT.md#stage-reports) 直接指定字段。
 
+## 多个候选中找极值
+
+给一份基线和同一目标下的多个候选。结果必须含已注册的 ORFS 最终快照。固定任务可直接给字段名和筛选条件。
+
+```bash
+chip-facts --url "$DATA_URL" --result "$BASE" --candidate "$A" --candidate "$B" \
+  --min POWER_TOTAL --where 'WS>=base,HOLD_WS>=base,AREA<=base' --save comparisons.json
+chip-facts --result "$BASE" --candidate "$A" --candidate "$B" \
+  --saved-comparisons comparisons.json --receipt "$SHA256" \
+  --ask '最高 WS，满足面积不超过基准' --text
+```
+
+第一次输出的 `receipt` 是新文件的 SHA-256，需由宿主独立保存为第二次的 `SHA256`。回放重新验证每个候选的比较证明，使用新问题中写明的完整条件。缺证据时不返回全组极值。并列时保留全部。空集表示没有候选满足条件。
+
+`base` 是对应指标的基线值，`delta_AREA` 是候选面积减基线面积。多个条件须同时成立。WS 和 HOLD_WS 使用带符号的最差裕量，单位 ns。总功耗使用 W，实例面积使用 µm²。这里只比较实测数据，平台另行检查冻结约束。详见[筛选契约](CONTRACT.md#final-ppa-screening)。
+
 ## 只交给宿主一句话
 
 宿主知道运行 ID 时，可以先把问题原样交给 SDK。能完整解析的请求只读取已有证据。下面这句同时取时钟表和已保存的最差 max 路径。

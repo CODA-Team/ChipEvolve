@@ -23,10 +23,14 @@ from .preparation import prepare_evidence
 from .questions import compile_question
 from .scan import scan_runs
 from .schemas import TOOL_NAMES, TOOL_SCHEMAS
+from .screen import compile_screen, screen_results, screen_text
 
 __all__ = [
     "StageSession",
     "scan_runs",
+    "compile_screen",
+    "screen_results",
+    "screen_text",
     "compile_inspection",
     "prepare_evidence",
     "prepare_measurements",

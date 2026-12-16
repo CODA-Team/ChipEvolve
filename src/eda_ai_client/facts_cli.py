@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -11,6 +12,67 @@ from .client import DEFAULT_DATA_URL, EdaAiClient, EdaAiError
 from .facts import FactSession
 from .inspections import StageSession
 from .scan import scan_runs
+from .screen import compile_screen, screen_results, screen_text
+
+
+def _screen(client, args):
+    if (
+        not args.result
+        or not args.candidate
+        or any(
+            x is not None
+            for x in (
+                args.run,
+                args.current,
+                args.baseline,
+                args.kind,
+                args.fields,
+                args.answer_schema,
+            )
+        )
+        or args.answer_only
+        or args.exceptions_only
+    ):
+        raise ValueError("screen needs --result and one or more --candidate results")
+    if bool(args.saved_comparisons) != (args.receipt is not None):
+        raise ValueError("--saved-comparisons requires its trusted --receipt")
+    saved = None
+    if args.saved_comparisons:
+        raw = args.saved_comparisons.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != args.receipt:
+            raise ValueError("saved comparison receipt mismatch")
+        saved = json.loads(raw)
+        if not isinstance(saved, dict):
+            raise ValueError("expected a comparison archive")
+    packets = {}
+    result = screen_results(
+        client,
+        json.loads(args.result.read_bytes()),
+        [json.loads(p.read_bytes()) for p in args.candidate],
+        minimum=args.min,
+        maximum=args.max,
+        where=args.where or "",
+        proofs=saved,
+        on_proof=packets.__setitem__ if args.save else None,
+    )
+    if args.save:
+        raw = json.dumps(
+            packets, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        ).encode()
+        with args.save.open("xb") as stream:
+            stream.write(raw)
+        result["receipt"] = hashlib.sha256(raw).hexdigest()
+    if args.text:
+        print(screen_text(result))
+        if args.save:
+            print("SHA-256", result["receipt"])
+    else:
+        print(
+            json.dumps(
+                result, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+            )
+        )
+    return 0 if result["status"] == "available" else 2
 
 
 def _scan(client, args):
@@ -67,11 +129,37 @@ def main(argv: list[str] | None = None) -> int:
     source.add_argument("--result", type=Path, help="experiment result.json")
     parser.add_argument("--current", help="bound stage for unqualified measurements")
     parser.add_argument("--baseline", help="bound reference for changes at --current")
-    parser.add_argument("--candidate", type=Path, help="second result for comparisons")
+    parser.add_argument(
+        "--candidate",
+        type=Path,
+        action="append",
+        help="comparison result, repeat with --min, --max or a complete screen question",
+    )
     parser.add_argument(
         "--save", type=Path, help="write full verified JSON proof to a new file"
     )
     group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument(
+        "--min",
+        metavar="METRIC",
+        help="minimum final PPA metric across candidates, including ties",
+    )
+    group.add_argument(
+        "--max",
+        metavar="METRIC",
+        help="maximum final PPA metric across candidates, including ties",
+    )
+    parser.add_argument(
+        "--where", help="screen filters such as WS>=base,AREA<=base (ns, W, um^2)"
+    )
+    parser.add_argument(
+        "--saved-comparisons",
+        type=Path,
+        help="reuse trusted --save packets offline with --receipt",
+    )
+    parser.add_argument(
+        "--text", action="store_true", help="ready-to-display Chinese screen result"
+    )
     group.add_argument("--schema", action="store_true")
     group.add_argument(
         "--question-schema",
@@ -123,6 +211,27 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         client = EdaAiClient(data_url=args.url)
+        if args.ask is not None and args.result and args.candidate:
+            plan = compile_screen(args.ask)
+            if plan:
+                if args.where is not None:
+                    raise ValueError("include the entire condition in the question")
+                args.min, args.max, args.where = (
+                    plan.get("minimum"),
+                    plan.get("maximum"),
+                    plan["where"],
+                )
+        if args.min is not None or args.max is not None:
+            return _screen(client, args)
+        if (
+            args.text
+            or args.where is not None
+            or args.saved_comparisons
+            or len(args.candidate or []) > 1
+        ):
+            raise ValueError(
+                "screen options and repeated candidates require --min, --max or a supported screen question"
+            )
         if (
             (args.current is not None or args.baseline is not None)
             and not args.stage
@@ -194,7 +303,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.result:
             candidate = None
             if args.candidate:
-                candidate = json.loads(args.candidate.read_text(encoding="utf-8"))
+                candidate = json.loads(args.candidate[0].read_text(encoding="utf-8"))
                 if not isinstance(candidate, dict):
                     raise ValueError("expected candidate result object")
             session = FactSession.from_results(
