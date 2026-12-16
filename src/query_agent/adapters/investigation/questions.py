@@ -64,6 +64,7 @@ class StoredQuestions:
                     if inspection["task"] in (
                         "critical_review",
                         "path_review",
+                        "path_trace",
                         "path_map",
                         "peak_load",
                     ):

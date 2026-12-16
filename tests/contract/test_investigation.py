@@ -1693,3 +1693,28 @@ def test_unresolved_measurements_show_observations_without_an_answer(
     assert "source-details" not in json.dumps(view)
     data["missing_fields"] = ["inventory"]
     assert "evidence_only" not in investigation_cli.answer_view(state)
+
+
+def test_trace_requires_timing_and_physical_for_every_stage() -> None:
+    from query_agent.adapters.investigation.questions import StoredQuestions
+
+    stages = [
+        scope().model_copy(
+            update={
+                "stage": name,
+                "snapshot_id": "snap-" + name,
+                "fact_domains": ("timing", "physical"),
+            }
+        )
+        for name in ("place", "global_route")
+    ]
+    planner = StoredQuestions()
+    text = "从布局到全局布线 追踪建立路径 src/Q 到 dst/D"
+    op = planner.plan(text, stages[::-1])
+    assert op and op.path == "/snapshots/snap-place/facts"
+    args = {a.name: a.value for a in op.arguments}
+    assert args["task"] == "path_trace" and args["to"] == "snap-global_route"
+    for domains in (("timing",), ("physical",)):
+        incomplete = stages[1].model_copy(update={"fact_domains": domains})
+        assert planner.plan(text, [stages[0], incomplete]) is None
+    assert planner.plan(text + " 并重新运行", stages) is None

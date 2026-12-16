@@ -96,7 +96,15 @@ class ScopedDataReads:
         if len(arguments) != len(operation.arguments):
             raise ValueError("read operation has duplicate argument names")
         if parts[2:] == ["facts"]:
-            for key in ("via", "to", "timing", "physical", "to_timing", "to_physical"):
+            for key in (
+                "via",
+                "to",
+                "timing",
+                "physical",
+                "via_timing",
+                "to_timing",
+                "to_physical",
+            ):
                 if key in arguments and arguments[key] not in known:
                     raise ValueError("facts must belong to fixed investigation scopes")
             if "to" in arguments and (

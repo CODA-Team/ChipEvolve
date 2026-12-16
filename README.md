@@ -123,3 +123,13 @@ query-agent investigate '新增实例数和标准单元数分别是多少？' \
 Give the current stage for a single snapshot. For a same-run transition also name a baseline. The names must exactly cover the selected snapshots of a single revision. Argument order does not determine direction. The ordinary multi-run workflow remains separate. The default host can answer a recognized request with one stored read, an evidence ID and a receipt. Comparisons such as “最高扇出至少50且建立裕量低于0纳秒吗？” use stored samples and the highest fanout SIGNAL net. Incomplete evidence cannot close an investigation.
 
 For complex text, add `--prepare-evidence` to try one initial observation. An active response with `answer: null` may carry `evidence_only.observations` and a receipt. Use these values to start reasoning. Recheck every requested field, scope and unit. Initial evidence never supplies a verdict. The host still owns fallback and any execution authorization.
+
+## Stored exact paths
+
+With SDK 0.2.3.dev10 and Data Foundation 0.2.2.dev10, a fixed investigation
+can ask `place -> global_route setup trace U/Q -> V/D` or
+`从布局到全局布线，追踪建立路径 U/Q 到 V/D`. Bind distinct stage snapshots of
+one design, revision and run. Each stage must expose both timing and physical
+facts. The planner checks both domains and the data adapter restricts
+supplements to fixed scopes. No query starts a timing run. Treat absent
+samples as missing evidence and keep unresolved questions open.
