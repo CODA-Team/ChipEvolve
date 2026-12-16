@@ -9,6 +9,30 @@ python -m pip install --no-index ./eda_ai_client-*.whl
 python examples/verify_example.py
 ```
 
+## 先试一条原话
+
+宿主一次绑定阶段。已知当前阶段后，用户可以省略阶段名。只有问实例变化时才需要基准。模型无需选择表、调用顺序或证据字段。
+
+```python
+from eda_ai_client import EdaAiClient, StageSession
+
+def answer(url, place_id, route_id, question):
+    with EdaAiClient(data_url=url) as client:
+        stages = {"place": place_id, "global_route": route_id}
+        session = StageSession(client, stages, current="global_route", baseline="place")
+        result = session.ask(question)
+        if result["status"] == "needs_investigation":
+            return session.prepare(question)  # 仅供后续调查，可能没有证据
+        return result
+```
+
+```bash
+chip-facts --url "$DATA_URL" --stage "place=$PLACE_ID" --stage "global_route=$ROUTE_ID" \
+  --current global_route --baseline place --ask '新增实例数和标准单元数分别是多少？'
+```
+
+也可问“最高扇出至少50且建立裕量低于0纳秒吗？”。只查需要的记录。时间取已存样本中裕量最小的路径，扇出取最高扇出 SIGNAL 网的负载引脚数。返回的 `all_match=false` 表示至少一项条件不成立。缺证据时没有总判断。需要复核时用 `--save proof.json` 保留完整回执包。
+
 ## 一次拿到阶段体检
 
 宿主绑定同一设计、修订和运行中的两个阶段。目标阶段需要物理数据和已存时序样本。模型可以原样转交问题，宿主也可直接调用 SDK。

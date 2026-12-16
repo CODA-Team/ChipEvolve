@@ -13,9 +13,12 @@ The module imports nothing outside the standard library.  See CONTRACT.md for
 the tool surface and for what each response field means.
 """
 
+from importlib.metadata import version as _version
+
 from .client import DEFAULT_DATA_URL, EdaAiClient, EdaAiError
 from .facts import FactSession, verify_facts
 from .inspections import StageSession, compile_inspection
+from .measurement_questions import prepare_measurements
 from .preparation import prepare_evidence
 from .questions import compile_question
 from .schemas import TOOL_NAMES, TOOL_SCHEMAS
@@ -24,6 +27,7 @@ __all__ = [
     "StageSession",
     "compile_inspection",
     "prepare_evidence",
+    "prepare_measurements",
     "compile_question",
     "FactSession",
     "verify_facts",
@@ -33,4 +37,4 @@ __all__ = [
     "TOOL_NAMES",
     "TOOL_SCHEMAS",
 ]
-__version__ = "0.2.3.dev6"
+__version__ = _version("eda-ai-client")

@@ -9,6 +9,7 @@ from typing import Any, Mapping
 
 from .client import EdaAiClient
 from .facts import FactSession, selectors
+from .measurement_questions import compile_measurement, prepare_measurements
 from .preparation import _IDENT
 
 _COUNT = r"(?:10|[1-9])"
@@ -171,7 +172,11 @@ def _conditions(text: str) -> str:
 
 
 def compile_inspection(
-    question: str, stages: Mapping[str, str]
+    question: str,
+    stages: Mapping[str, str],
+    *,
+    current: str | None = None,
+    baseline: str | None = None,
 ) -> dict[str, str] | None:
     """Translate complete short requests only. Bind stage names exactly."""
     if (
@@ -180,6 +185,20 @@ def compile_inspection(
         or any(ord(c) < 32 for c in question)
     ):
         return None
+    if (current is not None and current not in stages) or (
+        baseline is not None
+        and (not current or baseline not in stages or baseline == current)
+    ):
+        return None
+    action = _inspection(question, stages)
+    if action:
+        return action
+    return compile_measurement(
+        question.strip().rstrip("?？。"), stages, current=current, baseline=baseline
+    )
+
+
+def _inspection(question: str, stages: Mapping[str, str]) -> dict[str, str] | None:
     text = re.sub("^" + _PROMPT, "", question.strip().rstrip("?？。"), flags=_FLAGS)
     # Human stage names only expand to explicitly bound canonical keys.
     labels = {
@@ -327,6 +346,8 @@ class StageSession(FactSession):
         client: EdaAiClient,
         stages: Mapping[str, str],
         *,
+        current: str | None = None,
+        baseline: str | None = None,
         supplements: Mapping[str, str] | None = None,
         capacity: int = 32,
     ):
@@ -336,6 +357,14 @@ class StageSession(FactSession):
             or any(not re.fullmatch(_STAGE, k) for k in stages)
         ):
             raise ValueError("expected distinct stage snapshots")
+        if current is not None and current not in stages:
+            raise ValueError("current must be a bound stage")
+        if baseline is not None and (
+            not current or baseline not in stages or baseline == current
+        ):
+            raise ValueError("baseline requires a different bound current stage")
+        self.current = current
+        self.baseline = baseline
         self.stages = dict(stages)
         self.supplements = dict(supplements or {})
         if set(stages) & self.supplements.keys() or set(stages.values()) & set(
@@ -350,13 +379,26 @@ class StageSession(FactSession):
         """Syntax hints only. Never guess the intended binding or execute a suggestion."""
         cn = isinstance(question, str) and bool(re.search(r"[一-鿿]", question[:4096]))
         labels = list(self.stages)
-        first = labels[0]
+        first = self.current or labels[0]
         examples = [
             first
             + (" 复核最差建立路径" if cn else " review the worst stored setup path")
         ]
+        examples.append(
+            first
+            + (
+                " 实例总数和最差建立裕量是多少？"
+                if cn
+                else " instance count and worst setup slack"
+            )
+        )
         if len(labels) > 1:
-            prefix = first + " -> " + labels[1] + " "
+            origin, target = (
+                (self.baseline, self.current)
+                if self.baseline and self.current
+                else labels[:2]
+            )
+            prefix = origin + " -> " + target + " "
             examples.append(prefix + ("阶段体检" if cn else "stage review"))
             examples.append(
                 prefix
@@ -379,7 +421,12 @@ class StageSession(FactSession):
         schema: Mapping[str, Any] | None = None,
         supplement: str | None = None,
     ) -> dict[str, Any]:
-        args = compile_inspection(question, {s: s for s in self.stages})
+        args = compile_inspection(
+            question,
+            {s: s for s in self.stages},
+            current=self.current,
+            baseline=self.baseline,
+        )
         if not args:
             return dict(
                 status="needs_investigation",
@@ -392,6 +439,24 @@ class StageSession(FactSession):
         """Return at most one first read, always labeled for investigation."""
         from .preparation import prepare_evidence
 
+        if self.current:
+            plan = prepare_measurements(
+                question,
+                {s: s for s in self.stages},
+                current=self.current,
+                baseline=self.baseline,
+            )
+            if plan:
+                return dict(status="needs_investigation", evidence=self.call(plan))
+            # Named objects, paths and micrometre regions have narrower evidence.
+            plan = prepare_evidence(
+                question,
+                dict.fromkeys(("timing", "physical"), self.current),
+                stage=self.current,
+            )
+            if plan:
+                return dict(status="needs_investigation", evidence=self.call(plan))
+            return dict(status="needs_investigation", reason="no scoped suggestion")
         plans = [
             plan
             for s in self.stages

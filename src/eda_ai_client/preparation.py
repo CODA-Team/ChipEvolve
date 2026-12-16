@@ -49,6 +49,18 @@ def prepare_evidence(
     def add(domain: str, task: str, **options: str) -> None:
         criteria.append((domain, task, options))
 
+    regions = re.findall(
+        r"(?:\bregion|区域)\s*(\[[^][]+\])\s*(?:[uµμ]m\b|微米)", question, _FLAGS
+    )
+    if regions:
+        if (
+            len(regions) != 1
+            or not re.search(r"overlap|intersect|重叠|交叠|相交", question, _FLAGS)
+            or not re.search(r"macro|standard[- ]cell|宏|标准单元", question, _FLAGS)
+        ):
+            return None
+        add("physical", "region_counts", bbox_um=regions[0])
+
     paths = re.findall(
         rf'(?:\bfrom\s+|从\s*|\bpath\s+|\()"?({_IDENT})"?\s*(?:to|到|->|→)\s*"?({_IDENT})"?(?=$|[\s,，)])',
         question,
@@ -131,4 +143,7 @@ def prepare_evidence(
     domain, task, options = criteria[0]
     if not scopes.get(domain):
         return None
-    return dict(snapshot=scopes[domain], **selectors(task, options))
+    try:
+        return dict(snapshot=scopes[domain], **selectors(task, options))
+    except ValueError:
+        return None

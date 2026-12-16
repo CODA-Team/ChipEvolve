@@ -9,6 +9,8 @@ from collections import OrderedDict
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping
 
+from .measurements import CHANGES, measure_fields
+
 if TYPE_CHECKING:
     from .client import EdaAiClient
 
@@ -31,6 +33,7 @@ METRIC_NAMES = (
 METRICS = {"names", "corner", "scene"}
 TIMING = {"corner", "check", "startpoint", "endpoint", "group", "limit"}
 TASKS = {
+    "measure": ({"measures", "to"}, {"measures"}),
     "stage_review": ({"to", "criteria"}, {"to"}),
     "fanout_review": (set(), set()),
     "critical_review": ({"check", "group", "corner"}, {"check"}),
@@ -111,6 +114,10 @@ def selectors(task: str, options: Mapping[str, Any]) -> dict[str, str]:
                 value = str(value)
             if value not in tuple(map(str, range(1, 11))):
                 raise ValueError("limit must be an integer from 1 to 10")
+        if key == "measures":
+            fields = measure_fields(value)
+            if bool(fields & CHANGES) != ("to" in options):
+                raise ValueError("supply to exactly when measuring instance changes")
         if key == "criteria":
             if not isinstance(value, str):
                 raise ValueError("expected stage review conditions")
@@ -367,6 +374,7 @@ class FactSession:
                 "name",
                 "with_instance",
                 "criteria",
+                "measures",
                 "startpoint",
                 "endpoint",
                 "group",
@@ -401,7 +409,7 @@ class FactSession:
             "type": "function",
             "name": "chip_facts",
             "strict": False,
-            "description": "Read stored EDA facts. metrics needs names. critical ranks sampled paths with delay split (check defaults setup, limit 1 per check). profile adds peak reported slew/load. instance/net need name. pair adds with_instance for distance and shared SIGNAL nets. inventory counts. changes or compare (metrics with names) need to, candidate minus baseline. summary on metrics needs timing and physical aliases. review combines compare, worst paths and master changes with to, timing, physical, to_timing, to_physical. pin_counts needs members. receivers, nearest need name. fanout, largest, nearest use limit. movement needs name and to, turnover needs to. path_map, peak_load (startpoint and endpoint) join physical. path_review takes check and exact endpoints. path_history adds to, optional via. net_history takes name, to and optional via. directed needs endpoint, check and a timing supplement. stage_review needs to for inventory, changes and destination worst paths and fanout. Optional criteria e.g. setup_slack_ns<0,max_fanout>=100 (all must match). critical_review needs check for the worst stored path. fanout_review joins the highest fanout SIGNAL net to its receivers. inventory_history needs to, optional via. region_counts needs bbox_um [left,bottom,right,top] with positive intersection. Respect missing fields and sample limits.",
+            "description": "Read stored EDA facts. metrics needs names. critical ranks sampled paths with delay split (check defaults setup, limit 1 per check). profile adds peak reported slew/load. instance/net need name. pair adds with_instance for distance and shared SIGNAL nets. inventory counts. changes or compare (metrics with names) need to, candidate minus baseline. summary on metrics needs timing and physical aliases. review combines compare, worst paths and master changes with to, timing, physical, to_timing, to_physical. pin_counts needs members. receivers, nearest need name. fanout, largest, nearest use limit. movement needs name and to, turnover needs to. path_map, peak_load (startpoint and endpoint) join physical. path_review takes check and exact endpoints. path_history adds to, optional via. net_history takes name, to and optional via. directed needs endpoint, check and a timing supplement. measure takes comma-separated measures (names or comparisons), with to for changes. stage_review needs to for inventory, changes and destination worst paths and fanout. Optional criteria e.g. setup_slack_ns<0,max_fanout>=100 (all must match). critical_review needs check for the worst stored path. fanout_review joins the highest fanout SIGNAL net to its receivers. inventory_history needs to, optional via. region_counts needs bbox_um [left,bottom,right,top] with positive intersection. Respect missing fields and sample limits.",
             "parameters": {
                 "type": "object",
                 "properties": properties,

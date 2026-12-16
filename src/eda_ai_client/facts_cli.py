@@ -19,6 +19,8 @@ def main(argv: list[str] | None = None) -> int:
     source.add_argument("--bind", action="append", metavar="ALIAS=SNAPSHOT_ID")
     source.add_argument("--stage", action="append", metavar="STAGE=SNAPSHOT_ID")
     source.add_argument("--result", type=Path, help="experiment result.json")
+    parser.add_argument("--current", help="bound stage for unqualified measurements")
+    parser.add_argument("--baseline", help="bound reference for changes at --current")
     parser.add_argument("--candidate", type=Path, help="second result for comparisons")
     parser.add_argument(
         "--save", type=Path, help="write full verified JSON proof to a new file"
@@ -42,6 +44,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         client = EdaAiClient(data_url=args.url)
+        if (args.current is not None or args.baseline is not None) and not args.stage:
+            raise ValueError("--current and --baseline require --stage")
         if args.result:
             candidate = None
             if args.candidate:
@@ -58,7 +62,9 @@ def main(argv: list[str] | None = None) -> int:
             if len(bindings) != len(args.stage or args.bind):
                 raise ValueError("duplicate snapshot alias")
             session = (
-                StageSession(client, bindings)
+                StageSession(
+                    client, bindings, current=args.current, baseline=args.baseline
+                )
                 if args.stage
                 else FactSession(client, bindings)
             )
