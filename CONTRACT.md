@@ -32,6 +32,47 @@ trusted digest and recomputes the worksheet. This does not authenticate
 the service or redownload EF bytes. The optional CLI output views
 `--brief`, `--rows` and `--columns` are mutually exclusive.
 
+## Negative slack breakdown
+
+SDK 0.2.3.dev31 adds `compile_timing(question)` for a two-stage numerical
+review. The short form is `BASE TARGET setup|hold|both` using distinct
+canonical stages. A scoped negative slack breakdown can omit the check
+to review both. A separately named negative sample stage must agree
+with the destination. The parser supports a bounded set of complete
+requests and returns a plan or `None`. It supplies no execution permissions.
+
+`explain_timing(raw, receipt, *, reports, client=None)` verifies the saved
+worksheet before examining any reports. It uses the original sample
+references or a directed batch pointer and retains report bytes as
+`<sha256>.json` in a private directory. The caller owns this directory.
+Only an explicit client may fetch missing bytes. Offline mode needs the
+original record, a separately trusted SHA-256 and all referenced files.
+Missing or inconsistent evidence for a claimed pair fails the operation.
+The CLI uses `--explain DIR` and requires `--kernel URL` for online use.
+It cannot combine the breakdown with `--columns`.
+
+The receipt covers the unchanged review. The SDK recomputes the derived
+fields on every read. `summary.report_sha256` lists the reports read.
+For each check, `summary.breakdown` maps `worst_new` and `largest_loss`
+to local path IDs or null. One ranks newly negative samples by target
+slack, the other ranks all declines among negative targets by signed
+change. Ties use ascending local ID. `paths` retains each leader once.
+Unresolved rows have no breakdown and do not enter the rankings.
+
+Each known pair has a `breakdown`. Native second values are converted
+to ps. All `delta_ps` entries are target minus baseline. Positive entries
+in `slack_contributions_ps` improve slack. Setup uses the change in required
+time minus the change in arrival. Hold reverses both signs. The first
+data point, cell increments, wire increments and arrival residual account
+for arrival. Adjacent pins on the same nonempty instance form a cell
+segment. Other adjacent pairs form wires. A separate slack residual
+retains the discrepancy between reported slack and the timing equation.
+Only matching directed pin pairs with the same class that occur once on
+each side can be the most adverse shared segment. Its `increment_change_ps`
+is the raw signed change. Internal pin sequences may differ. This is
+an accounting of reported samples and does not establish physical causes
+or full-design closure.
+
 ## Paired timing regressions
 
 SDK 0.2.3.dev25 with Data Foundation 0.2.2.dev14 supports the read-only task `timing_regressions` with required `to`, optional `check` (setup, hold or both, default both) and `limit` (1 to 10 per check, default 1). Use distinct original stages of the same design, revision and run. The stage question `place to global_route timing regressions` takes no endpoint names. A ranked request such as `place to global_route hold timing regressions top 3` must specify one check. Ambiguous scope, an extra condition, an execution request or a request for causal attribution remains unresolved.

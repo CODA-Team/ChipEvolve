@@ -267,15 +267,58 @@ def review(record):
     return dict(summary=summary, rows=rows)
 
 
+def _loss_lines(focus):
+    seen = set()
+    for label, name in (
+        ("新转负中目标裕量最低", "worst_new"),
+        ("裕量降幅最大", "largest_loss"),
+    ):
+        pid = focus[name]
+        if pid is None:
+            continue
+        row = focus["paths"][pid]
+        if pid in seen:
+            yield "该条也是降幅最大的一条。"
+            continue
+        seen.add(pid)
+        b = row["breakdown"]
+        d = b["delta_ps"]
+        terms = b["slack_contributions_ps"]
+        source = "补查" if row["source"] == "directed" else "存档"
+        yield (
+            f"{label}的路径 {pid}（{source}基线），"
+            f"{row['startpoint']} → {row['endpoint']}。"
+            f"裕量 {b['before_ps']:.9g} → {b['after_ps']:.9g} ps，变化 {d['slack']:+.9g} ps。"
+            f"各项对裕量的贡献（ps）为要求时间 {terms['required']:+.9g}，首点 {terms['first']:+.9g}，"
+            f"单元 {terms['cell']:+.9g}，连线 {terms['wire']:+.9g}，到达余差 {terms['arrival_residual']:+.9g}，"
+            f"裕量余差 {terms['slack_residual']:+.9g}。"
+        )
+        if not b["same_pin_sequence"]:
+            yield "内部引脚序列已变。"
+        seg = b["most_adverse_segment"]
+        if seg:
+            kind = "单元" if seg["kind"] == "cell" else "连线"
+            yield (
+                f"可唯一配对的共有段中，最不利的{kind}段为 "
+                f"{seg['from_pin']} → {seg['to_pin']}，增量变化 {seg['increment_change_ps']:+.9g} ps。"
+            )
+
+
 def timing_brief(summary: dict) -> str:
     """Deliver counts directly. Keep execution identity and all source references in the file."""
     parts = [f"{summary['before']} → {summary['after']}，仅统计目标阶段负裕量样本。"]
     for kind, totals in summary["checks"].items():
+        if totals["unresolved"]:
+            parts.append("以下分类和排名仅含基线已知的样本，新转负数为下限。")
         parts.append(
             f"{kind} 共 {totals['negative']} 条，新转负 {totals['newly_negative']}，"
             f"原已为负 {totals['already_negative']}，待查 {totals['unresolved']}，"
             f"共 {totals['directed']} 条使用补查基线。"
         )
+        if "breakdown" in summary:
+            parts.extend(_loss_lines(summary["breakdown"][kind]))
+    if "breakdown" in summary and not summary["changed_conditions"]:
+        parts.append("分解只说明数值构成，未验证物理原因。")
     if summary["execution"] in ("pending", "failed", "prepared"):
         parts.append(
             {

@@ -746,6 +746,11 @@ class StageSession(FactSession):
                 ):
                     raise ValueError
             except (KeyError, TypeError, ValueError) as exc:
+                if isinstance(reply, dict) and reply.get("status") == "not_found":
+                    raise EdaAiError(
+                        f"no original {stage} snapshot for run {run_id!r}. "
+                        "Use the registered parent flow run ID and check that the requested stage was imported."
+                    ) from exc
                 raise EdaAiError(
                     f"expected a unique matching flow snapshot for {stage}"
                 ) from exc

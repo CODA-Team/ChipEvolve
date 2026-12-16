@@ -51,6 +51,20 @@ chip-timing --save review.json --replay "$SHA256" --columns newly_negative alrea
 
 离线核验不访问服务。短报可直接用于中文交付。指定列时每个检查一行，先 setup 后 hold，仅查一类时只返回一行。每行依次为指定的计数，始终同时核对未决数和退出码。用 `--rows` 查看逐条记录。这三个输出选项互斥，短报和计数不打印摘要。SDK 可调用 `review_timing(client, run, before, after, save, complete_missing=False)`、`replay_timing(raw, receipt)`，并把返回的 `summary` 交给 `timing_counts` 或 `timing_brief`。详见[补查契约](CONTRACT.md#timing-completion)。
 
+## 每条负裕量变化是怎么构成的
+
+SDK 0.2.3.dev31 可基于上面的工作表读取两个阶段的原生证据。在线命令的 `--resume` 复用原工作表，首次读取时去掉该选项并选一个新文件。仅在明确授权时加 `--complete-missing`。
+
+```bash
+chip-timing --url "$DATA_URL" --kernel "$KERNEL_URL" --run "$RUN" \
+  --from place --to global_route --save review.json --resume --explain reports
+chip-timing --save review.json --replay "$SHA256" --explain reports --brief
+```
+
+第一条命令返回摘要、两种排名、回执和报告摘要列表。使用其最新回执执行第二条命令，保留工作表和私有报告目录。加 `--rows` 查看全部路径。没有基线的行不做分解。完整性检查失败时不会从别的阶段或最新作业猜测答案。
+
+宿主可用 `compile_timing("从布局到全局布线，分解负裕量变化")` 或 `compile_timing("place global_route both")` 得到传给 `review_timing` 的 `before`、`after`、`check`。返回 `None` 时保留原要求继续调查。程序不会从问题文本推断授权。用 `explain_timing(raw, receipt, reports=directory, client=client)` 生成同一份分解，离线时省略客户端。详见[数值与证据约定](CONTRACT.md#negative-slack-breakdown)。
+
 ## 不知道路径名，怎么查时序退化
 
 SDK 0.2.3.dev25 和数据服务 0.2.2.dev14 支持一次读取两个阶段的已存时序样本。
