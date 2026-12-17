@@ -26,8 +26,9 @@ from .questions import compile_question
 from .scan import scan_runs
 from .schemas import TOOL_NAMES, TOOL_SCHEMAS
 from .screen import compile_screen, screen_results, screen_text
-from .sheet import read_sheet
+from .sheet import compile_checklist, read_sheet
 from .stored_path import StoredPath
+from .task_contracts import task_outputs
 from .timing import replay_timing, review_timing
 from .timing_breakdown import explain_timing
 from .timing_question import compile_timing
@@ -44,7 +45,9 @@ __all__ = [
     "StoredPath",
     "compile_path_question",
     "scan_runs",
+    "compile_checklist",
     "read_sheet",
+    "task_outputs",
     "compile_screen",
     "compile_power_budgets",
     "prepare_power_budgets",

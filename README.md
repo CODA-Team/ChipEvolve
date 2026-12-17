@@ -9,6 +9,29 @@ python -m pip install --no-index ./eda_ai_client-*.whl
 python examples/verify_example.py
 ```
 
+## 直接读取带格式和单位的任务文件
+
+SDK 0.2.3.dev32 支持一个完整任务或同设计任务数组。宿主预先审核标准任务及其单位、排序等规则，在有序清单中用 `tasks` 保存。调用方只提供本次问题文件。
+
+有一批已人工核定的标准题时，可离线生成清单。下例默认读取全局布线阶段，指定端点的路径要求重算。请按本次流程选择这些规则。
+
+```python
+from eda_ai_client import compile_checklist
+
+approved = compile_checklist(
+    reviewed_tasks, stages=["place", "global_route"],
+    current="global_route", path_check="setup", exact_paths="fresh",
+)
+```
+
+保存返回的 JSON 为 `approved.json`。同一规则下可替换对象名的重复题会合并，含义冲突会给出题号。
+
+```bash
+chip-sheet --url "$DATA_URL" --run "$RUN" --certified approved.json --questions tasks.json --save evidence.json
+```
+
+`read_sheet(client, run_id, tasks, certified=approved)` 只读。检查 `summary.pending`。整批答案都有可信来源后，调用 `task_outputs(sheet, answers_by_id)` 得到按原顺序排列的答案。单题对象返回一个对象，单元素列表仍返回列表。见[输入与交付契约](CONTRACT.md#typed-tasks)。勿将用户输入直接当作审核清单。
+
 ## 宏引脚和实例功耗先查清单，再按需计算
 
 SDK 0.2.3.dev29 配合数据服务 0.2.2.dev17。给出流程运行号和完整问题，先读阶段清单。

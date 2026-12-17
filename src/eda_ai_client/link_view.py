@@ -117,6 +117,26 @@ def _shape(schema, layout):
     return schema
 
 
+def _projection(row, totals, stages, schema):
+    if stages is None:
+        layout = dict(row)
+    else:
+        layout = dict(totals, stages=_array(_obj(**row)))
+        for stage in stages:
+            layout.setdefault(stage, _obj(**row))
+    layout["evidence_ids"] = _array(_S)
+    return _shape(schema, _obj(**layout))
+
+
+def link_schema(plan, schema):
+    """Retain validated name types when exporting a certified link projection."""
+    row, totals = _layout(plan["task"], int(plan.get("limit", 3)))
+    stages = None
+    if "to" in plan:
+        stages = [plan[k] for k in ("snapshot", "via", "to") if k in plan]
+    return _projection(row, totals, stages, schema)
+
+
 def project_links(
     result: dict,
     limit: int,
@@ -135,16 +155,14 @@ def project_links(
         if multi:
             rows = [_row(r, limit) for r in answer["stages"]]
             values = dict(answer, stages=rows)
-            layout = dict(totals, stages=_array(_obj(**row)))
+            stages = [r["stage"] for r in rows]
             for r in rows:
                 key = r["stage"]
-                if key not in layout and key != "evidence_ids":
+                if key not in totals and key not in ("stages", "evidence_ids"):
                     values[key] = r
-                    layout[key] = _obj(**row)
         else:
             values = _row(answer, limit)
-            layout = dict(row)
-        layout["evidence_ids"] = _array(_S)
+            stages = None
         values["evidence_ids"] = [result["receipt"]]
         if fields is not None:
             names = fields.split(",")
@@ -158,7 +176,7 @@ def project_links(
                 schema = _obj(**summary)
             else:
                 schema = _obj(**{k: row[k] for k in names})
-        selected = _project(values, _shape(schema, _obj(**layout)))
+        selected = _project(values, _projection(row, totals, stages, schema))
     except (KeyError, ValueError, TypeError, AttributeError):
         return dict(
             status="needs_investigation",

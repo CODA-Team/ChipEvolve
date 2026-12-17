@@ -28,12 +28,12 @@ def main(argv=None) -> int:
         "--questions",
         dest="file",
         type=Path,
-        help="JSON array of complete question strings",
+        help="question strings, or one or more complete tasks with an approved checklist",
     )
     parser.add_argument(
         "--certified",
         type=Path,
-        help="approved report array or object with stages, current, path_check and reports",
+        help="approved report array or flow object containing reports or tasks",
     )
     parser.add_argument(
         "--save",
@@ -54,8 +54,8 @@ def main(argv=None) -> int:
         questions = args.questions or None
         if args.file:
             questions = _load(args.file.read_bytes())
-            if args.questions or not isinstance(questions, list):
-                raise ValueError("use a question array or separate strings")
+            if args.questions or not isinstance(questions, (list, dict)):
+                raise ValueError("choose one question file or separate strings")
         certified = None
         if args.certified:
             certified = _load(args.certified.read_bytes())

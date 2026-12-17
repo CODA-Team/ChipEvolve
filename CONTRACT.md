@@ -208,6 +208,45 @@ contracts. Never expose `certified` to an untrusted question planner.
   original scope and supplement bindings. Missing packets stay unresolved.
   Never carry these packets into a different run. Only templates transfer.
 
+### Typed tasks
+
+SDK 0.2.3.dev32 accepts an ordered checklist with `tasks` in place of
+`reports`. This nonempty array contains **host-reviewed** examples, including
+all output rules. Supply a separate request object or a nonempty array of
+objects for one design as `questions` to `read_sheet` or via the JSON file
+for `chip-sheet --questions`. Use the same format for each example and request.
+
+Hosts may call `compile_checklist(reviewed, stages=..., current=None,
+path_check=None, exact_paths="stored", vary_regions=False)` offline.
+This packages a nonempty list of already reviewed examples as an ordered
+checklist. Each example must yield the same unique plan and projection
+alone and against the final list. Redundant examples may be dropped.
+Unsupported examples or conflicts fail with a one-based index. This checks
+binding only. The host still owns review of the supported question wording,
+flow, physical meaning and delivery rules.
+
+* Each has exactly seven keys. `design`, `question` and `tie_rule` are nonempty
+  strings. `units`, `tolerance` and `match_rules` are objects. `answer_schema`
+  is exactly `{"type":"object","properties":{"answer":SCHEMA},"required":["answer"]}`.
+  SCHEMA is a supported report projection. All resolved scopes must agree
+  with the requested design ID. Examples from another design may be used.
+* Require a unique question match before comparing the four delivery rules
+  and projection. Compare their JSON contents exactly, ignoring object key
+  order. If the request allows arbitrary array elements via `"items":{}`,
+  the certified projection may require a specific type. This also preserves
+  the string type from the native link layout for name lists. The item records
+  `typed_array=true`. The host certifies that each template implements its
+  stated rules. The SDK neither converts units nor interprets new tie rules.
+* The sheet records `task_input` as `single` or `batch`, and each item's
+  original `request` and one-based `template` string, or `unmatched` fields.
+  Malformed inputs fail. Unmatched rows remain pending without a facts read.
+  All normal freshness, evidence and explicit analysis requirements apply.
+* `task_outputs(sheet, answers_by_id)` needs exactly one answer per item,
+  including duplicates, with no missing or extra projected fields.
+  It returns `{"answer":value}` for a single object or an ordered array of
+  these objects for an input array. This is a formatting check only.
+  The caller must verify all source packets and calculation results first.
+
 ### Ordered reports and path questions
 
 SDK 0.2.3.dev27 also accepts an approved object in `certified`. Use an

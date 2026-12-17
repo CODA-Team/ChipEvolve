@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from http.client import HTTPException
 from typing import Any
 
+from . import task_contracts
 from .client import EdaAiClient, EdaAiError
 from .facts import verify_facts
 from .inspections import (
@@ -133,6 +134,7 @@ def _plan(item, labels, current, check, scoped):
 
 
 def _proposals(questions, certified):
+    questions, certified, typed = task_contracts.prepare(questions, certified)
     scoped = isinstance(certified, dict)
     reports, labels, current, check = _context(certified)
     if questions is None or certified is None:
@@ -148,7 +150,7 @@ def _proposals(questions, certified):
         for row in _requests(None, reports)
     ]
     plans = []
-    for item in items:
+    for i, item in enumerate(items):
         match = match_report(
             item["question"],
             labels,
@@ -158,7 +160,11 @@ def _proposals(questions, certified):
             scoped=scoped,
             vary_regions=scoped and certified.get("vary_regions", False),
         )
-        if match:
+        if typed is not None:
+            requests, approved = typed
+            if not task_contracts.bind(item, requests[i], approved, match):
+                match = None
+        elif match:
             item["answer_schema"] = match[0]
         plans.append(match[1] if match else None)
     return items, plans
@@ -180,6 +186,56 @@ def _compile(questions, certified):
                 # Those stored projections cannot prove a new exact-path run.
                 plans[index] = None
     return items, plans
+
+
+def compile_checklist(
+    reviewed: list[dict[str, Any]],
+    *,
+    stages: list[str],
+    current: str | None = None,
+    path_check: str | None = None,
+    exact_paths: str = "stored",
+    vary_regions: bool = False,
+) -> dict[str, Any]:
+    """Pack host-reviewed examples offline, without granting approval to user input.
+
+    Every example must produce the same unique plan when bound individually
+    and through the final checklist. Never resolve conflicting rules by order.
+    """
+    if not isinstance(reviewed, list) or not reviewed:
+        raise ValueError("expected a nonempty list of reviewed tasks")
+    config = dict(
+        stages=deepcopy(stages),
+        exact_paths=exact_paths,
+        vary_regions=vary_regions,
+        tasks=[],
+    )
+    if current is not None:
+        config["current"] = current
+    if path_check is not None:
+        config["path_check"] = path_check
+
+    def resolve(task, checklist):
+        (item,), (plan,) = _compile(task, checklist)
+        return plan, item.get("answer_schema")
+
+    expected = []
+    for index, task in enumerate(reviewed, 1):
+        if not isinstance(task, dict):
+            raise ValueError(f"expected a reviewed task object at {index}")
+        try:
+            single = resolve(task, dict(config, tasks=[task]))
+        except ValueError as exc:
+            raise ValueError(f"reviewed task {index}: {exc}") from exc
+        if not single[0]:
+            raise ValueError(f"unsupported reviewed task {index}")
+        expected.append(single)
+        if not config["tasks"] or resolve(task, config) != single:
+            config["tasks"].append(deepcopy(task))
+    for index, task in enumerate(reviewed, 1):
+        if resolve(task, config) != expected[index - 1]:
+            raise ValueError(f"ambiguous or conflicting checklist at task {index}")
+    return config
 
 
 def _stages(plan):
@@ -550,7 +606,7 @@ def _pending_trace(row, plan):
 def read_sheet(
     client: EdaAiClient,
     run_id: str,
-    questions: list[str] | None = None,
+    questions: list[str] | list[dict[str, Any]] | dict[str, Any] | None = None,
     *,
     certified: list[dict[str, Any]] | dict[str, Any] | None = None,
     saved: bytes | None = None,
@@ -588,6 +644,12 @@ def read_sheet(
         _followups(items, plans, prior if offline else None)
     labels = dict.fromkeys(s for plan in plans if plan for s in _stages(plan))
     scopes = _bind(client, run_id, labels, prior.get("scopes", {}), offline)
+    typed = {}
+    if "request" in items[0]:
+        design = items[0]["request"]["design"]
+        if any(scope["design_id"] != design for scope in scopes.values()):
+            raise ValueError("registered run and requested design differ")
+        typed["task_input"] = "single" if isinstance(questions, dict) else "batch"
     extra, problems = _supplements(
         client, scopes, plans, prior.get("supplements", []), offline
     )
@@ -607,6 +669,8 @@ def read_sheet(
             )
         elif row.get("task") == "path_trace":
             row = _pending_trace(row, plan)
+        if "unmatched" in item:
+            row["reason"] = "no matching approved " + ", ".join(item["unmatched"])
         results[item["id"]] = row
         if row["status"] != "available":
             pending.append(
@@ -639,6 +703,7 @@ def read_sheet(
         )
     return dict(
         **origin,
+        **typed,
         format=_FORMAT,
         run_id=run_id,
         scopes=scopes,

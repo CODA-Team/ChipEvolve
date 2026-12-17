@@ -659,7 +659,7 @@ def match_report(
     if not isinstance(text, str) or not 0 < len(text) <= 4096:
         return None
     match = None
-    for example, schema, plan in templates:
+    for index, (example, schema, plan) in enumerate(templates):
         if not plan:
             continue
         if "task" not in plan:
@@ -679,7 +679,7 @@ def match_report(
                 continue
             if match is not None:
                 return None
-            match = schema, proposed
+            match = schema, proposed, index
             continue
         signature = _signature(example, plan, scoped, vary_regions)
         if not signature or not text.startswith(signature[0][0]):
@@ -694,5 +694,5 @@ def match_report(
             continue
         if match is not None:
             return None
-        match = schema, proposed
+        match = schema, proposed, index
     return match
