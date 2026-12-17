@@ -291,7 +291,7 @@ objects for one design as `questions` to `read_sheet` or via the JSON file
 for `chip-sheet --questions`. Use the same format for each example and request.
 
 Hosts may call `compile_checklist(reviewed, stages=..., current=None,
-path_check=None, exact_paths="stored", vary_regions=False)` offline.
+path_check=None, exact_paths="stored", vary_regions=False, text_design=None)` offline.
 This packages a nonempty list of already reviewed examples as an ordered
 checklist. Each example must yield the same unique plan and projection
 alone and against the final list. Redundant examples may be dropped.
@@ -320,6 +320,24 @@ flow, physical meaning and delivery rules.
   It returns `{"answer":value}` for a single object or an ordered array of
   these objects for an input array. This is a formatting check only.
   The caller must verify all source packets and calculation results first.
+
+#### Host-bound question text
+
+From 0.2.3.dev37, setting `text_design` on a typed checklist to a nonblank
+registered design ID enables a second input form. Supply a nonempty array
+of nonblank question strings. A unique match inherits the approved schema,
+units, tolerance, tie rule and match rules. The item records
+`inherited_rules=true` and a derived `request` using the actual question
+and bound design. Unmatched items retain only the question and design in
+`request` and stay pending. Output order and duplicate handling follow the
+batch contract. The host must ensure that the reviewed rules apply when
+the caller supplies text alone.
+
+Omit the key to require full tasks. Even when enabled, a typed request
+must contain all seven fields and meet the normal rule checks. Its design
+must match the bound ID. Never mix objects and strings. Resolved scopes
+must belong to that design. Text matching gives no authority to start a
+calculation.
 
 ### Ordered reports and path questions
 

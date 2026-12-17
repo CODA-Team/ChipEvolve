@@ -57,15 +57,27 @@ def prepare(questions, certified):
     requests = [questions] if isinstance(questions, dict) else questions
     if not all(isinstance(rows, list) and rows for rows in (requests, templates)):
         raise ValueError("supply typed questions and a nonempty approved task list")
-    for request in requests:
-        _schema(request)
+    text_design = certified.get("text_design")
+    if "text_design" in certified and (
+        not isinstance(text_design, str) or not text_design.strip()
+    ):
+        raise ValueError("expected a host-bound text design")
+    if text_design and all(isinstance(q, str) for q in requests):
+        # A bare question has no rules of its own. Do not complete a caller's
+        # partial object or allow a mixed batch to bypass rule comparison.
+        requests = [dict(question=q, design=text_design) for q in requests]
+    else:
+        for request in requests:
+            _schema(request)
+            if text_design and request["design"] != text_design:
+                raise ValueError("task and host-bound text design differ")
     if len({r["design"] for r in requests}) != 1:
         raise ValueError("use a single design per run")
     reports = []
     for i, task in enumerate(templates, 1):
         schema = _schema(task)
         reports.append(dict(id=str(i), question=task["question"], answer_schema=schema))
-    config = {k: v for k, v in certified.items() if k != "tasks"}
+    config = {k: v for k, v in certified.items() if k not in ("tasks", "text_design")}
     return (
         [r["question"] for r in requests],
         dict(config, reports=reports),
@@ -106,6 +118,12 @@ def bind(item, request, templates, match):
             item["unmatched"] = ["answer_schema"]
             return False
     template = templates[index]
+    if "answer_schema" not in request:
+        # Only prepare() can construct this form. Leave unmatched items
+        # untouched and record the exact contract used for a matched item.
+        request = dict(template, **request)
+        item["request"] = deepcopy(request)
+        item["inherited_rules"] = True
     different = [k for k in _RULES if _canonical(request[k]) != _canonical(template[k])]
     requested = _schema(request)
     if not _compatible(schema, requested):

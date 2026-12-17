@@ -192,3 +192,74 @@ def test_empty_items_in_a_link_contract_keep_the_verified_name_type():
     assert task_outputs(sheet, {"1": names}) == dict(answer=names)
     with pytest.raises(ValueError):
         task_outputs(sheet, {"1": dict(first_three_shared_nets=[True])})
+
+
+def test_text_questions_inherit_only_after_unique_matching():
+    from eda_ai_client import compile_checklist
+
+    source = task("source")
+    config = compile_checklist([source], stages=["place"], text_design="chip")
+    query = NEAR.replace("A[2]", "top/B[0]")
+    c = Client()
+    batch = read_sheet(c, "r", [query, query], certified=config)
+    assert batch["task_input"] == "batch"
+    assert len(c.reads) == 1 and c.reads[0][1]["name"] == "top/B[0]"
+    assert all(
+        item["inherited_rules"] and item["request"] == dict(task(), question=query)
+        for item in batch["items"]
+    )
+    replay = read_sheet(
+        None, "r", [query, query], certified=config, offline=True, **saved(batch)
+    )
+    assert replay["items"] == batch["items"] and replay["results"] == batch["results"]
+    assert task_outputs(replay, {"1": ANSWER, "2": ANSWER}) == [dict(answer=ANSWER)] * 2
+    config["tasks"][0]["units"].clear()
+    assert batch["items"][0]["request"]["units"] == {"geometry": "um"}
+
+
+def test_no_inferred_approval_for_incomplete_or_different_requests():
+    config = dict(CONFIG, text_design="chip")
+    c = Client()
+    for value in (
+        [NEAR, task()],
+        [dict(design="chip", question=NEAR)],
+        [" "],
+        [task("other")],
+    ):
+        with pytest.raises(ValueError):
+            read_sheet(c, "r", value, certified=config)
+    for value, approved in (
+        ([NEAR + " Also explain why."], config),
+        ([NEAR], dict(config, tasks=[task(), dict(task(), units={})])),
+        ([dict(task(), units={})], config),
+    ):
+        x = read_sheet(c, "r", value, certified=approved)
+        assert x["results"]["1"]["status"] == "needs_investigation"
+        assert "inherited_rules" not in x["items"][0]
+        with pytest.raises(ValueError):
+            task_outputs(x, {"1": ANSWER})
+    assert not c.lookups and not c.reads
+
+
+def test_text_question_requires_matching_registered_design_even_if_first_is_unknown():
+    c = Client()
+    with pytest.raises(ValueError, match="design differ"):
+        read_sheet(c, "r", ["other", NEAR], certified=dict(CONFIG, text_design="wrong"))
+    assert c.lookups == ["place"] and not c.reads
+    config = dict(CONFIG, text_design="chip")
+    sheet = read_sheet(c, "r", ["other", NEAR], certified=config)
+    assert sheet["summary"]["completed"] == 1
+    assert sheet["items"][0]["request"] == dict(design="chip", question="other")
+    assert sheet["items"][1]["request"] == task()
+    with pytest.raises(ValueError):
+        task_outputs(sheet, {"1": ANSWER, "2": ANSWER})
+
+
+@pytest.mark.parametrize("invalid", [False, "", " ", 42, {}])
+def test_invalid_text_design(invalid):
+    from eda_ai_client import compile_checklist
+
+    with pytest.raises(ValueError):
+        compile_checklist([task()], stages=["place"], text_design=invalid)
+    with pytest.raises(ValueError):
+        read_sheet(Client(), "r", [NEAR], certified=dict(CONFIG, text_design=invalid))

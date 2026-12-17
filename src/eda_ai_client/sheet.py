@@ -196,11 +196,14 @@ def compile_checklist(
     path_check: str | None = None,
     exact_paths: str = "stored",
     vary_regions: bool = False,
+    text_design: str | None = None,
 ) -> dict[str, Any]:
     """Pack host-reviewed examples offline, without granting approval to user input.
 
     Every example must produce the same unique plan when bound individually
     and through the final checklist. Never resolve conflicting rules by order.
+    With text_design, bare questions may inherit a uniquely matched example's
+    delivery rules for that registered design only.
     """
     if not isinstance(reviewed, list) or not reviewed:
         raise ValueError("expected a nonempty list of reviewed tasks")
@@ -235,6 +238,10 @@ def compile_checklist(
     for index, task in enumerate(reviewed, 1):
         if resolve(task, config) != expected[index - 1]:
             raise ValueError(f"ambiguous or conflicting checklist at task {index}")
+    if text_design is not None:
+        if not isinstance(text_design, str) or not text_design.strip():
+            raise ValueError("expected a host-bound text design")
+        config["text_design"] = text_design
     return config
 
 
