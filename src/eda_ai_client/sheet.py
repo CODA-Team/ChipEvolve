@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from http.client import HTTPException
 from typing import Any
 
-from . import stage_view, task_contracts
+from . import measurements, sheet_measurements, stage_view, task_contracts
 from .client import EdaAiClient, EdaAiError
 from .facts import verify_facts
 from .inspections import (
@@ -143,36 +143,75 @@ def _plan(item, labels, current, check, scoped):
 def _section_requests(questions, certified):
     """Bind only explicit, complete stored reports. No approval for new analyses."""
     design = certified.get("text_design")
-    allowed = certified["stage_sections"]
+    labels = _stage_labels(certified.get("stages"))
+    keys = {"stages", "text_design", "stage_sections"}
+    current, baseline = certified.get("current"), certified.get("baseline")
+    if "stage_measures" in certified:
+        keys.update(("stage_measures", "current", "baseline"))
     if (
-        set(certified) != {"stages", "text_design", "stage_sections"}
+        set(certified) - keys
         or not isinstance(design, str)
         or not design.strip()
-        or not isinstance(allowed, list)
-        or not allowed
-        or not all(isinstance(x, str) and x in stage_view.SECTIONS for x in allowed)
-        or len(allowed) != len(set(allowed))
-    ):
-        raise ValueError(
-            "expected a design, stages and distinct allowed stage sections"
+        or (
+            "current" in certified
+            and (not isinstance(current, str) or current not in labels)
         )
-    labels = _stage_labels(certified["stages"])
+        or (
+            "baseline" in certified
+            and (
+                not current
+                or not isinstance(baseline, str)
+                or baseline not in labels
+                or baseline == current
+            )
+        )
+    ):
+        raise ValueError("expected design, stages and distinct bound measurement roles")
+    for key, names in (
+        ("stage_sections", stage_view.SECTIONS),
+        ("stage_measures", measurements.FIELDS),
+    ):
+        if key not in certified:
+            continue
+        values = certified[key]
+        if (
+            not isinstance(values, list)
+            or not values
+            or not all(isinstance(x, str) and x in names for x in values)
+            or len(values) != len(set(values))
+        ):
+            raise ValueError("expected distinct allowed " + key)
+    allowed = certified.get("stage_sections", ())
+    measures = certified.get("stage_measures", ())
     items = _requests(questions, None)
     plans = []
     for item in items:
         q = item["question"]
         item["request"] = dict(design=design, question=q)
-        plan = (
-            stage_view.scoped(q, labels, None)
-            if len(q) <= 1024 and q.isprintable()
-            else None
-        )
+        valid = len(q) <= 1024 and q.isprintable()
+        plan = stage_view.scoped(q, labels, None) if valid and allowed else None
+        if valid and measures and not plan:
+            plan = sheet_measurements.compile_plan(q, labels, current, baseline)
+            if plan:
+                if not measurements.measure_fields(plan["measures"]).issubset(measures):
+                    item["unmatched"] = ["measurement fields"]
+                    plans.append(None)
+                    continue
+                item.update(
+                    template="measure",
+                    measures=plan["measures"],
+                    answer_schema=sheet_measurements.schema(plan),
+                )
+                plans.append(plan)
+                continue
         if (
             not plan
             or plan["task"] != "stage_facts"
             or not set(plan["sections"].split(",")).issubset(allowed)
         ):
-            item["unmatched"] = ["stage report"]
+            item["unmatched"] = [
+                "stage report or measurement" if measures else "stage report"
+            ]
             plans.append(None)
             continue
         item.update(
@@ -186,7 +225,10 @@ def _section_requests(questions, certified):
 
 
 def _proposals(questions, certified):
-    if isinstance(certified, dict) and "stage_sections" in certified:
+    if isinstance(certified, dict) and {
+        "stage_sections",
+        "stage_measures",
+    }.intersection(certified):
         return _section_requests(questions, certified)
     questions, certified, typed = task_contracts.prepare(questions, certified)
     scoped = isinstance(certified, dict)
@@ -786,6 +828,17 @@ def read_sheet(
     )
     grouped = _paths(session, scopes, items, plans)
     grouped.update(_section_answers(session, scopes, items, plans))
+    if isinstance(certified, dict) and "stage_measures" in certified:
+        grouped.update(
+            sheet_measurements.answers(
+                session,
+                scopes,
+                items,
+                plans,
+                certified["stage_measures"],
+                _MALFORMED + (ArithmeticError,),
+            )
+        )
     results = {}
     pending = []
     for item, plan in zip(items, plans):

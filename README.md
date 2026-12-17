@@ -9,6 +9,30 @@ python -m pip install --no-index ./eda_ai_client-*.whl
 python examples/verify_example.py
 ```
 
+## 一次取数，多次判断
+
+从 0.2.3.dev39 起，宿主为一个登记的设计指定可读取的量。调用方直接提交原话，不需要写每题的输出格式。以下配置允许省略当前阶段，变化量默认从布局到全局布线。
+
+```python
+from eda_ai_client import read_sheet
+
+approved = dict(
+    text_design="ibex", stages=["place", "global_route"],
+    current="global_route", baseline="place",
+    stage_measures=["max_fanout", "setup_slack_ns", "added_count", "removed_count"],
+)
+questions = [
+    "最高扇出至少50且建立裕量低于0纳秒吗？",
+    "setup slack < -3.74 ps",
+    "新增实例数和删除实例数分别是多少？",
+]
+sheet = read_sheet(client, run_id, questions, certified=approved)
+```
+
+读数看 `answer.values`。判断看 `answer.all_match` 和按原条件排列的 `answer.checks`。假值表示有证据证明至少一项不成立。没有证据的题会出现在 `summary.pending`。样本结论不能代替时序签核。可在同一清单中添加下节的 `stage_sections`，完整报表仍须显式指定阶段。
+
+换阈值追问时，将已保存的原始工作表字节及独立保管的 SHA-256 交给 `read_sheet(None, run_id, ["最高扇出超过50吗？"], certified=approved, saved=raw, receipt=sha256, offline=True)`。SDK 会重新核对来源和数值，在本地判断新条件。见[测量清单契约](CONTRACT.md#stored-measurement-checklists)。
+
 ## 直接查询已存的阶段报表
 
 从 0.2.3.dev38 起，使用标准字段的流程可以按报表范围配置，不用逐题编写样例和答案格式。宿主按实际运行登记的设计和阶段创建以下清单。允许的报表种类按需缩减。

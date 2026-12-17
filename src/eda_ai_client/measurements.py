@@ -37,6 +37,7 @@ _STAGE_PHYSICAL = {
 }
 _DELTAS = {"delta_" + k for k in _STAGE_TIMING | _STAGE_PHYSICAL}
 TRANSITIONS = CHANGES | _DELTAS
+FIELDS = TIMING | PHYSICAL | _STAGE_TIMING | _STAGE_PHYSICAL | _DELTAS
 
 
 def origin_domains(measures: str) -> set[str]:
@@ -49,20 +50,22 @@ def origin_domains(measures: str) -> set[str]:
 
 
 def measure_fields(measures: str) -> set[str]:
+    return {field for field, _, _ in measure_terms(measures)}
+
+
+def measure_terms(measures: str) -> list[tuple[str, str | None, str | None]]:
     if not isinstance(measures, str):
         raise ValueError("expected comma-separated field names or comparisons")
     terms = measures.split(",")
     if not 1 <= len(terms) <= 8 or len(set(terms)) != len(terms):
         raise ValueError("expected 1..8 distinct observations")
-    fields = set()
+    parsed = []
     tests = set()
     for term in terms:
         match = re.fullmatch(
             r"([a-z_]+)(?:(<=|>=|<|>|=)(-?[0-9]{1,12}(?:\.[0-9]{1,12})?))?", term
         )
-        if not match or match[1] not in (
-            TIMING | PHYSICAL | _STAGE_TIMING | _STAGE_PHYSICAL | _DELTAS
-        ):
+        if not match or match[1] not in FIELDS:
             raise ValueError("invalid measurement field or comparison")
         if (
             match[2]
@@ -72,11 +75,11 @@ def measure_fields(measures: str) -> set[str]:
             ).isdigit()
         ):
             raise ValueError("expected an integer count (signed for changes)")
-        fields.add(match[1])
+        parsed.append(match.groups())
         tests.add(bool(match[2]))
     if len(tests) != 1:
         raise ValueError("cannot mix measurements and comparisons")
-    return fields
+    return parsed
 
 
 def measurement_domains(measures: str) -> set[str]:

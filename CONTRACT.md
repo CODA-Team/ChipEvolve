@@ -282,10 +282,50 @@ the per-path minimum. `meets` is true exactly when one or more reach the
 requested coverage. A result with `needs_baseline` omits `meets` and
 the leading segment. Do not interpret missing values as false.
 
+### Stored measurement checklists
+
+In SDK 0.2.3.dev39 a host may authorize stored measurements with
+`text_design`, `stages` and `stage_measures`. The last is a nonempty list
+of distinct field names from [scoped measurements](#scoped-measurements)
+including the stage scalars and their supported `delta_` variants.
+Optional `current` and `baseline` identify host-bound stages. A baseline
+requires a distinct current stage. Without those bindings, name the stage
+or the directed pair explicitly. An explicit pair fixes the direction.
+Non-change terms in that question apply to the destination. The host may
+also allow `stage_sections` in the same checklist. Section questions still
+require an explicit stage. No additional keys or mixed task objects are
+accepted. Existing checklists grant no additional access.
+
+Pass a nonempty array of single-line questions. A complete supported Chinese
+or English question or a canonical field expression such as
+`place -> global_route delta_net_count<=0` must bind to 1–8 distinct
+terms. Compare all terms or request all values. Numeric timing thresholds
+in prose must specify units. The checklist also accepts explicit decimal
+ps thresholds exactly representable at the ns selector precision. This
+does not change output units or authorize a request for ps output.
+An unsupported qualifier, unit, disjunction or unapproved measurement
+leaves the whole question pending.
+
+Matched items use `template="measure"`, canonical `measures` and a fixed
+`answer_schema`. Each answer follows the measurement service shape with
+the stage, relevant domains and operands, and either `values` or ordered
+`checks` with `all_match`. A false result is complete. The proof covers
+the stored values. The SDK evaluates the canonical predicates in decimal
+arithmetic. It packs whole questions by directed stage identity into
+reads of at most eight distinct fields. A partial proof permits narrower
+reads of complete questions. Failed verification stops the group.
+
+For offline follow-ups supply saved bytes and a separately trusted digest.
+A verified observation may support changed thresholds or a subset of
+its fields only under the same directed snapshots. The complete source
+field set must still be authorized. Previously computed verdicts are never
+inputs. Missing evidence leaves the question pending. Keep the original
+archive for future follow-ups.
+
 ### Stored section checklists
 
-SDK 0.2.3.dev38 adds a read-only form of `certified`. The host supplies
-exactly three keys. `text_design` is a nonblank registered design ID.
+SDK 0.2.3.dev38 adds a read-only form of `certified`. For section-only
+access the host supplies exactly three keys. `text_design` is a nonblank registered design ID.
 `stages` is a nonempty list of distinct stage identifiers.
 `stage_sections` is a nonempty list of distinct strings from the first
 column below. Each section has a fixed output shape.
