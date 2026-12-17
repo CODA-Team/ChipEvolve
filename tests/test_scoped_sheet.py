@@ -216,6 +216,7 @@ def test_invalid_host_context_before_io(bad):
         read_sheet(object(), "run", certified=dict(APPROVED, **bad))
 
 
+@pytest.mark.parametrize("quoted", [True, False])
 @pytest.mark.parametrize(
     ("question", "field", "task"),
     [
@@ -234,9 +235,13 @@ def test_invalid_host_context_before_io(bad):
     ],
 )
 def test_connection_transfer_rebinds_each_name_only_in_scoped_form(
-    question, field, task
+    question, field, task, quoted
 ):
-    request = question.replace("Mem", r"top/mem\[1\]").replace('"B"', '"ctrl/C"')
+    other = r"ctrl\\ALU/C\[2\]\$ff"
+    request = question.replace("Mem", r"top/mem\[1\]").replace('"B"', f'"{other}"')
+    if not quoted:
+        question = question.replace('"', "")
+        request = request.replace('"', "")
     item = dict(
         id="link",
         question=question,
@@ -268,7 +273,7 @@ def test_connection_transfer_rebinds_each_name_only_in_scoped_form(
     sid, query = c.reads[0]
     assert sid == "a" and query["task"] == task and query["name"] == r"top/mem\[1\]"
     if task == "shared_links":
-        assert query["with_instance"] == "ctrl/C"
+        assert query["with_instance"] == other
     assert (
         read_sheet(object(), "r", [request], certified=[item])["summary"]["completed"]
         == 0
@@ -432,3 +437,104 @@ def test_same_path_shorthand_needs_one_unambiguous_anchor():
         None, "run", follow, certified=APPROVED, offline=True, **saved(one)
     )
     assert blocked["summary"]["completed"] == 0
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        r"top/A\q",
+        "top/A\\",
+        r"top/A\\\q",
+        r"top/A\,",
+        r"top/A\ B",
+        r'"top/A\[2\]"',
+        r"top/A\[2\] and Z",
+        r"top/A\[2\]; submit",
+        r"top/A\[2\] at place",
+        r"top/A\[2\] except Z",
+    ],
+)
+def test_native_link_names_never_absorb_qualifiers_or_change_quotes(name):
+    question = "For A and B, report shared signal net count."
+    report = dict(
+        id="pair",
+        question=question,
+        answer_schema=dict(
+            type="object", properties=dict(shared_net_count=dict(type="integer"))
+        ),
+    )
+    config = dict(stages=["place"], current="place", reports=[report])
+    tasks = [question.replace(key, name) for key in ("A", "B")]
+    result = read_sheet(object(), "r", tasks, certified=config)
+    assert not result["scopes"] and result["summary"]["completed"] == 0
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("confirmed,reads", [(3, 1), (None, 2), (2, 2), (3.0, 2)])
+def test_share_only_attested_default_link_limits(reverse, confirmed, reads):
+    class Links(Client):
+        def facts(self, sid, **query):
+            packet = super().facts(sid, **query)
+            data = packet["data"]
+            proof = data["proof"]["base"]
+            if confirmed is not None:
+                proof["limit"] = confirmed
+            data["proof"] = {"links.place": proof}
+            data["answer"] = dict(
+                stage="place",
+                name=query["name"],
+                load_count=7,
+                first_macros=["A", "B", "C"][: int(query.get("limit", 3))],
+                last_macros=[],
+            )
+            seal(packet)
+            return packet
+
+    reports = [
+        dict(
+            id="count",
+            question="For net N, report load count.",
+            answer_schema=dict(
+                type="object", properties=dict(load_count=dict(type="integer"))
+            ),
+        ),
+        dict(
+            id="names",
+            question="For net N, report first three receiving macro names and load count.",
+            answer_schema=dict(
+                type="object",
+                properties=dict(
+                    load_count=dict(type="integer"),
+                    first_macros=dict(type="array", items=dict(type="string")),
+                ),
+            ),
+        ),
+    ]
+    config = dict(stages=["place"], current="place", reports=reports)
+    c = Links()
+    queries = [r["question"] for r in reports]
+    if reverse:
+        queries.reverse()
+    sheet = read_sheet(c, "r", queries, certified=config)
+    assert sheet["summary"]["completed"] == 2
+    assert len(c.reads) == len(sheet["proofs"]) == reads
+    assert sheet["results"]["1" if reverse else "2"]["answer"]["first_macros"] == [
+        "A",
+        "B",
+        "C",
+    ]
+    replay = read_sheet(
+        None, "r", queries[::-1], certified=config, offline=True, **saved(sheet)
+    )
+    assert replay["summary"]["completed"] == 2 and replay["summary"]["fact_reads"] == 0
+    assert replay["results"]["2"] == sheet["results"]["1"]
+    assert replay["results"]["1"] == sheet["results"]["2"]
+    # A different requested count or another net still needs its own evidence.
+    more = deepcopy(reports[1])
+    more.update(id="two", question=more["question"].replace("three", "two"))
+    other = [more["question"], reports[0]["question"].replace(" N,", " n,")]
+    result = read_sheet(
+        c, "r", other, certified=dict(config, reports=[*reports, more]), **saved(sheet)
+    )
+    assert result["summary"]["fact_reads"] == 2
+    assert c.reads[-2][1]["limit"] == "2" and c.reads[-1][1]["name"] == "n"

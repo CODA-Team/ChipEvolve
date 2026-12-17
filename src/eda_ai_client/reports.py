@@ -131,19 +131,25 @@ def _single(
     return dict(snapshot=stage, **selectors(opts.pop("task"), opts))
 
 
+# A comma or "and" delimits an unquoted connectivity role unambiguously.
+# Keep native ODB escapes byte-for-byte, including on the second owner.
+_LINK_NAME = r"[A-Za-z0-9_$](?:[A-Za-z0-9_.$/\[\]:-]|\\[\[\]$\\])*"
+_LINK_IDENT = rf'(?:{_LINK_NAME}|"[^"\n]+")'
+
+
 def _link_match(text):
-    ident = rf'(?:{_IDENT}|"[^"\n]+")'
     cell = re.match(
-        rf"^for (instance|macro|(?:shared )?net) ({ident})(?=,| at )", text, _FLAGS
+        rf"^for (instance|macro|(?:shared )?net) ({_LINK_IDENT})(?=,| at )",
+        text,
+        _FLAGS,
     )
-    pair = re.match(rf"^for ({ident}) and ({ident}),", text, _FLAGS)
+    pair = re.match(rf"^for ({_LINK_IDENT}) and ({_LINK_IDENT}),", text, _FLAGS)
     return cell, pair
 
 
 def _connection(text, stages, fields, current):
     """Bind explicit slots for host-certified connectivity contracts only."""
     cell, pair = _link_match(text)
-    ident = rf'(?:{_IDENT}|"[^"\n]+")'
     if not (cell or pair):
         return None
     if pair:
@@ -178,7 +184,7 @@ def _connection(text, stages, fields, current):
         has(
             r"\b(?:or|where|except|not including|either|region|most|fewest|largest|sort by|run|update|second|bottom|constraint|fix|omit|total length|less than|more than|greater than|at least|at most)\b|[<>]"
         )
-        or has(rf"\b(?:for|and) (?:instance|macro|net) ({ident})(?=,| at )")
+        or has(rf"\b(?:for|and) (?:instance|macro|net) ({_LINK_IDENT})(?=,| at )")
         or has(
             r"\b(?:across|between (?!macros\b|instances\b)|from|during|before|after|previous|current|latest|stage|snapshot)\b"
         )
@@ -575,9 +581,10 @@ def _bound_names(text, plan):
         # Keep quote boundaries literal. Embedded spaces that could swallow
         # additional instructions are not accepted as replacement slots.
         name = value.strip('"')
-        if name != fixed.pop(key, None) or not re.fullmatch(
-            _QUOTED_IDENT if value.startswith('"') else _IDENT, name, _FLAGS
-        ):
+        pattern = _QUOTED_IDENT if value.startswith('"') else _IDENT
+        if plan["task"].endswith("_links"):
+            pattern = _LINK_NAME
+        if name != fixed.pop(key, None) or not re.fullmatch(pattern, name, _FLAGS):
             return None
         quoted = int(value.startswith('"'))
         words.append(text[start : hit.start(group) + quoted])

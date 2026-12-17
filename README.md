@@ -32,6 +32,8 @@ chip-sheet --url "$DATA_URL" --run "$RUN" --certified approved.json --questions 
 
 `read_sheet(client, run_id, tasks, certified=approved)` 只读。检查 `summary.pending`。整批答案都有可信来源后，调用 `task_outputs(sheet, answers_by_id)` 得到按原顺序排列的答案。单题对象返回一个对象，单元素列表仍返回列表。见[输入与交付契约](CONTRACT.md#typed-tasks)。勿将用户输入直接当作审核清单。
 
+从 SDK 0.2.3.dev34 起，连接报表中的对象名可以保留 OpenDB 的原生写法。例如，原始问题中的 `top\\ALU/Y\[2\]` 无需人工改写。用 JSON 序列化器保存问题，保留模板原来的引号。仍须由服务唯一定位对象。同一批的连接问题如果只差默认数量与明确取三项，且每个阶段的证据都确认上限为三，可以共用一次读取。
+
 ## 宏引脚和实例功耗先查清单，再按需计算
 
 SDK 0.2.3.dev29 配合数据服务 0.2.2.dev17。给出流程运行号和完整问题，先读阶段清单。

@@ -306,6 +306,19 @@ brackets and dollar signs. Recompile the entire new request. Ambiguous
 matches, incompatible scope, and changed qualifiers remain pending.
 The service must resolve new names again.
 
+As of SDK 0.2.3.dev34, delimited connectivity fields in reports also
+accept native bus and dollar escapes without quotes and doubled
+backslashes in generated names. This includes both owners of a shared
+net query. The SDK sends the exact spelling. It never removes a slash
+to guess another key. Other tasks retain their existing name grammars.
+
+In one sheet, connectivity requests differing only by an omitted
+limit versus an explicit limit of three can reuse an available packet
+if every stage cites the integer limit 3. Exact selectors have priority.
+The saved selectors and receipt remain intact. Every answer is projected
+against its own schema. Other limits, names, ordered stages, tasks or
+incomplete evidence cannot trigger this substitution.
+
 Ordinary `StageSession.ask`, `ask_many` and work lists accept a complete
 path field question such as `place to global_route setup path A/Q -> B/D,
 slack and net count per stage`. No caller-supplied schema is required.

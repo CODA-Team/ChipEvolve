@@ -458,11 +458,33 @@ class _Reads(StageSession):
                     base = _key(data["snapshot_id"], query)
                     self.saved_paths.setdefault(base, []).append(packet)
 
-    def call(self, arguments):
-        _, sid, query = self._bind_call(arguments)
+    def _cached(self, sid, query):
         key = _key(sid, query)
         if key in self.cached:
-            packet = self.cached[key]
+            return self.cached[key]
+        if not query["task"].endswith("_links") or query.get("limit", "3") != "3":
+            return None
+        # Connectivity alone has this default. Reuse the unmodified packet only
+        # if every contributing stage actually attests to that exact limit.
+        other = dict(query)
+        if "limit" in other:
+            del other["limit"]
+        else:
+            other["limit"] = "3"
+        packet = self.cached.get(_key(sid, other))
+        if packet is None or packet["status"] != "available":
+            return None
+        for label, proof in packet["data"]["proof"].items():
+            if label.startswith("links.") and (
+                type(proof.get("limit")) is not int or proof["limit"] != 3
+            ):
+                return None
+        return packet
+
+    def call(self, arguments):
+        _, sid, query = self._bind_call(arguments)
+        packet = self._cached(sid, query)
+        if packet is not None:
             result = self.replay(deepcopy(packet), receipt=packet["data"]["receipt"])
         elif self.offline:
             return dict(status="needs_evidence", reason="no exact saved read")
@@ -470,7 +492,7 @@ class _Reads(StageSession):
             self.reads += 1
             result = super().call(arguments)
             packet = self.proof(result["receipt"])
-            self.cached[key] = packet
+            self.cached[_key(sid, query)] = packet
         self.packets[result["receipt"]] = packet
         return result
 
