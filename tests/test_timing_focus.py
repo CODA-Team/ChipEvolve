@@ -1,0 +1,238 @@
+"""A ranking cannot let known pairs stand in for a larger target cohort."""
+
+from copy import deepcopy
+
+import pytest
+
+from eda_ai_client import compile_timing_focus, explain_timing, focus_timing
+
+from .test_timing_breakdown import fixture, sha
+
+QUESTIONS = [
+    ("setup new loss 3 0.5", "setup 新转负违例中，裕量降幅最大的前 3 条，至少 0.5 ps"),
+    ("setup new loss 3", "列出前三条，setup，新增违例，裕量降幅最大"),
+    ("hold old wire 2", "保持持续违例，连线项损失最大的前2条"),
+    ("hold all slack 7", "Top 7 all hold violations by worst target slack"),
+    (
+        "setup new cell 1",
+        "show the top 1 new setup violations by largest adverse cell contribution",
+    ),
+    (
+        "setup all required 2 3",
+        "For setup paths, within all target violations, list the top 2 paths by largest adverse slack contribution of the required-time term, at least 3 ps.",
+    ),
+    (
+        "setup old loss 4",
+        "Top 4 paths, by largest slack drop, setup violations already present in the baseline only.",
+    ),
+    (
+        "setup new wire 3",
+        "对于新出现的建立时间违规路径（基线松弛度非负），按连线延迟的最差松弛贡献列出前3条路径。",
+    ),
+]
+
+
+@pytest.mark.parametrize(("code", "text"), QUESTIONS)
+def test_complete_phrases_only(code, text):
+    plan = compile_timing_focus(code)
+    assert plan and compile_timing_focus(text) == plan
+    for extra in (
+        " and explain why",
+        " and sort by name",
+        " for clock clk2",
+        " at least 2 ns",
+        " not new",
+        " old violations",
+        " 5ps",
+        "从小到大",
+        "并重算",
+        "只看时钟域B",
+        " hold",
+        " setup",
+        " first 6",
+        " top 10",
+        " and slack loss",
+        " all target violations new violations",
+    ):
+        assert compile_timing_focus(text + extra) is None, extra
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        None,
+        True,
+        "",
+        "all slack 2",
+        "hold old wire",
+        "setup all loss -1",
+        "hold all loss 0",
+        "setup all loss 2 NaN",
+        "setup all loss 0.5",
+        "setup all loss 3 -3",
+        "setup all loss 3 1e6",
+        "setup all loss 3\n",
+        "setup all loss 3 5ps",
+        "setup new loss 1 2 3",
+        "setup old wire 1 1. 2",
+        "x" * 513,
+        "top 1 setup violations sorted by name",
+        "top 3 new setup violations by worst target slack above 5 ps",
+        "top 3 paths, setup and hold, all target violations, largest slack loss",
+        "请列出setup所有目标违规路径按裕量降幅最大前1 2条",
+        "setup 全部违例路径裕量降幅最大的前3条，只要宏",
+        "top 3 paths, setup violations already present in the baseline, largest slack drop, only endpoints A",
+        "按setup所有目标违例中连线项损失最大的前2条，至少0.8ps，至少0.6ps",
+    ],
+)
+def test_no_implicit_completion(bad):
+    assert compile_timing_focus(bad) is None
+
+
+def test_real_hold_sign_and_threshold(tmp_path):
+    raw, client, calls = fixture(tmp_path)
+    original = explain_timing(
+        raw, sha(raw), reports=tmp_path / "reports", client=client
+    )
+    copy = deepcopy(original)
+    for term, magnitude in (
+        ("cell", 6),
+        ("required", 1),
+        ("slack", 5.4),
+        ("loss", 5.4),
+    ):
+        result = focus_timing(original, f"hold new {term} 1 {magnitude}")
+        assert result["status"] == "available" and result["matches"] == 1
+        assert result["paths"] == [dict(path_id="x", signed_ps=-magnitude)]
+    for code in (
+        "hold new cell 4 6.0000000000000001",
+        "hold all wire 1",
+        "hold old loss 3",
+    ):
+        assert focus_timing(original, code)["paths"] == []
+    with pytest.raises(ValueError, match="outside"):
+        focus_timing(original, "setup new loss 1")
+    assert original == copy and len(calls) == 2
+
+
+def data():
+    return dict(
+        summary=dict(checks=dict(setup=dict(negative=3, unresolved=1))),
+        rows=[
+            dict(path_id="x", source="missing", slack_ps=-9, check="setup"),
+            dict(
+                path_id="b",
+                source="stored",
+                slack_ps=-8,
+                before_ps=-1,
+                delta_ps=-7,
+                newly_negative=False,
+                check="setup",
+            ),
+            dict(
+                path_id="a",
+                source="directed",
+                slack_ps=-8,
+                before_ps=0,
+                delta_ps=-8,
+                newly_negative=True,
+                check="setup",
+            ),
+        ],
+    )
+
+
+def test_gaps_block_only_when_the_missing_measurement_could_change_the_answer():
+    payload = data()
+    result = focus_timing(payload, "setup all slack 2")
+    assert result["matches"] == 3 and result["unresolved"] == 1
+    assert [x["path_id"] for x in result["paths"]] == ["x", "a"]
+    for q in [
+        "new slack",
+        "old slack",
+        "all loss",
+        "new wire",
+        "old required",
+        "all cell",
+    ]:
+        pending = focus_timing(payload, f"setup {q} 3")
+        assert (
+            pending["status"] == "needs_baseline"
+            and "paths" not in pending
+            and "matches" not in pending
+        )
+    payload["rows"].pop(0)
+    payload["summary"]["checks"]["setup"].update(negative=2, unresolved=0)
+    assert focus_timing(payload, "setup old loss 3")["paths"] == [
+        dict(path_id="b", signed_ps=-7)
+    ]
+    payload["rows"][0]["newly_negative"] = True
+    with pytest.raises(ValueError):
+        focus_timing(payload, "setup new loss 3")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(path_id="b"),
+        dict(source="stored"),
+        dict(slack_ps=True),
+        dict(slack_ps=float("inf")),
+        dict(slack_ps=0),
+        dict(source="made-up"),
+    ],
+)
+def test_invalid_rows_rejected(change):
+    payload = data()
+    payload["rows"][0].update(change)
+    with pytest.raises(ValueError):
+        focus_timing(payload, "setup all slack 3")
+
+
+def test_order_does_not_hide_additional_filters_or_duplicate_roles():
+    from itertools import permutations
+
+    fields = [
+        "setup",
+        "new violations",
+        "largest slack loss",
+        "top 3",
+        "at least 4.2 ps",
+    ]
+    expected = compile_timing_focus("setup new loss 3 4.2")
+    for order in permutations(fields):
+        question = ", ".join(order)
+        assert compile_timing_focus(question) == expected
+        for extra in (
+            "in clock clk_core",
+            "old violations",
+            "hold",
+            "top 4",
+            "at least 4.2 ps",
+            "worst target slack",
+            "except macros",
+            "by delay",
+        ):
+            assert compile_timing_focus(question + ", " + extra) is None
+
+
+@pytest.mark.parametrize(
+    ("phrase", "code"),
+    [
+        (
+            "All target violations. Setup violations. Top 1. Biggest target negative slack magnitude.",
+            "setup all slack 1",
+        ),
+        (
+            "所有目标违规。保持违规。前3。整体松弛度最大降幅，要求降幅至少为100 ps。",
+            "hold all loss 3 100",
+        ),
+        (
+            "new violations only (baseline slack ≥0). hold violations. top 4. biggest adverse slack contribution of wire delays.",
+            "hold new wire 4",
+        ),
+        ("保持时间全部违例，目标裕量最差的前2条", "hold all slack 2"),
+    ],
+)
+def test_technical_phrases(phrase, code):
+    assert compile_timing_focus(phrase) == compile_timing_focus(code)

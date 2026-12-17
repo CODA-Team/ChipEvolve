@@ -31,11 +31,14 @@ from .stored_path import StoredPath
 from .task_contracts import task_outputs
 from .timing import replay_timing, review_timing
 from .timing_breakdown import explain_timing
+from .timing_focus import compile_timing_focus, focus_timing
 from .timing_question import compile_timing
 from .timing_review import timing_brief, timing_counts
 
 __all__ = [
     "compile_timing",
+    "compile_timing_focus",
+    "focus_timing",
     "timing_counts",
     "timing_brief",
     "review_timing",

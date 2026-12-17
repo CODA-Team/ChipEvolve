@@ -208,6 +208,37 @@ contracts. Never expose `certified` to an untrusted question planner.
   original scope and supplement bindings. Missing packets stay unresolved.
   Never carry these packets into a different run. Only templates transfer.
 
+### Timing selection
+
+SDK 0.2.3.dev33 adds `compile_timing_focus(question)` and
+`focus_timing(evidence, question)`. The latter requires the unmodified
+output of `explain_timing` from a verified worksheet. It makes no calls
+and does not authenticate a caller's in-memory object. The compiler accepts
+a short form and a limited set of equivalent Chinese and English phrases.
+Unrecognized requests compile to `None` and cannot be ranked.
+
+```text
+setup|hold all|new|old slack|loss|cell|wire|required TOP_N [MIN_PS]
+```
+
+* Use negative target samples only. Choose a positive integer (one to
+  nine digits). The optional minimum is a nonnegative decimal magnitude
+  in ps. Match the minimum inclusively without rounding.
+* `new` requires nonnegative baseline slack, `old` requires negative
+  baseline slack. With `all slack`, a baseline is unnecessary. All other
+  queries return `needs_baseline` without matches or paths if any sample
+  in the selected check lacks a baseline.
+* `slack` selects target slack. `loss` selects target minus baseline slack.
+  The other metrics select their signed slack contributions, including
+  the opposite signs of setup and hold. Only strictly negative values
+  qualify. A component can be adverse even when total slack improved.
+  These terms measure changes and cannot establish physical causes.
+* An available result includes the full qualifying count in `matches`
+  and up to TOP_N `paths` with `path_id` and `signed_ps`, sorted by signed
+  value ascending and then path ID lexicographically. Both statuses
+  include `query`, `negative` and `unresolved`. Preserve the parent review
+  identity with these local path IDs. No conclusion extends beyond the sample.
+
 ### Typed tasks
 
 SDK 0.2.3.dev32 accepts an ordered checklist with `tasks` in place of

@@ -74,6 +74,19 @@ chip-timing --save review.json --replay "$SHA256" --columns newly_negative alrea
 
 离线核验不访问服务。短报可直接用于中文交付。指定列时每个检查一行，先 setup 后 hold，仅查一类时只返回一行。每行依次为指定的计数，始终同时核对未决数和退出码。用 `--rows` 查看逐条记录。这三个输出选项互斥，短报和计数不打印摘要。SDK 可调用 `review_timing(client, run, before, after, save, complete_missing=False)`、`replay_timing(raw, receipt)`，并把返回的 `summary` 交给 `timing_counts` 或 `timing_brief`。详见[补查契约](CONTRACT.md#timing-completion)。
 
+## 对已核验的负裕量样本追问排名
+
+SDK 0.2.3.dev33。对同一份 `explain_timing` 返回值可以反复筛选，无需服务或模型。
+
+```python
+from eda_ai_client import focus_timing
+
+focus_timing(evidence, "setup new loss 3")      # 新转负中裕量降幅最大的三条
+focus_timing(evidence, "hold all wire 5 10")    # 连线项使裕量减少至少 10 ps，最多五条
+```
+
+只统计目标阶段已采样的违例。缺基线会影响排名时返回 `needs_baseline`，不交付部分排名。详见[筛选契约](CONTRACT.md#timing-selection)。
+
 ## 每条负裕量变化是怎么构成的
 
 SDK 0.2.3.dev31 可基于上面的工作表读取两个阶段的原生证据。在线命令的 `--resume` 复用原工作表，首次读取时去掉该选项并选一个新文件。仅在明确授权时加 `--complete-missing`。
