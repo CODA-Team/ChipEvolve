@@ -266,6 +266,43 @@ in the metric position, e.g. `setup new shared 3 0.5`.
   matching path. The sum cannot be interpreted as TNS, a causal estimate,
   or a predicted improvement.
 
+#### Timing request lists
+
+Since 0.2.3.dev41, `compile_timing_requests(questions, check=check,
+templates=templates)` compiles a nonempty list of nonblank printable strings
+without I/O. Use the check from the bound review (`setup`, `hold` or
+`both`). The compiler returns an ordered `items` list, a list of distinct
+canonical `selections` in first-use order and a Boolean `segments`.
+Pass the latter to `explain_timing` when verifying the original review.
+Run `focus_timing` once per selection on that evidence.
+
+* Items preserve `question` and one-based `selections` indices. A question
+  that cannot be handled in full has a `reason` of `unrecognized`,
+  `outside_review` or `ambiguous` and no indices. Requests longer than
+  512 characters remain unrecognized. Keep these questions open.
+  All referenced results must be available before a question is complete.
+  A plan alone cannot authorize any analysis.
+* All single focus requests are supported, plus
+  `both all|new|old cover[-cell|-wire] N[/M] [MIN_PS]`. N applies to
+  setup and M to hold. Omit M for equal independent budgets. Each
+  segment minimum is inclusive per path. Limited whole Chinese and
+  English equivalents must identify both checks and separate budgets.
+  A combined budget cannot be expressed by the dual form.
+* Optional host-approved `templates` map literal question strings to
+  nonempty lists of single-check short forms. Each of `{n}` and `{ps}`
+  may occur once in the source. Every selection must bind all supplied
+  slots in the corresponding count or minimum position. For an inclusive
+  path count use `>={n}` and the required per-path minimum. Recheck all
+  bounds after substitution. Other characters, including whitespace,
+  case, punctuation and units, match literally. Do not use task input as
+  the source of approved templates. Their engineering meaning is the
+  responsibility of the host. Overlapping matches or a conflict with
+  built-in parsing leave the question open. Accepted template items have
+  `source=template`.
+* Plans refer only to selections on a single verified review. Reuse
+  questions and templates across designs, never results or evidence.
+  Preserve the original plan and compare it before resuming work.
+
 #### Distinct path coverage
 
 Since 0.2.3.dev40, `cover`, `cover-cell` and `cover-wire` apply the

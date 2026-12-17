@@ -179,6 +179,28 @@ if result["status"] == "available":
 
 `cover-cell` 或 `cover-wire` 可限定种类。每条路径仅在第一次覆盖时计入新增，完整证据仍保留重叠。检查 `uncovered` 可以区分加大预算可能有帮助的路径和没有符合条件的重复段的路径。只有 `proven_optimal` 为真时才证明了覆盖条数最优。详见[契约](CONTRACT.md#distinct-path-coverage)。
 
+### 多个问题只核验一次
+
+从 0.2.3.dev41 起，可传入完整问题数组。下面两句共用 setup 的选择。第二句的数字在宿主审核过的文字中替换，输入方不能自己定义规则。
+
+```python
+from eda_ai_client import compile_timing_requests, explain_timing, focus_timing
+
+questions = ["both all cover 3/2", "建立违例排查，按不同退化路径覆盖选最多3个重复不利段。"]
+templates = {"建立违例排查，按不同退化路径覆盖选最多{n}个重复不利段。": ["setup all cover {n}"]}
+plan = compile_timing_requests(questions, check="both", templates=templates)
+evidence = explain_timing(raw, receipt, reports=reports, segments=plan["segments"])
+results = [focus_timing(evidence, q) for q in plan["selections"]]
+for item in plan["items"]:
+    if "reason" in item:
+        print(item["question"], item["reason"])
+        continue
+    matches = [results[i - 1] for i in item["selections"]]
+    print(item["question"], [r["status"] for r in matches])
+```
+
+双检查的 3/2 指 setup 最多三段、hold 最多两段。仅当每个结果都为 `available` 时才算该题完成。未知限制、歧义和超出本次检查范围的要求会保留原话。见[清单契约](CONTRACT.md#timing-request-lists)。
+
 ## 每条负裕量变化是怎么构成的
 
 SDK 0.2.3.dev31 可基于上面的工作表读取两个阶段的原生证据。在线命令的 `--resume` 复用原工作表，首次读取时去掉该选项并选一个新文件。仅在明确授权时加 `--complete-missing`。
