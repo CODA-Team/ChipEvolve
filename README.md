@@ -9,6 +9,30 @@ python -m pip install --no-index ./eda_ai_client-*.whl
 python examples/verify_example.py
 ```
 
+## 直接查询已存的阶段报表
+
+从 0.2.3.dev38 起，使用标准字段的流程可以按报表范围配置，不用逐题编写样例和答案格式。宿主按实际运行登记的设计和阶段创建以下清单。允许的报表种类按需缩减。
+
+```python
+from eda_ai_client import read_sheet, task_outputs
+
+approved = dict(
+    text_design="ibex",
+    stages=["place", "global_route"],
+    stage_sections=["inventory", "core", "clocks", "max", "min"],
+)
+questions = [
+    "布局阶段的实例、标准单元、宏、网络各有多少？",
+    "全局布线阶段的设计规模、核心区几何和时钟列表",
+    "global_route worst max path, worst min path",
+]
+sheet = read_sheet(client, run_id, questions, certified=approved)
+if not sheet["summary"]["pending"]:
+    values = task_outputs(sheet, {k: row["answer"] for k, row in sheet["results"].items()})
+```
+
+每句写清一个阶段。同阶段的多道题可合并为一次读取，每道题只交付自己要求的报表。计数、核心区、时钟、已存 max 和 min 检查中裕量最差的样本是五类完整报表。需要筛选、其他单位、因果解释或新分析时，保留原条件继续调查。不能根据样本推断时序签核。此清单只读，和下文的完整任务清单分开使用。详见[范围和证据契约](CONTRACT.md#stored-section-checklists)。
+
 ## 直接读取带格式和单位的任务文件
 
 SDK 0.2.3.dev32 支持一个完整任务或同设计任务数组。宿主预先审核标准任务及其单位、排序等规则，在有序清单中用 `tasks` 保存。调用方只提供本次问题文件。

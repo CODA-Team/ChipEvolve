@@ -14,9 +14,34 @@ _KEYS = {
     "max": ("max",),
     "min": ("min",),
 }
+SECTIONS = tuple(_KEYS)
 _FIELDS = {key: part for part, keys in _KEYS.items() for key in keys}
 _FLAGS = re.I | re.ASCII
 _STAGE = r"[a-zA-Z][a-zA-Z0-9_]*"
+
+
+def section_schema(sections):
+    """Full stored sections use the same typed fields for all wordings."""
+
+    def obj(**props):
+        return dict(type="object", properties=props, required=list(props))
+
+    number = dict(type="number")
+    name = dict(type="string")
+    path = obj(startpoint=name, endpoint=name, slack_ns=number)
+    fields = {
+        **{k: dict(type="integer") for k in _KEYS["inventory"]},
+        "core_bbox_um": dict(type="array", items=number),
+        "macro_area_um2": number,
+        "macro_area_percent": number,
+        "clocks": dict(
+            type="array",
+            items=obj(name=name, period_ns=number, virtual=dict(type="boolean")),
+        ),
+        "max": path,
+        "min": path,
+    }
+    return obj(**section_values(fields, sections))
 
 
 def section_values(answer, sections):
@@ -115,7 +140,7 @@ def scoped(text, stages, current):
     if len(text) > 1024:
         return None
     text = report_phrases.framing(text)
-    text = re.sub(r"^from (?=stage )", "", text, flags=_FLAGS)
+    text = re.sub(r"^(?:from |the )(?=stage )", "", text, flags=_FLAGS)
     text = re.sub(r"^设计在", "在", text)
     text = re.sub(r"^阶段 *(?=[a-zA-Z])", "", text)
     # The two names of a bilingual stage must agree. Preserve any
@@ -152,6 +177,10 @@ def scoped(text, stages, current):
     if end or name not in stages:
         return None
     rest = rest.strip(" ,，")
+    if rest.startswith(". ") and re.match(
+        rf"^(?:stage )?{re.escape(name)}\. ", text, _FLAGS
+    ):
+        rest = rest[2:].strip()
     if rest.endswith(" step") and text.endswith(" " + name + " step"):
         rest = rest.removesuffix(" step")
     if rest.startswith("里"):

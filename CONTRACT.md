@@ -282,6 +282,40 @@ the per-path minimum. `meets` is true exactly when one or more reach the
 requested coverage. A result with `needs_baseline` omits `meets` and
 the leading segment. Do not interpret missing values as false.
 
+### Stored section checklists
+
+SDK 0.2.3.dev38 adds a read-only form of `certified`. The host supplies
+exactly three keys. `text_design` is a nonblank registered design ID.
+`stages` is a nonempty list of distinct stage identifiers.
+`stage_sections` is a nonempty list of distinct strings from the first
+column below. Each section has a fixed output shape.
+
+| Section | Fields |
+| --- | --- |
+| `inventory` | `instance_count`, `standard_cell_count`, `macro_count`, `net_count` as integers |
+| `core` | `core_bbox_um`, `macro_area_um2`, `macro_area_percent` |
+| `clocks` | `clocks` array containing `name`, `period_ns` and boolean `virtual` |
+| `max`, `min` | Respective object with `startpoint`, `endpoint` and `slack_ns` from the lowest-slack stored sample of that check type |
+
+Use a nonempty question string array. Every question must name a single
+bound stage. Supported Chinese and English phrases can request several
+complete sections at once. No implicit current stage, custom schema, unit
+conversion, new computation or interpretation of other conditions is
+provided. Each question must match in full. Unsupported wording or any
+unapproved section leaves that entire question pending. Malformed inputs
+and design mismatches are errors. The caller must select a trusted run
+and validate that the stored report definitions fit the task.
+
+The resulting batch uses `task_outputs` and retains item order. Each item
+records the original design-bound question in `request`. Matched items
+have `template="stage_facts"`, `stage`, `sections` and `answer_schema`.
+Within one stage, distinct requests can share a verified union of their
+sections. Each item cites that receipt and projects only its own fields.
+A partial union allows narrower reads to recover available parts.
+Verification failures on the joint request stop that group. Offline
+replay needs saved evidence and a trusted digest as usual. This mode
+does not broaden the wordings authorized by existing typed checklists.
+
 ### Typed tasks
 
 SDK 0.2.3.dev32 accepts an ordered checklist with `tasks` in place of

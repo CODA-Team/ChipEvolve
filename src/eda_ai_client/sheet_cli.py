@@ -33,7 +33,7 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--certified",
         type=Path,
-        help="approved report array or flow object containing reports or tasks",
+        help="approved report array or flow object containing reports, tasks or stage_sections",
     )
     parser.add_argument(
         "--save",

@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from http.client import HTTPException
 from typing import Any
 
-from . import task_contracts
+from . import stage_view, task_contracts
 from .client import EdaAiClient, EdaAiError
 from .facts import verify_facts
 from .inspections import (
@@ -73,11 +73,25 @@ def _requests(questions, certified):
     return items
 
 
+def _stage_labels(stages):
+    if (
+        not isinstance(stages, list)
+        or not stages
+        or any(
+            not isinstance(s, str) or not re.fullmatch("[a-zA-Z][a-zA-Z0-9_]*", s)
+            for s in stages
+        )
+        or len(set(stages)) != len(stages)
+    ):
+        raise ValueError("expected ordered distinct stages")
+    return {s: s for s in stages}
+
+
 def _context(certified):
     """Only a trusted checklist may declare flow roles or max/min semantics."""
     if not isinstance(certified, dict):
         return certified, {s: s for s in FLOW_STAGES}, None, None
-    stages = certified.get("stages")
+    stages = _stage_labels(certified.get("stages"))
     current = certified.get("current")
     check = certified.get("path_check")
     if (
@@ -87,20 +101,13 @@ def _context(certified):
         or (certified.get("exact_paths") == "fresh" and check is None)
         or type(certified.get("vary_regions", False)) is not bool
         or not isinstance(certified.get("reports"), list)
-        or not isinstance(stages, list)
-        or not stages
-        or any(
-            not isinstance(s, str) or not re.fullmatch("[a-zA-Z][a-zA-Z0-9_]*", s)
-            for s in stages
-        )
-        or len(set(stages)) != len(stages)
         or ("current" in certified and current not in stages)
         or ("path_check" in certified and check not in ("setup", "hold"))
     ):
         raise ValueError(
             "expected ordered distinct stages, bound current stage and a single path check"
         )
-    return certified["reports"], {s: s for s in stages}, current, check
+    return certified["reports"], stages, current, check
 
 
 def _plan(item, labels, current, check, scoped):
@@ -133,7 +140,54 @@ def _plan(item, labels, current, check, scoped):
     )
 
 
+def _section_requests(questions, certified):
+    """Bind only explicit, complete stored reports. No approval for new analyses."""
+    design = certified.get("text_design")
+    allowed = certified["stage_sections"]
+    if (
+        set(certified) != {"stages", "text_design", "stage_sections"}
+        or not isinstance(design, str)
+        or not design.strip()
+        or not isinstance(allowed, list)
+        or not allowed
+        or not all(isinstance(x, str) and x in stage_view.SECTIONS for x in allowed)
+        or len(allowed) != len(set(allowed))
+    ):
+        raise ValueError(
+            "expected a design, stages and distinct allowed stage sections"
+        )
+    labels = _stage_labels(certified["stages"])
+    items = _requests(questions, None)
+    plans = []
+    for item in items:
+        q = item["question"]
+        item["request"] = dict(design=design, question=q)
+        plan = (
+            stage_view.scoped(q, labels, None)
+            if len(q) <= 1024 and q.isprintable()
+            else None
+        )
+        if (
+            not plan
+            or plan["task"] != "stage_facts"
+            or not set(plan["sections"].split(",")).issubset(allowed)
+        ):
+            item["unmatched"] = ["stage report"]
+            plans.append(None)
+            continue
+        item.update(
+            template="stage_facts",
+            stage=plan["snapshot"],
+            sections=plan["sections"],
+            answer_schema=stage_view.section_schema(plan["sections"]),
+        )
+        plans.append(plan)
+    return items, plans
+
+
 def _proposals(questions, certified):
+    if isinstance(certified, dict) and "stage_sections" in certified:
+        return _section_requests(questions, certified)
     questions, certified, typed = task_contracts.prepare(questions, certified)
     scoped = isinstance(certified, dict)
     reports, labels, current, check = _context(certified)
@@ -504,6 +558,49 @@ class _Reads(StageSession):
         return result
 
 
+def _section_answers(session, scopes, items, plans):
+    """Share one proof per snapshot. A partial union must not hide available parts."""
+    groups = {}
+    for item, plan in zip(items, plans):
+        if (
+            item.get("template") == "stage_facts"
+            and plan
+            and plan["snapshot"] in scopes
+        ):
+            groups.setdefault(plan["snapshot"], []).append(item)
+    results = {}
+    for stage, group in groups.items():
+        if len({it["sections"] for it in group}) < 2:
+            continue
+        fields = {k for it in group for k in it["answer_schema"]["properties"]}
+        try:
+            result = session.inspect(
+                dict(
+                    snapshot=stage,
+                    task="stage_facts",
+                    sections=stage_view.sections_for(fields),
+                )
+            )
+            if result["status"] != "available":
+                continue
+            rows = {
+                it["id"]: session.select_brief(
+                    result["receipt"], schema=it["answer_schema"]
+                )
+                for it in group
+            }
+        except _MALFORMED:
+            rows = {
+                it["id"]: dict(
+                    status="needs_investigation",
+                    reason="grouped read or verification failed",
+                )
+                for it in group
+            }
+        results.update(rows)
+    return results
+
+
 def _paths(session, scopes, items, plans):
     """Bind the complete list first. Never combine different scopes or endpoints."""
     from .stored_path import StoredPath
@@ -687,11 +784,12 @@ def read_sheet(
         if scopes
         else None
     )
-    traces = _paths(session, scopes, items, plans)
+    grouped = _paths(session, scopes, items, plans)
+    grouped.update(_section_answers(session, scopes, items, plans))
     results = {}
     pending = []
     for item, plan in zip(items, plans):
-        row = traces.get(item["id"])
+        row = grouped.get(item["id"])
         if row is None:
             row = _answer(
                 session, scopes, plan, item.get("answer_schema"), extra, problems

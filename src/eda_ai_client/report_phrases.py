@@ -24,8 +24,8 @@ _SEP = re.compile(
 _REQUEST = re.compile(
     r"^(?:(?:(?:could|can|would) you |please |can i )?(?:please )?"
     rf"{_VERB},? "
-    r"|(?:what are|what is|i need|i want|i'd like(?: to see)?) "
-    r"|(?:请问|请|帮我|能否|能不能|可以|麻烦|我想|想)?(?:获取|给我|看一下|列一下|帮忙|提供|查看|查询|列出|统计|把|给出|整理一下) *)",
+    r"|(?:what are|what is|i need|need|i want|i'd like(?: to see)?) "
+    r"|请求(?:提供)? *|(?:请问|请|帮我|能否|能不能|可以|麻烦|我想|想)?(?:获取|给我|看一下|列一下|帮忙|提供|查看|查询|列出|统计|把|给出|整理一下) *)",
     _FLAGS,
 )
 _END = re.compile(
@@ -84,7 +84,8 @@ _COMPILED = {
 
 
 def framing(text: str) -> str:
-    return _END.sub("", _REQUEST.sub("", text.strip(" ,，:："))).strip()
+    text = _END.sub("", _REQUEST.sub("", text.strip(" ,，:："))).strip()
+    return re.sub(r"^以下信息[：:] *", "", text)
 
 
 # A field accepts its own units. Do not strip units from arbitrary input.
@@ -103,9 +104,9 @@ _PATH_FIELDS = {
     "slack": rf"(?:slack(?: value)?|(?:松弛|裕量)(?:值|时间)?){_NS}|以 *(?:ns|纳秒) *为单位的 *(?:slack|裕量|松弛) *值?",
 }
 _CORE_FIELDS = {
-    "box": rf"core (?:{_BOX}|rectangle|boundary)(?: coordinates)?{_UM}|(?:核心区(?:域)?|core)(?:的)?(?:矩形|包围盒)?(?:坐标|边界|范围){_UM}",
-    "area": rf"(?:(?:total|summed|combined) )?macro (?:{_BOX} )?area{_AREA}|(?:总|综合后的)?宏(?:单元)?的?(?:边界框|包围盒)?(?:总)?面积{_AREA}",
-    "ratio": r"(?:percentage|share) of (?:the )?core area|(?:其|它)?占(?:核心区(?:域)?|core区域?|core)面积的(?:百分比|比例)|占比",
+    "box": rf"core (?:{_BOX}|rectangle|boundary)(?: coordinates)?{_UM}|(?:核心区(?:域)?|core(?: *区域)?) *(?:的)?(?:矩形|包围盒)?(?:坐标|边界|范围){_UM}",
+    "area": rf"(?:(?:total|summed|combined) )?macro (?:{_BOX} )?area{_AREA}|(?:总|综合(?:后的)?|合并(?:后的)?)?宏(?:单元)?的? *(?:边界框|包围盒|{_BOX})? *(?:总)?面积{_AREA}",
+    "ratio": r"(?:percentage|share) of (?:the )?core area|(?:其|它|该面积)?占 *(?:核心区(?:域)?|core区域?|core) *(?:面积)?的(?:百分比|比例)|占比",
 }
 _COUNTS = {
     "instance": r"(?:total )?instances?(?: count)?|总?实例(?:总?数(?:量)?)?",
@@ -140,6 +141,13 @@ def _complete_list(text, fields):
 
 
 def _inventory(text):
+    question = re.fullmatch(
+        r"how many (.+?)(?: are there| does (?:the )?design have| are present)?(?: in total)?",
+        text,
+        _FLAGS,
+    )
+    if question:
+        return _complete_list(question[1], _COUNTS)
     if not re.search(
         r"\b(?:counts?|numbers?|inventory broken down by|total)\b|数|多少", text, _FLAGS
     ):
@@ -155,7 +163,7 @@ def _inventory(text):
 
 # Ranking and path type are separate. "lowest slack from the max report"
 # requests a max check, never a min check inferred from 'lowest'.
-_RANK = r"(?:worst|(?:minimum|lowest|least)[ -]slack)"
+_RANK = r"(?:worst|(?:min(?:imum)?|lowest|least)[ -]slack)"
 _PATH_REQUESTS = tuple(
     re.compile(pattern, _FLAGS)
     for pattern in (
@@ -163,6 +171,8 @@ _PATH_REQUESTS = tuple(
         rf"{_RANK} paths? (?:from|of|in|among) (?:the )?(?:stored )?{_DIRECTION} {_TARGET}",
         rf"(?:已?存储的|保存的)? *{_DIRECTION} *(?:报告|检查)(?:里|中)(?:的)?(?:最差|(?:裕量|slack|松弛值?)最小|最小 *(?:slack|松弛值?|裕量)) *的?路径",
         rf"(?:最差的? *){_DIRECTION} *(?:检查|路径)",
+        rf"(?:在)?(?:已?存储的|保存的)? *{_DIRECTION} *(?:时序路径检查|checks?) *(?:中|里)的? *(?:minimum-slack|最小 *(?:slack|松弛值?|裕量)) *的?路径",
+        rf"最小 *(?:松弛值?|slack|裕量) *的?路径在(?:已?存储的|保存的)? *{_DIRECTION} *检查(?:中|里)",
     )
 )
 _DETAILS_START = re.compile(
@@ -175,7 +185,7 @@ def _enumerated(text: str) -> tuple[str, ...]:
     """Recognize complete field lists independently of requested order."""
     # Convert only explicit check names, not the ranking of a slack value.
     text = re.sub(
-        r"(最[大小])(?:延迟)?(?=检查)",
+        r"(最[大小])(?:延迟)?(?=时序路径检查|检查)",
         lambda m: "max" if m[1] == "最大" else "min",
         text,
     )
