@@ -11,7 +11,7 @@ from typing import Any
 _COUNT = r"[1-9][0-9]{0,8}"
 _PS = r"(?:0|[1-9][0-9]*)(?:[.][0-9]+)?"
 _SHORT = re.compile(
-    rf"(setup|hold) (all|new|old) (slack|loss|cell|wire|required|shared(?:-cell|-wire)?) ({_COUNT})(?: ({_PS}))?"
+    rf"(setup|hold) (all|new|old) (slack|loss|cell|wire|required|(?:shared|cover)(?:-cell|-wire)?) ({_COUNT})(?: ({_PS}))?"
 )
 # A selection is valid only if all of its slots and all surrounding words
 # match. Optional explanations, different populations and causality stay open.
@@ -46,6 +46,17 @@ _SHARED_CN = re.compile(
     rf"(?:请)?{_CHECK}(全部|所有|新转负|新增|原有|持续)退化违例(?:路径)?中[，,]?"
     rf"(?:列出|给出)?覆盖路径最多的前({_COUNT})个重复不利(单元段|连线段|段)"
     rf"(?:[，,]每条路径(?:上)?(?:的)?损失至少({_PS})ps)?"
+)
+_COVER_CN = re.compile(
+    rf"(?:请)?{_CHECK}(全部|所有|新转负|新增|原有|持续)退化违例(?:路径)?中[，,]?"
+    rf"(?:请)?最多(?:选|选取|检查)({_COUNT})个重复(?:不利)?(单元段|连线段|段)"
+    rf"[，,]?(?:尽量覆盖更多|尽可能多地覆盖)(?:条)?不同路径"
+    rf"(?:[，,]每条路径(?:上)?(?:的)?损失至少({_PS})ps)?"
+)
+_COVER_EN = re.compile(
+    rf"(?:among|for) (all|new|persistent) worsening (setup|hold) violations,? "
+    rf"(?:choose|select|pick) up to ({_COUNT}) repeated (?:(cell|wire) )?segments? "
+    rf"to cover as many distinct paths as possible(?:,? (?:with )?at least ({_PS}) ps loss per path)?"
 )
 _CN_TOP = rf"前(?P<count>{_COUNT})条(?:路径)?"
 _TRAIL = rf"(?:[，,](?:且)?(?:要求)?(?:该)?(?:数值)?(?:的)?(?:幅度|绝对值)?(?:需)?(?:至少为?|不低于)(?P<minimum>{_PS})ps)?"
@@ -236,6 +247,20 @@ def _words(text):
     text = re.sub(r"[?？。.]$", "", text)
     if re.search("[一-鿿]", text):
         text = re.sub(r"(?<=[一-鿿，,（]) | (?=[一-鿿，,）])| (?=ps$)", "", text)
+    if m := _COVER_EN.fullmatch(text):
+        group, check, count, kind, minimum = m.groups()
+        metric = "cover-" + kind if kind else "cover"
+        return check, _GROUP[group], metric, count, minimum
+    if m := _COVER_CN.fullmatch(text):
+        check, group, count, segment, minimum = m.groups()
+        metric = {"段": "cover", "单元段": "cover-cell", "连线段": "cover-wire"}
+        return (
+            _CN_CHECK.get(check.removesuffix("时间"), check),
+            _GROUP[group],
+            metric[segment],
+            count,
+            minimum,
+        )
     if m := _SHARED_CN.fullmatch(text):
         check, group, count, segment, minimum = m.groups()
         metric = {"段": "shared", "单元段": "shared-cell", "连线段": "shared-wire"}
@@ -357,14 +382,14 @@ def _repeated(base, rows, index, minimum):
     if not isinstance(index, dict):
         raise ValueError("use explain_timing with segments=True")
     query = base["query"]
-    kind = query["metric"].removeprefix("shared-")
+    operation, _, kind = query["metric"].partition("-")
     groups = defaultdict(dict)
-    regressions = 0
+    regressions = {}
     for row in rows:
         if _finite(row["delta_ps"]) >= 0:
             continue
-        regressions += 1
         pid = row["path_id"]
+        regressions[pid] = row["delta_ps"]
         if pid not in index:
             raise ValueError("missing segment evidence")
         context = tuple(row[k] for k in _CONTEXT)
@@ -380,7 +405,7 @@ def _repeated(base, rows, index, minimum):
             seen.add(key)
             value = Decimal(arc["signed_ps"])
             _ps(value)
-            if kind in ("shared", arc["kind"]) and value.copy_abs() >= minimum:
+            if kind in ("", arc["kind"]) and value.copy_abs() >= minimum:
                 groups[key][pid] = value
 
     with localcontext() as ctx:
@@ -390,12 +415,25 @@ def _repeated(base, rows, index, minimum):
             for key, hits in groups.items()
             if len(hits) >= 2
         )
+    extra = {}
+    if operation == "cover":
+        from .timing_cover import select
+
+        assignments, extra = select(ranked, groups, regressions, query["limit"])
+    else:
+        assignments = dict.fromkeys(range(min(len(ranked), query["limit"])))
     segments = []
-    for negative_count, total, key in ranked[: query["limit"]]:
+    for i, fresh in assignments.items():
+        negative_count, total, key = ranked[i]
         hits = groups[key]
         segments.append(
             dict(
                 zip(_KEY + _CONTEXT, key, strict=True),
+                **(
+                    dict(rank=i + 1, additional_paths=fresh)
+                    if fresh is not None
+                    else {}
+                ),
                 path_count=-negative_count,
                 sum_signed_ps=_ps(total),
                 paths=[
@@ -406,7 +444,8 @@ def _repeated(base, rows, index, minimum):
     result = dict(
         base,
         status="available",
-        regressions=regressions,
+        **extra,
+        regressions=len(regressions),
         matches=len(ranked),
         segments=segments,
     )
@@ -465,7 +504,7 @@ def focus_timing(evidence: dict, question: str) -> dict[str, Any]:
             if is_new != (group == "new"):
                 continue
         cohort.append(row)
-    if metric.startswith("shared"):
+    if metric.startswith(("shared", "cover")):
         return _repeated(base, cohort, evidence.get("adverse_segments"), minimum)
     ranked = []
     for row in cohort:

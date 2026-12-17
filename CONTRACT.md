@@ -266,6 +266,36 @@ in the metric position, e.g. `setup new shared 3 0.5`.
   matching path. The sum cannot be interpreted as TNS, a causal estimate,
   or a predicted improvement.
 
+#### Distinct path coverage
+
+Since 0.2.3.dev40, `cover`, `cover-cell` and `cover-wire` apply the
+same eligibility rules as the corresponding shared rankings. For example
+`setup all cover-wire 3 0.9` allows at most three wires. It seeks to
+cover as many distinct worsening paths as possible. This accepts a
+positive segment budget, never a path count inequality. Missing baselines
+produce `needs_baseline` without a selection or bounds.
+
+* For each eligible segment consider its set of qualifying paths.
+  Drop sets contained in an earlier set in the shared ranking. Select
+  by most additional paths, breaking ties by earlier rank, until out
+  of budget or paths (`method=marginal`). If the original first N cover
+  more distinct paths, use those instead, omitting redundant entries
+  (`method=frequency`).
+* Each selected segment retains its one-based original `rank`, all
+  its qualifying `paths` and sorted `additional_paths` IDs first
+  covered here. `matches` includes redundant eligible segments.
+  `covered`, `top_covered` and `coverable` count distinct paths in
+  this selection, the original first N and all eligible segments.
+* `upper_bound` is the lesser of `coverable` and the sum of the N
+  largest remaining set sizes after containment elimination. A discarded
+  set can always be replaced with its superset at no extra cost.
+  `proven_optimal` means the selection attained this bound for path
+  count. Otherwise optimality is unknown. No severity or repair effect
+  is optimized.
+* `uncovered` lists every other regression by ascending `delta_ps` then
+  `path_id`. The reason is `budget` if a qualifying segment could cover
+  it or `no_repeated_segment` if none could at these filters.
+
 #### Coverage decisions
 
 SDK 0.2.3.dev36 accepts `setup all shared-wire >=16 0.9` and a limited

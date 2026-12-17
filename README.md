@@ -165,6 +165,20 @@ focus_timing(evidence, "setup all shared-wire 3 0.5")
 result = focus_timing(evidence, "setup all shared-wire >=16 0.9")
 ```
 
+### 只够排查几个段，怎样覆盖更多不同路径
+
+从 0.2.3.dev40 起，使用上面带有段证据的 `evidence`。例如，最多排查三个段，看它们合起来覆盖多少条退化路径。
+
+```python
+result = focus_timing(evidence, "setup all cover 3")
+if result["status"] == "available":
+    print(result["covered"], result["regressions"], result["proven_optimal"])
+    for segment in result["segments"]:
+        print(segment["from_pin"], segment["to_pin"], segment["additional_paths"])
+```
+
+`cover-cell` 或 `cover-wire` 可限定种类。每条路径仅在第一次覆盖时计入新增，完整证据仍保留重叠。检查 `uncovered` 可以区分加大预算可能有帮助的路径和没有符合条件的重复段的路径。只有 `proven_optimal` 为真时才证明了覆盖条数最优。详见[契约](CONTRACT.md#distinct-path-coverage)。
+
 ## 每条负裕量变化是怎么构成的
 
 SDK 0.2.3.dev31 可基于上面的工作表读取两个阶段的原生证据。在线命令的 `--resume` 复用原工作表，首次读取时去掉该选项并选一个新文件。仅在明确授权时加 `--complete-missing`。
