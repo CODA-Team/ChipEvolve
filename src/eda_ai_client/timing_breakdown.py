@@ -229,7 +229,7 @@ def _explain(row, before, after):
                 kind=kind,
                 increment_change_ps=_number(sign * loss),
             )
-    return dict(
+    breakdown = dict(
         before_ps=row["before_ps"],
         after_ps=row["slack_ps"],
         check=row["check"],
@@ -239,6 +239,7 @@ def _explain(row, before, after):
         shared_segments=len(shared),
         most_adverse_segment=adverse,
     )
+    return breakdown, shared
 
 
 def _focus(rows, kind):
@@ -267,15 +268,26 @@ def _focus(rows, kind):
 
 
 def explain_timing(
-    raw: bytes, receipt: str, *, reports: Path, client: EdaAiClient | None = None
+    raw: bytes,
+    receipt: str,
+    *,
+    reports: Path,
+    client: EdaAiClient | None = None,
+    segments: bool = False,
 ) -> dict:
     """Recompute loss components from a trusted review. Optional client may only GET reports.
 
     Keep the directory with the saved review. Without a client all report
     bytes must be present locally. No execution, polling or import occurs.
+    Request segments to support repeated-segment rankings in focus_timing.
+    The extra index is separate from the saved rows and brief.
     """
     try:
         result = replay_timing(raw, receipt)
+        if type(segments) is not bool:
+            raise ValueError("segments must be boolean")
+        if segments:
+            result["adverse_segments"] = {}
         record = _load(raw)
         cache = {}
 
@@ -290,11 +302,18 @@ def explain_timing(
             for row in result["rows"]:
                 _check("breakdown" not in row, "unexpected saved breakdown")
                 if "before_ps" in row:
-                    row["breakdown"] = _explain(
+                    row["breakdown"], shared = _explain(
                         row,
                         _native(record, row, "before", load),
                         _native(record, row, "after", load),
                     )
+                    if segments:
+                        # Keep exact per-path slack effects through ranking and thresholding.
+                        result["adverse_segments"][row["path_id"]] = [
+                            dict(from_pin=a, to_pin=b, kind=kind, signed_ps=str(-loss))
+                            for loss, (a, b, kind) in sorted(shared)
+                            if loss > 0
+                        ]
         summary = result["summary"]
         summary["breakdown"] = {
             kind: _focus(result["rows"], kind) for kind in summary["checks"]

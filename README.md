@@ -89,6 +89,15 @@ focus_timing(evidence, "hold all wire 5 10")    # 连线项使裕量减少至少
 
 只统计目标阶段已采样的违例。缺基线会影响排名时返回 `needs_baseline`，不交付部分排名。详见[筛选契约](CONTRACT.md#timing-selection)。
 
+从 0.2.3.dev35 起，若要查多条退化路径反复出现的不利段，核验时加 `segments=True`。示例按覆盖路径数取前三个连线段。每条路径的损失门槛为 0.5 ps。
+
+```python
+evidence = explain_timing(raw, receipt, reports=reports, segments=True)
+focus_timing(evidence, "setup all shared-wire 3 0.5")
+```
+
+只统计总裕量进一步变差的目标违例，每段至少覆盖两条路径。结果中的合计按路径累加，不能据此推断物理原因或修复收益。
+
 ## 每条负裕量变化是怎么构成的
 
 SDK 0.2.3.dev31 可基于上面的工作表读取两个阶段的原生证据。在线命令的 `--resume` 复用原工作表，首次读取时去掉该选项并选一个新文件。仅在明确授权时加 `--complete-missing`。

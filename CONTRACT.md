@@ -239,6 +239,33 @@ setup|hold all|new|old slack|loss|cell|wire|required TOP_N [MIN_PS]
   include `query`, `negative` and `unresolved`. Preserve the parent review
   identity with these local path IDs. No conclusion extends beyond the sample.
 
+#### Repeated adverse segments
+
+From SDK 0.2.3.dev35, use `explain_timing(..., segments=True)` to
+retain an additional `adverse_segments` index. Each paired path ID maps to
+a list of directed pin pairs, kinds and signed slack effects as decimal
+strings in ps. The default output and existing receipts stay unchanged.
+The same selection syntax accepts `shared`, `shared-cell` or `shared-wire`
+in the metric position, e.g. `setup new shared 3 0.5`.
+
+* Only target violations with strictly worse total slack qualify. Apply
+  MIN_PS to each path's adverse effect before aggregation. This effect
+  equals minus the change in the arrival increment for setup and the
+  change itself for hold. Only segments occurring once in each stage
+  qualify. Missing baselines still produce `needs_baseline`.
+* Require at least two distinct paths per ordered pair of pins and
+  kind in the same check, path group, corner, analysis, launch and
+  capture clocks and edges. Never merge across these conditions.
+* An available result includes `regressions` for the chosen cohort before
+  the segment filter, `matches` before truncation, and up to TOP_N
+  `segments`. Rank by descending `path_count`, ascending `sum_signed_ps`,
+  then lexicographically by from pin, to pin, kind and the conditions
+  (group, corner, analysis, source clock, target clock and respective edges).
+  Each entry includes its identity and `paths` with `path_id` and
+  `signed_ps` ordered by ID. Aggregation counts a common effect once per
+  matching path. The sum cannot be interpreted as TNS, a causal estimate,
+  or a predicted improvement.
+
 ### Typed tasks
 
 SDK 0.2.3.dev32 accepts an ordered checklist with `tasks` in place of

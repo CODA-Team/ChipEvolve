@@ -236,3 +236,99 @@ def test_order_does_not_hide_additional_filters_or_duplicate_roles():
 )
 def test_technical_phrases(phrase, code):
     assert compile_timing_focus(phrase) == compile_timing_focus(code)
+
+
+def segment_data(tmp_path):
+    raw, client, _ = fixture(tmp_path)
+    cache = tmp_path / "reports"
+    result = explain_timing(raw, sha(raw), reports=cache, client=client, segments=True)
+    original = explain_timing(raw, sha(raw), reports=cache)
+    assert dict(original, adverse_segments=result["adverse_segments"]) == result
+    with pytest.raises(ValueError, match="segments=True"):
+        focus_timing(original, "hold new shared 1")
+    first = result["rows"][0]
+    result["rows"].append(dict(first, path_id="a"))
+    result["summary"]["checks"]["hold"]["negative"] = 2
+    index = result["adverse_segments"]
+    index["a"] = deepcopy(index["x"])
+    return result
+
+
+def test_shared_hold_and_per_path_threshold(tmp_path):
+    data = segment_data(tmp_path)
+    text = (
+        "保持新增退化违例中，列出覆盖路径最多的前2个重复不利单元段，每条路径损失至少6ps"
+    )
+    result = focus_timing(data, text)
+    assert result == focus_timing(data, "hold new shared-cell 2 6")
+    assert result["regressions"] == result["matches"] + 1 == 2
+    (hit,) = result["segments"]
+    assert (hit["from_pin"], hit["to_pin"], hit["kind"]) == ("u", "p", "cell")
+    assert hit["path_count"] == 2 and hit["sum_signed_ps"] == -12
+    assert hit["paths"] == [dict(path_id=x, signed_ps=-6) for x in ("a", "x")]
+    assert focus_timing(data, "hold new shared 1")["segments"] == [hit]
+    for q in ("old shared", "all shared-wire"):
+        assert focus_timing(data, f"hold {q} 2")["segments"] == []
+    assert focus_timing(data, "hold all shared 1 6.000000000000001")["matches"] == 0
+    for extra in ("，为什么", "只看时钟A", "，至少3ps", "，重跑"):
+        assert compile_timing_focus(text + extra) is None
+    data["adverse_segments"]["a"][0]["signed_ps"] = "-5.99999999999999999999"
+    assert focus_timing(data, text)["matches"] == 0
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "source_clock",
+        "target_clock",
+        "source_clock_edge",
+        "target_clock_edge",
+        "analysis",
+        "corner",
+        "group",
+        "delta_ps",
+    ],
+)
+def test_shared_respects_conditions_and_total_regression(tmp_path, field):
+    data = segment_data(tmp_path)
+    data["rows"][0][field] = 0 if field == "delta_ps" else "other"
+    result = focus_timing(data, "hold all shared 2")
+    assert result["matches"] == 0 and result["segments"] == []
+    assert result["regressions"] == (1 if field == "delta_ps" else 2)
+
+
+def test_multiple_effects_sort_by_coverage_then_total_then_key(tmp_path):
+    d = segment_data(tmp_path)
+    d["rows"].append(dict(d["rows"][0], path_id="c"))
+    d["summary"]["checks"]["hold"]["negative"] += 1
+    index = d["adverse_segments"]
+    for pid in ("a", "x", "c"):
+        index.setdefault(pid, []).append(
+            dict(from_pin="z", to_pin="p", kind="wire", signed_ps="-0.1")
+        )
+    for pid in ("a", "x"):
+        index[pid].extend(
+            dict(from_pin=k, to_pin="p", kind="wire", signed_ps="-8")
+            for k in ("b", "a")
+        )
+    r = focus_timing(d, "hold all shared 3")
+    assert r["matches"] == 4
+    assert [s["from_pin"] for s in r["segments"]] == ["z", "a", "b"]
+    assert r["segments"][0]["sum_signed_ps"] == -0.3
+    index["x"].append(index["x"][0])
+    with pytest.raises(ValueError, match="duplicate"):
+        focus_timing(d, "hold all shared 1")
+    del index["x"]
+    with pytest.raises(ValueError, match="missing"):
+        focus_timing(d, "hold all shared 1")
+
+
+def test_no_partial_ranking_and_no_ambiguous_loop(tmp_path):
+    pending = focus_timing(data(), "setup all shared 10")
+    assert pending["status"] == "needs_baseline" and "segments" not in pending
+    raw, client, _ = fixture(tmp_path, "repeat")
+    d = explain_timing(
+        raw, sha(raw), reports=tmp_path / "reports", client=client, segments=True
+    )
+    assert d["adverse_segments"] == {"x": []}
+    assert focus_timing(d, "hold all shared 10")["matches"] == 0
