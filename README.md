@@ -98,6 +98,12 @@ focus_timing(evidence, "setup all shared-wire 3 0.5")
 
 只统计总裕量进一步变差的目标违例，每段至少覆盖两条路径。结果中的合计按路径累加，不能据此推断物理原因或修复收益。
 
+从 0.2.3.dev36 起，可直接判断覆盖路径数。下面检查同一段连线是否在至少 16 条退化违例上各损失至少 0.9 ps。先看 `status`，仅在 `available` 时使用布尔值 `meets`。缺基线时没有该字段。
+
+```python
+result = focus_timing(evidence, "setup all shared-wire >=16 0.9")
+```
+
 ## 每条负裕量变化是怎么构成的
 
 SDK 0.2.3.dev31 可基于上面的工作表读取两个阶段的原生证据。在线命令的 `--resume` 复用原工作表，首次读取时去掉该选项并选一个新文件。仅在明确授权时加 `--complete-missing`。

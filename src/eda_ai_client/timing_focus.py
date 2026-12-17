@@ -138,6 +138,100 @@ _LINK = re.compile(
 )
 
 
+# Coverage is a decision, not a top-N selection. Require explicit, inclusive
+# bounds for both path count and individual penalties. Never infer a minimum
+# from a bare path count, an aggregate penalty, or a scoped subset.
+_COVERAGE = re.compile(
+    rf"(setup|hold) (all|new|old) (shared(?:-wire|-cell)?) (?:>=|≥)({_COUNT}) ({_PS})"
+)
+_COHORT = r"(?P<group>全部|所有|新转负|新增|原有|持续)"
+_SCOPE_CN = (
+    rf"(?:请)?(?:检查|考虑|只查)?{_COHORT}(?:进一步)?(?:退化|恶化)的?{_CHECK}违例"
+    r"(?:路径)?(?:中|里)?[，,。]?"
+)
+_PENALTY_CN = (
+    r"(?:各|分别|每条(?:路径)?(?:都)?)"
+    rf"(?:(?P<effect>造成|带来)|损失|拖累)(?:裕量)?(?:至少|不小于|不低于)(?P<minimum>{_PS})ps"
+    r"(?(effect)的?(?:不利贡献|裕量损失|损失))"
+)
+_DECISION_CN = re.compile(
+    _SCOPE_CN
+    + r"(?:是否有|有没有|是否存在|能否找到)(?:同一|一)(?P<metric>个单元段|个连线段|段连线|段)"
+    + rf"[，,]?(?:在|使)(?:至少|不少于)(?P<count>{_COUNT})条(?:路径)?(?:上|的裕量)?"
+    + _PENALTY_CN
+    + r"(?:吗)?"
+)
+# Both word orders must bind the loss explicitly to individual paths.
+_EN_POPULATION = (
+    r"(?P<group>all|new|persistent) (?P<worse>worsening )?"
+    r"(?P<check>setup|hold) (?:violations|failures)"
+)
+_EN_SEGMENT = r"(?:any one|any|one|a single|a) (?P<metric>segment|wire segment|cell segment|wire|cell arc)"
+_EN_HITS = rf"(?:at least (?P<count>{_COUNT})|(?P<more>{_COUNT}) or more) paths"
+_EN_LOSS = rf"at least (?P<minimum>{_PS}) *ps"
+_DECISION_EN = tuple(
+    re.compile(
+        r"(?:across|among|for) "
+        + _EN_POPULATION
+        + r",? "
+        + subject
+        + _EN_SEGMENT
+        + predicate
+        + _EN_LOSS
+        + effect
+        + r" (?:each on|per path on|on each of) "
+        + _EN_HITS
+    )
+    for subject, predicate, effect in (
+        ("does ", r" (?:cost|reduce slack by) ", ""),
+        ("find whether ", r" (?:costs|reduces slack by) ", ""),
+        ("is there ", r" that (?:costs|reduces slack by) ", ""),
+        ("is there ", " with ", " adverse effect"),
+    )
+)
+_SEGMENT = {
+    "段": "shared",
+    "个单元段": "shared-cell",
+    "个连线段": "shared-wire",
+    "段连线": "shared-wire",
+    "segment": "shared",
+    "cell segment": "shared-cell",
+    "cell arc": "shared-cell",
+    "wire": "shared-wire",
+    "wire segment": "shared-wire",
+}
+
+
+def _decision(text):
+    if m := _COVERAGE.fullmatch(text):
+        check, group, metric, count, minimum = m.groups()
+    else:
+        text = re.sub(r"[?？。.]$", "", text)
+        for pattern in _DECISION_EN:
+            if m := pattern.fullmatch(text):
+                break
+        if m and not m["worse"] and m["group"] != "new":
+            return None
+        if not m:
+            text = re.sub(r"(?<=[一-鿿，。]) | (?=[一-鿿，。])| (?=ps)", "", text)
+            m = _DECISION_CN.fullmatch(text)
+        if not m:
+            return None
+        check = _CN_CHECK.get(m["check"].removesuffix("时间"), m["check"])
+        group, metric = _GROUP[m["group"]], _SEGMENT[m["metric"]]
+        count, minimum = m["count"] or m.groupdict()["more"], m["minimum"]
+    if int(count) < 2:
+        return None
+    return dict(
+        check=check,
+        population=group,
+        metric=metric,
+        limit=1,
+        min_ps=minimum,
+        min_paths=int(count),
+    )
+
+
 def _words(text):
     text = re.sub(r"[?？。.]$", "", text)
     if re.search("[一-鿿]", text):
@@ -213,7 +307,7 @@ def _words(text):
 
 
 def compile_timing_focus(question: str) -> dict[str, Any] | None:
-    """Require the whole question and an explicit cohort, metric and top count."""
+    """Require the whole question and explicit ranking or coverage bounds."""
     if (
         not isinstance(question, str)
         or not 0 < len(question) <= 512
@@ -221,6 +315,8 @@ def compile_timing_focus(question: str) -> dict[str, Any] | None:
     ):
         return None
     text = re.sub(" +", " ", question.strip().lower())
+    if decision := _decision(text):
+        return decision
     if m := _SHORT.fullmatch(text):
         check, group, metric, count, minimum = m.groups()
     elif request := _words(text):
@@ -307,13 +403,18 @@ def _repeated(base, rows, index, minimum):
                 ],
             )
         )
-    return dict(
+    result = dict(
         base,
         status="available",
         regressions=regressions,
         matches=len(ranked),
         segments=segments,
     )
+    if "min_paths" in query:
+        result["meets"] = (
+            bool(segments) and segments[0]["path_count"] >= query["min_paths"]
+        )
+    return result
 
 
 def focus_timing(evidence: dict, question: str) -> dict[str, Any]:

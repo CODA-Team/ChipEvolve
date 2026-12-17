@@ -332,3 +332,122 @@ def test_no_partial_ranking_and_no_ambiguous_loop(tmp_path):
     )
     assert d["adverse_segments"] == {"x": []}
     assert focus_timing(d, "hold all shared 10")["matches"] == 0
+
+
+@pytest.mark.parametrize(
+    ("text", "short"),
+    [
+        (
+            "检查所有退化的 setup 违例。有没有一段连线在至少16条路径上分别带来至少0.9 ps的不利贡献？",
+            "setup all shared-wire >=16 0.9",
+        ),
+        (
+            "新增退化的保持违例中，是否有一个单元段在不少于2条路径上各损失至少6 ps？",
+            "hold new shared-cell >=2 6",
+        ),
+        (
+            "原有退化的建立违例中是否存在同一段在至少3条路径上分别造成不低于1ps的损失？",
+            "setup old shared >=3 1",
+        ),
+        (
+            "Across all worsening hold violations, does any one segment cost at least 4 ps each on at least 20 paths?",
+            "hold all shared >=20 4",
+        ),
+        (
+            "Among persistent worsening setup violations does a single cell segment reduce slack by at least 3 ps per path on 3 or more paths?",
+            "setup old shared-cell >=3 3",
+        ),
+    ],
+)
+def test_coverage_is_an_explicit_two_minimum_question(text, short):
+    query = compile_timing_focus(short)
+    assert query and query["limit"] == 1 and query["min_paths"] >= 2
+    assert (
+        compile_timing_focus(text)
+        == compile_timing_focus(short.replace(">=", "≥"))
+        == query
+    )
+    for phrase in (
+        "，说明原因",
+        " all corners",
+        "，只算宏",
+        " ignoring unknowns",
+        "，用总和",
+        "，且重跑",
+        " excluding block A",
+    ):
+        assert compile_timing_focus(text.rstrip("？?") + phrase) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "setup new shared >=1 1",
+        "hold new shared >=0 0",
+        "hold old shared >4 0.2",
+        "setup all wire >=2 4",
+        "setup all shared-cell >=2",
+        "setup all shared-cell >=2 -1",
+        "setup all shared-wire >=5 1ns",
+        "setup all shared-wire >=5 1.0 2",
+        "setup all shared-wire >=2.5 1.0",
+        "所有退化的setup违例，是否有一段连线在至少2条路径上合计损失至少5ps？",
+        "所有退化的setup违例，是否有一段连线在恰好2条路径上各损失至少5ps？",
+        "所有退化的setup违例，是否有一段连线在至少2条路径上各带来至少5ps？",
+        "Across all worsening hold violations, does any segment cost at least 4 ps on at least 20 paths?",
+    ],
+)
+def test_decision_rejects_wrong_or_ambiguous_conditions(text):
+    assert compile_timing_focus(text) is None
+
+
+def test_coverage_false_differs_from_unknown_and_keeps_the_witness(tmp_path):
+    d = segment_data(tmp_path)
+    assert "meets" not in focus_timing(d, "hold new shared-cell 2 6")
+    hit = focus_timing(d, "hold new shared-cell >=2 6")
+    miss = focus_timing(d, "hold new shared-cell >=3 6")
+    assert hit["meets"] is True and miss["meets"] is False
+    assert hit["segments"] == miss["segments"] and hit["matches"] == 1
+    empty = focus_timing(d, "hold new shared-cell >=2 6.001")
+    assert empty["meets"] is False and empty["segments"] == []
+    pending = focus_timing(data(), "setup all shared >=2 0")
+    assert pending["status"] == "needs_baseline" and "meets" not in pending
+
+
+@pytest.mark.parametrize(
+    ("question", "code"),
+    [
+        (
+            "Across all worsening hold violations, does any one segment cost at least 4 ps on each of at least 20 paths?",
+            "hold all shared >=20 4",
+        ),
+        (
+            "Across all worsening setup violations, find whether any segment reduces slack by at least 8.5ps each on 18 or more paths.",
+            "setup all shared >=18 8.5",
+        ),
+        (
+            "For all worsening setup violations is there a wire segment with at least 0.8 ps adverse effect per path on at least 11 paths?",
+            "setup all shared-wire >=11 0.8",
+        ),
+        (
+            "所有进一步退化的 hold 违例里，是否存在一个单元段，使至少20条路径的裕量各损失至少3.9ps？",
+            "hold all shared-cell >=20 3.9",
+        ),
+        (
+            "Among new setup violations does a cell arc cost at least 1 ps each on at least 2 paths?",
+            "setup new shared-cell >=2 1",
+        ),
+    ],
+)
+def test_explicit_per_path_phrases(question, code):
+    assert compile_timing_focus(question) == compile_timing_focus(code)
+    for bad, changed in [
+        ("worsening ", ""),
+        ("adverse effect", "delay"),
+        ("each", "all"),
+        ("各损失", "合计损失"),
+        ("至少", "恰好"),
+        ("at least", "more than"),
+    ]:
+        if bad in question:
+            assert compile_timing_focus(question.replace(bad, changed)) is None

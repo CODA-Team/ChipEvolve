@@ -266,6 +266,22 @@ in the metric position, e.g. `setup new shared 3 0.5`.
   matching path. The sum cannot be interpreted as TNS, a causal estimate,
   or a predicted improvement.
 
+#### Coverage decisions
+
+SDK 0.2.3.dev36 accepts `setup all shared-wire >=16 0.9` and a limited
+set of fully specified Chinese and English equivalents. Use the same
+check, population and shared metric as above. Explicitly indicate an
+inclusive minimum of 2 to 999999999 paths with `>=` or `≥`. The per-path
+minimum in ps is mandatory. A bare positive integer in the fourth
+position continues to request a ranking.
+
+The verified selection has `query.min_paths` and `query.limit=1`.
+An available result retains the leading segment if any, even when it
+falls short. `matches` still counts all repeated segments after applying
+the per-path minimum. `meets` is true exactly when one or more reach the
+requested coverage. A result with `needs_baseline` omits `meets` and
+the leading segment. Do not interpret missing values as false.
+
 ### Typed tasks
 
 SDK 0.2.3.dev32 accepts an ordered checklist with `tasks` in place of
