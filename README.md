@@ -201,6 +201,19 @@ for item in plan["items"]:
 
 双检查的 3/2 指 setup 最多三段、hold 最多两段。仅当每个结果都为 `available` 时才算该题完成。未知限制、歧义和超出本次检查范围的要求会保留原话。见[清单契约](CONTRACT.md#timing-request-lists)。
 
+从 0.2.3.dev42 起，排查范围、数量、覆盖目标和逐路径损失下限可分句表达。不同操作可在一条消息内分别写明，任一操作缺条件都会保留整条消息待查。下例中，前半句覆盖两类检查，后半句单独按 setup 裕量降幅排名。程序只读一次证据，调用方按三个序号取结果。
+
+```python
+question = (
+    "在所有退化的建立和保持违例中，各选3个重复不利段，尽量覆盖更多不同路径。"
+    "另外列出setup全部违例中裕量降幅最大的前2条路径。"
+)
+plan = compile_timing_requests([question], check="both")
+assert plan["selections"] == ["setup all cover 3", "hold all cover 3", "setup all loss 2"]
+```
+
+内置句式仍有边界。用两个独立问题时也可以直接传两项数组，每项都有自己的处理状态。宿主审核的模板只能匹配完整原话。
+
 ## 每条负裕量变化是怎么构成的
 
 SDK 0.2.3.dev31 可基于上面的工作表读取两个阶段的原生证据。在线命令的 `--resume` 复用原工作表，首次读取时去掉该选项并选一个新文件。仅在明确授权时加 `--complete-missing`。

@@ -109,6 +109,132 @@ _KINDS = {
 }
 _GROUPS = dict(_GROUP, 全体="all")
 
+# In a handoff the contract often arrives in independent phrases. Match
+# complete units of meaning (including the comparator and the noun it
+# modifies) so the number of possible orders does not determine grammar size.
+_EN_TARGET = r"(?:(?:both )?(?:setup and hold|hold and setup)|setup|hold)"
+_EN_N = rf"(?P<count>{_COUNT}|{'|'.join(_WORDS)})"
+_EN_PER = r"(?P<each>per check|for each check|in each check|each|per sample)"
+_EN_INTRO = r"(?:please |we need to |we should |let['’]s )?"
+_EN_LIMIT = (
+    rf"{_EN_INTRO}(?:(?:staying )?within a budget of |with a budget of |with |using |"
+    r"choose |select |pick |inspect |use |take |limit to )?"
+    rf"(?:up to |at most |no more than |a maximum of |limited to ){_EN_N}"
+)
+_EN_PIECES = (
+    (
+        "scope",
+        r"(?:scope: |(?:among|across|for|from|in|targeting|covering|focusing on|focus on) )?"
+        rf"{_EN_GROUP} {_EN_WORSE} (?:(?P<check>{_EN_TARGET}) )?violations",
+    ),
+    ("checks", rf"(?:for|in|with|across) (?P<check>{_EN_TARGET})(?: checks?)?"),
+    (
+        "checks",
+        r"in both the (?P<check>hold sample and the setup sample|setup sample and the hold sample)",
+    ),
+    (
+        "segments",
+        rf"{_EN_INTRO}(?:(?:focus on |from )?(?:choose|select|pick|inspect|use|find|check|"
+        rf"identify|look at|look into|inspecting|checking) |from )?(?:the )?{_EN_SEG}",
+    ),
+    (
+        "goal",
+        rf"{_EN_INTRO}(?:to |for |ensure |ensuring (?:we )?|aim to |focus on |get the )?"
+        rf"(?:{_EN_GOAL}|(?:maximize|maximizing) coverage of (?:distinct|unique) paths)",
+    ),
+    ("quota", rf"{_EN_LIMIT}(?: segments?)? {_EN_PER}"),
+    ("quota", _EN_LIMIT),
+    ("per", _EN_PER),
+    (
+        "filter",
+        r"(?:(?:on |considering )?(?P<only>wires|cells) only|only (?:include )?(?P<restricted>wires|cells))",
+    ),
+    (
+        "loss",
+        rf"(?:with |each causing |causing )?at least (?P<minimum>{_PS}) ps loss per path(?: from (?:the|each) segment)?",
+    ),
+)
+_CN_LIMIT = (
+    r"(?:请)?(?P<each>各自|各|分别|每类|每种检查|每次检查|每个检查|每项检查|两类各自|每份|任一类)?"
+    r"(?:都)?(?:(?:最多|至多|不超过|不能超过)(?:选取|选|查|检查|查看)?|(?:选取|选|检查|查看)(?:最多|至多))"
+    rf"(?P<count>{_N})(?:个|处|段)"
+)
+_CN_PIECES = (
+    (
+        "scope",
+        r"(?:请)?(?:检查|查看|在|从|对于?|针对|只考虑|范围是|范围：|只关注)?"
+        rf"{_GROUP_CN}{_WORSE}(?:{_CHECK})?(?:违例|违规)(?:路径)?(?:中|里)?的?",
+    ),
+    (
+        "checks",
+        r"(?:分开考虑|重点关注|确保在|在|针对|只处理|专注于|检查|检查类型包括|涉及)?"
+        rf"{_CHECK}(?:时序)?(?:检查|约束|违例|两份清单)?(?:中|里)?的?",
+    ),
+    (
+        "segments",
+        r"(?:请)?(?:选择|挑选|选取|选|检查|查看|查找|找出|只检查|查|让)?"
+        r"(?:重复(?:出现)?|反复出现)的?(?:不利|不良|负贡献|损失)(?:时序)?(?P<kind>单元|连线)?段",
+    ),
+    (
+        "goal",
+        rf"(?:(?:确保|优先|请|要)?{_GOAL}|(?:确保|尽量|尽可能|优先)?"
+        r"(?:覆盖|涵盖)(?:尽可能多的|尽量多的)不同(?:的)?路径|"
+        r"(?:确保|优先)覆盖不同(?:的)?路径|以去重后的路径数尽量大为目标)",
+    ),
+    ("quota", _CN_LIMIT),
+    ("filter", r"(?:仅限|只查|只看)(?P<only>连线|导线|单元)(?:段)?"),
+    (
+        "loss",
+        rf"(?:确保)?每(?:条|个)路径(?:上)?(?:必须)?(?:从该段中?)?(?:损失|失去|裕量损失)(?:至少|不低于)(?P<minimum>{_PS})ps",
+    ),
+)
+
+
+def _pieces(productions, boundary):
+    return tuple(
+        (key, re.compile(f"(?:{expr}){boundary}")) for key, expr in productions
+    )
+
+
+_HANDOFF_EN = _pieces(_EN_PIECES, r"(?=[ .,]|$)")
+_HANDOFF_CN = _pieces(_CN_PIECES, "")
+_JOIN_EN = re.compile(r"(?:[.,] | )(?:and |while |then )?")
+_JOIN_CN = re.compile(r"[。，]?(?:并且|并)?")
+
+
+def _handoff(text, chinese):
+    pieces, join = (_HANDOFF_CN, _JOIN_CN) if chinese else (_HANDOFF_EN, _JOIN_EN)
+    order = []
+    clauses = []
+    pos = 0
+    while pos < len(text):
+        for key, pattern in pieces:
+            if m := pattern.match(text, pos):
+                if key in order:
+                    return []
+                order.append(key)
+                clauses.append(m)
+                pos = m.end()
+                break
+        else:
+            return []
+        if pos < len(text):
+            link = join.match(text, pos)
+            if not link or link.end() == len(text):
+                return []
+            pos = link.end()
+    if not {"segments", "goal", "scope", "quota"} <= set(order):
+        return []
+    # A bare count cannot refer to an arbitrary object elsewhere in the
+    # message. Without a per-check qualifier, require the adjacent segment.
+    i = order.index("quota")
+    if not chinese and not clauses[i].groupdict().get("each"):
+        if order[i + 1 : i + 2] != ["segments"]:
+            return []
+        if "per" in order and order.index("per") != i + 2:
+            return []
+    return clauses
+
 
 def _match(patterns, text):
     return next((m for p in patterns if (m := p.fullmatch(text))), None)
@@ -149,7 +275,8 @@ def _clauses(text):
         sentences = text.split(". ")
         core, options, label, comma = _EN, _EN_CLAUSES, r"^constraint: ", ", "
     fields = {}
-    for clause in _parts(text, sentences, core, options, label, comma):
+    parts = _parts(text, sentences, core, options, label, comma)
+    for clause in parts or _handoff(text, core is _CN):
         values = {k: v for k, v in clause.groupdict().items() if v is not None}
         if "second" in values and "each" not in clause.groupdict():
             values["each"] = "named"
@@ -166,7 +293,7 @@ def cover_phrases(text):
     if not fields or not {"check", "count", "group"} <= fields.keys():
         return None
     check = fields["check"].removesuffix("时间")
-    each = fields.get("each")
+    each = fields.get("each", "").strip()
     second = fields.get("second")
     if each == "hold":
         checks = ("setup", "hold")
@@ -186,9 +313,9 @@ def cover_phrases(text):
             "每次检查",
             "每个检查",
             "每项检查",
-            " per check",
-            " for each check",
-            " in each check",
+            "per check",
+            "for each check",
+            "in each check",
         )
     ):
         return None

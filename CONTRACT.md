@@ -302,6 +302,20 @@ Run `focus_timing` once per selection on that evidence.
 * Plans refer only to selections on a single verified review. Reuse
   questions and templates across designs, never results or evidence.
   Preserve the original plan and compare it before resuming work.
+* Since 0.2.3.dev42 the built-in coverage parser also recognizes
+  independently ordered English and Chinese clauses. It requires a
+  worsening violation population, check scope, recurring adverse segments,
+  a bound segment budget and a distinct-path coverage goal. Additional
+  filters and loss limits must match in full. Unknown qualifiers and
+  repeated fields leave the message unresolved.
+* One message may combine independent built-in requests. Separate them
+  with `;` or `；`, or use an explicit additional request such as
+  `. Also list ...` or `。另外列出...`. Every part needs its own
+  complete scope. The original message remains one item with all
+  selection indices in order, including repeated indices. No part
+  inherits filters or approval from another. A missing or unrecognized
+  part blocks the whole item. Template approval still requires a match
+  on the entire original text.
 
 #### Distinct path coverage
 

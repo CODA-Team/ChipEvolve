@@ -33,6 +33,44 @@ def _canonical(plan):
     return f"{plan['check']} {plan['population']} {plan['metric']} {count}{tail}"
 
 
+_BREAK = re.compile(
+    r" *(?:[;；]|[.?!] +(?=(?:also|separately|independently|in addition|list|give|show)\b)"
+    r"|[。？](?= *(?:另|列出|给出))) *"
+)
+_ADD = re.compile(
+    r"^(?:(?:also(?: independently)?|separately|independently|in addition),? |另(?:外|请)?[，,]? *)"
+)
+
+
+def _single(text):
+    if plan := compile_timing_focus(text):
+        return [_canonical(plan)]
+    if m := re.fullmatch(r"(?:请)?(?:列出|给出) *((?:setup|hold|建立|保持).+)", text):
+        if plan := compile_timing_focus(m[1]):
+            if "min_paths" not in plan:
+                return [_canonical(plan)]
+    return _cover(text)
+
+
+def _builtin(question):
+    text = re.sub(" +", " ", question.lower().strip())
+    if codes := _single(text):
+        return codes
+    # Independent requests must each specify their own complete scope.
+    # Never infer shared filters, splice approved templates or return a
+    # partially understood list. Keep duplicate references in the message.
+    parts = _BREAK.split(text)
+    if len(parts) < 2:
+        return None
+    codes = []
+    for i, part in enumerate(parts):
+        request = _ADD.sub("", part) if i else part
+        if not request or not (result := _single(request)):
+            return None
+        codes.extend(result)
+    return codes
+
+
 def compile_timing_requests(
     questions: list[str], *, check: str, templates: dict[str, list[str]] | None = None
 ) -> dict[str, Any]:
@@ -63,10 +101,7 @@ def compile_timing_requests(
         if len(question) > 512:
             item["reason"] = "unrecognized"
             continue
-        if plan := compile_timing_focus(question):
-            codes = [_canonical(plan)]
-        else:
-            codes = _cover(re.sub(" +", " ", question.lower().strip()))
+        codes = _builtin(question)
         codes, source = apply_rules(rules, question, codes)
         if not codes:
             item["reason"] = source or "unrecognized"
